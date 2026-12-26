@@ -159,20 +159,25 @@ mod tests {
         let path = root.path().join("preview.png");
         let grants = Mutex::new(Grants::default());
         sample().save(&path).unwrap();
-        for remote in [false, true] {
+        for remote in [None, Some("/work/preview.png")] {
             let answer = local_answer(1, &path, true, remote, &grants);
+            assert_eq!(
+                lock(&grants).picture_path(&answer.token),
+                remote.or_else(|| path.to_str())
+            );
             let grant = lock(&grants).paths[&answer.token].clone();
             assert_eq!(read(grant).unwrap().rgba(), sample().as_raw());
         }
-        let answer = local_answer(2, &path, true, false, &grants);
+        let answer = local_answer(2, &path, true, None, &grants);
         let original = lock(&grants).paths[&answer.token].clone();
         let video = root.path().join("video.mp4");
         std::fs::copy(&path, &video).unwrap();
-        let movie = local_answer(3, &video, true, false, &grants);
+        let movie = local_answer(3, &video, true, None, &grants);
+        assert!(lock(&grants).picture_path(&movie.token).is_none());
         assert!(read(lock(&grants).paths[&movie.token].clone()).is_err());
         std::fs::write(&path, b"changed").unwrap();
         assert_eq!(read(original).err(), Some(CHANGED));
-        let next = local_answer(4, &path, true, false, &grants);
+        let next = local_answer(4, &path, true, None, &grants);
         assert_ne!(next.token, answer.token);
         assert_eq!(
             read(lock(&grants).paths[&next.token].clone()).err(),
@@ -182,7 +187,7 @@ mod tests {
             .unwrap()
             .set_len(PREVIEW_LIMIT + 1)
             .unwrap();
-        let big = local_answer(5, &path, true, false, &grants);
+        let big = local_answer(5, &path, true, None, &grants);
         assert_eq!(
             read(lock(&grants).paths[&big.token].clone()).err(),
             Some(FAILED)

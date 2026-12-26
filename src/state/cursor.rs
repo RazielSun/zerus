@@ -346,7 +346,7 @@ pub(super) fn send(
         enqueue(
             &record,
             &id,
-            json!({"kind":"prompt","text":request["text"]}),
+            json!({"kind":"prompt","text":request["text"],"request_id":id}),
         )?;
         (record, receipt)
     };
@@ -473,7 +473,7 @@ fn command(
             event(
                 name,
                 run,
-                json!({"hook_event_name":"UserPromptSubmit","prompt":text}),
+                json!({"hook_event_name":"UserPromptSubmit","prompt":text,"cursor_request_id":command["request_id"]}),
             )?;
         }
         "answer" => {

@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({ rows: () => [] as Row[], pointerDrag: false 
 vi.mock("../../bridge", async (original) => ({
   ...await original<object>(),
   advisorBinding: vi.fn(),
+  externalChat: vi.fn().mockResolvedValue({}),
   gitRows: vi.fn().mockResolvedValue(undefined),
   moveToProject: vi.fn().mockResolvedValue({ outcome: "done", conflicts: 0 }),
 }));
@@ -24,11 +25,15 @@ import { useSessionViewport } from "./list-viewport.testing";
 useSessionViewport();
 import { SessionList } from "./SessionList";
 import { applyBatch, catalog } from "../../store/catalog";
-import { emptyBatch } from "../../types";
+import { emptyBatch, type MachineMeta } from "../../types";
+import { applyMachines } from "../../store/machines";
 import { menu, selectedKey, setMenu, setPage, setPeek, setSelectedKey, setStripMode } from "../../store/ui";
 import { dragItem, setDragItem } from "./organize";
 import { receive } from "../../store/session";
-import { advisorBinding, moveToProject } from "../../bridge";
+import { advisorBinding, externalChat, moveToProject, type ChatView } from "../../bridge";
+import { setExtensionEnabled } from "../../extensions/registry";
+import { telegram } from "../../extensions/messaging/telegram";
+import { createChatView } from "../../store/externalChat";
 import { listReveal, listRevealPulse } from "../../store/listReveal";
 
 const KEY = "\nrun:tile";
@@ -57,6 +62,7 @@ afterEach(() => {
   dispose?.(); dispose = undefined; document.body.replaceChildren();
   fixture.pointerDrag = false; vi.mocked(moveToProject).mockClear();
   vi.mocked(advisorBinding).mockReset();
+  vi.mocked(externalChat).mockReset().mockResolvedValue({} as ChatView);
   setSelectedKey(undefined);
   setStripMode(false); setPeek(false); setMenu(undefined); setDragItem(undefined); vi.unstubAllGlobals();
 });
@@ -187,6 +193,8 @@ describe("organising in the collapsed session list", () => {
       expect(dragItem()).toEqual({ kind: "session", id: KEY });
       expect(moveToProject).not.toHaveBeenCalled();
       window.dispatchEvent(pointer("pointerup", 200, 0));
+      // Browsers finish the drag with a click. Consume the one-shot capture listener in this test.
+      tile.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
       expect(moveToProject).toHaveBeenCalledExactlyOnceWith(["\ncodex/fixture/tile"], "beta", null);
       expect(dragItem()).toBeUndefined();
     } finally {
@@ -201,4 +209,87 @@ describe("organising in the collapsed session list", () => {
     drag("dragstart", host.querySelector(".sp-panel.overlay .rowhit")!);
     expect(dragItem()).toEqual({ kind: "session", id: KEY });
   });
+});
+
+const linked = { computer: "", machine: "host", session: "s", conversation: "c", chat: "Group A" };
+const summary = { bindings: [linked] } as ChatView;
+
+it.each(["regular", "compact", "strip"] as const)("selects the session when clicking the passive chat badge in the %s layout", async layout => {
+  vi.mocked(externalChat).mockResolvedValue(summary);
+  setStripMode(layout === "strip");
+  const row = { ...tile({ sessionId: "s", conversationId: "c", runId: "resumed", muted: true }), compactRow: layout === "compact" };
+  fixture.rows = () => [row as Row];
+  setSelectedKey("another");
+  dispose = render(() => createComponent(SessionList, {}), host);
+  await settle();
+  const slot = { regular: ".sc-tile", compact: ".cc-tile", strip: ".st-provider" }[layout];
+  const badge = host.querySelector<HTMLElement>(slot + " > .sc-chat")!;
+  expect(badge.title).toBe("Telegram — Group A");
+  expect(badge.closest("button, [role=button]")).toBeNull();
+  expect(badge.hasAttribute("tabindex")).toBe(false);
+  badge.querySelector("svg")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  expect(selectedKey()).toBe(KEY);
+  expect(externalChat).toHaveBeenCalledExactlyOnceWith("messaging.telegram", { op: "bindings" });
+});
+
+it("tracks confirmations and persisted unlinks even if the group leave call fails", async () => {
+  let linkedNow = false;
+  vi.mocked(externalChat).mockImplementation(async (_, cmd) => {
+    if (cmd.op === "confirm") linkedNow = true;
+    if (cmd.op === "unlink") { linkedNow = false; throw new Error("leave failed"); }
+    if (cmd.op === "bindings" && linkedNow) return summary;
+    return {} as ChatView;
+  });
+  fixture.rows = () => [tile({ sessionId: "s", conversationId: "c" })];
+  let view!: ReturnType<typeof createChatView>;
+  dispose = render(() => {
+    view = createChatView(telegram, { computer: "", session: "s", conversation: "c", run: "tile" });
+    return createComponent(SessionList, {});
+  }, host);
+  await settle();
+  expect(host.querySelector(".sc-chat")).toBeNull();
+  await view.run({ op: "confirm", ticket: "ticket" });
+  await settle();
+  expect(host.querySelector(".st-provider > .sc-chat")).toBeTruthy();
+  await view.run({ op: "unlink", key: "key" });
+  await settle();
+  expect(host.querySelector(".sc-chat")).toBeNull();
+});
+
+it("ignores late responses after the adapter is disabled and checks the exact conversation on reactivation", async () => {
+  let resolve!: (value: ChatView) => void;
+  vi.mocked(externalChat).mockImplementationOnce(() => new Promise<ChatView>(done => { resolve = done; })).mockResolvedValue(summary);
+  await frame({ sessionId: "s", conversationId: "changed" });
+  try {
+    await setExtensionEnabled("messaging.telegram", false);
+    resolve(summary);
+    await settle();
+    expect(host.querySelector(".sc-chat")).toBeNull();
+  } finally { await setExtensionEnabled("messaging.telegram", true); }
+  await settle();
+  expect(externalChat).toHaveBeenCalledTimes(2);
+  expect(host.querySelector(".sc-chat")).toBeNull();
+});
+
+it("follows a linked computer across aliases and skips a different machine reusing the alias", async () => {
+  vi.mocked(externalChat).mockResolvedValue(summary);
+  const machines = (local: string) => applyMachines({ ...emptyBatch(), machines: [
+    { computer: "", machine: { machine_id: local } as MachineMeta },
+    { computer: "peer", machine: { machine_id: "host" } as MachineMeta },
+  ] });
+  const session = { sessionId: "s", conversationId: "c" };
+  fixture.rows = () => [tile(session), { ...tile({ ...session, computer: "peer" }), id: "peer\nrun:tile" }];
+  try {
+    machines("changed");
+    dispose = render(() => createComponent(SessionList, {}), host);
+    await settle();
+    expect(host.querySelectorAll(".strip-tile .sc-chat")).toHaveLength(1);
+    expect(host.querySelector(".strip-tile .sc-chat")?.closest<HTMLElement>(".vrow")?.dataset.key).toBe("peer\nrun:tile");
+    machines("host");
+    await settle();
+    expect(host.querySelectorAll(".strip-tile .sc-chat")).toHaveLength(2);
+    expect(externalChat).toHaveBeenCalledTimes(1);
+  } finally {
+    applyMachines({ ...emptyBatch(), computers: ["", "peer"].map(computer => ({ computer, status: "ended", attempt: 0 })) });
+  }
 });

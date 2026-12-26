@@ -1,0 +1,1361 @@
+//! Exercise the real ordering and persistence boundary with no network,
+//! keychain, hgs subprocess, renderer or live agent.
+use super::*;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+use telegram::Telegram;
+use zerus_client_core::settings::Settings;
+
+#[derive(Default)]
+struct FakeAdapter {
+    incoming: RefCell<Vec<Incoming>>,
+    poll_offset: Cell<i64>,
+    disable_on_poll: Option<Arc<AtomicU64>>,
+    pending_failed: Cell<bool>,
+    sent: RefCell<Vec<(i64, String)>>,
+    no_network: Cell<bool>,
+    lost_ack: Cell<bool>,
+    rate_limit: Cell<bool>,
+    split: Cell<bool>,
+    downloads: RefCell<Vec<String>>,
+    uploads: RefCell<Vec<String>>,
+    download_failed: Cell<bool>,
+}
+impl Adapter for FakeAdapter {
+    const OFFSET_TTL: Option<i64> = Telegram::OFFSET_TTL;
+
+    fn inbox_key(&self, link: &Binding) -> Result<inbox::Key> {
+        inbox::Key::derive(b"test credential", link)
+    }
+
+    fn poll(&self, offset: i64) -> Result<Vec<Incoming>> {
+        self.poll_offset.set(offset);
+        if let Some(revision) = &self.disable_on_poll {
+            revision.fetch_add(1, Ordering::AcqRel);
+        }
+        if self.no_network.get() {
+            return Err(UNAVAILABLE);
+        }
+        Ok(self.incoming.take())
+    }
+    fn pending_updates(&self) -> Result<Vec<Incoming>> {
+        if self.pending_failed.get() {
+            return Err(UNAVAILABLE);
+        }
+        Ok(self.incoming.borrow().clone())
+    }
+    fn download(&self, file: &RemoteFile) -> Result<Attachment> {
+        self.downloads.borrow_mut().push(file.id.clone());
+        if self.download_failed.get() {
+            return Err("File unavailable");
+        }
+        Ok(sample_file(&file.name))
+    }
+    fn post_file(
+        &self,
+        chat: i64,
+        file: &Attachment,
+        caption: Part<'_>,
+    ) -> std::result::Result<(), PostFailure> {
+        self.uploads.borrow_mut().push(file.name.clone());
+        self.post(chat, caption).map(|_| ())
+    }
+    fn caption<'a>(&self, text: &'a str) -> &'a str {
+        Telegram::new(format!("1:{}", "a".repeat(32)))
+            .unwrap()
+            .caption(text)
+    }
+    fn post(&self, id: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
+        let text = part.text;
+        if self.rate_limit.get() {
+            return Err(PostFailure::Rejected("limited", 30));
+        }
+        self.sent.borrow_mut().push((id, text.into()));
+        if self.lost_ack.get() {
+            return Err(PostFailure::Unknown(UNAVAILABLE));
+        }
+        Ok(text.len())
+    }
+    fn parts<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        if self.split.get() && text.len() > 4 {
+            vec![&text[..4], &text[4..]]
+        } else {
+            Telegram::new(format!("1:{}", "a".repeat(32)))
+                .unwrap()
+                .parts(text)
+        }
+    }
+    fn leave(&self, _: i64) -> Result<()> {
+        unreachable!()
+    }
+}
+
+#[derive(Default)]
+struct FakeHost {
+    file: PathBuf,
+    deliveries: RefCell<Vec<String>>,
+    attachments: RefCell<Vec<Attachment>>,
+    reply_reads: RefCell<Vec<String>>,
+    reply_version: Cell<u8>,
+    changed: Cell<bool>,
+    refuse: Cell<bool>,
+    denied: Cell<bool>,
+    before_send: Cell<bool>,
+    stamps: Cell<u32>,
+    reply: Cell<bool>,
+    page: RefCell<Option<serde_json::Value>>,
+}
+impl Sessions for FakeHost {
+    fn stamp(&self, _: &Identity) -> Result<Option<f64>> {
+        self.stamps.set(self.stamps.get() + 1);
+        if self.changed.get() || self.before_send.get() && self.stamps.get() == 3 {
+            return Err(STALE);
+        }
+        Ok(Some(if self.reply.get() { 2. } else { 1. }))
+    }
+    fn read(&self, id: &Identity, _: i64) -> Result<activity::Page> {
+        self.stamp(id)?;
+        if let Some(page) = self.page.borrow().as_ref() {
+            return activity::Page::parse(page, "run", "conversation");
+        }
+        let mut d = json!({"cursor":2,"events":[]});
+        if self.reply.get() {
+            d = json!({"cursor":3,"events":[{"run_id":"run","type":"Stop","seq":3,"detail":"new answer"}]});
+        }
+        activity::Page::parse(&d, "run", "conversation")
+    }
+    fn prepare(&self, id: &Identity) -> Result<String> {
+        self.stamp(id)?;
+        Ok("run".into())
+    }
+    fn attachment(
+        &self,
+        _: &Identity,
+        run: &str,
+        request: &str,
+        index: usize,
+    ) -> Result<Attachment> {
+        assert_eq!(run, "run");
+        assert_eq!(request, "attachment-input");
+        Ok(sample_file(&format!("item-{index}.txt")))
+    }
+    fn reply_file(
+        &self,
+        _: &Identity,
+        run: &str,
+        file: &reply_files::Reference,
+    ) -> Result<Attachment> {
+        assert_eq!(run, "run");
+        self.reply_reads.borrow_mut().push(file.path.clone());
+        if file.path == "missing.png" {
+            return Err(FILE_READ);
+        }
+        let mut attachment = sample_file(file.path.rsplit('/').next().unwrap());
+        attachment.bytes = vec![self.reply_version.get()].into();
+        Ok(attachment)
+    }
+    fn deliver(
+        &self,
+        id: &Identity,
+        run: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+        request: String,
+    ) -> std::result::Result<Option<String>, InputFailure> {
+        self.stamp(id).map_err(InputFailure::NotStarted)?;
+        if self.refuse.get() {
+            return Err(InputFailure::NotStarted(STALE));
+        }
+        if self.denied.get() {
+            return Err(InputFailure::Refused(
+                "Answer the pending request in Zerus first.",
+            ));
+        }
+        assert_eq!(run, "run");
+        let s = load(&self.file);
+        let sending = s.links.iter().find(|l| l.sending).unwrap();
+        assert_eq!(sending.id.selection.session, id.selection.session);
+        assert!(sending.cursor.requests.contains(&request));
+        assert_eq!(s.offset, 11);
+        self.attachments.borrow_mut().extend(attachments);
+        self.deliveries.borrow_mut().push(text.to_owned());
+        Ok(None)
+    }
+}
+fn load(path: &std::path::Path) -> Store {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("store.json");
+    let selection = Selection {
+        computer: String::new(),
+        session: "durable".into(),
+        run: "run".into(),
+        conversation: "conversation".into(),
+    };
+    let binding = Binding {
+        id: Identity {
+            selection,
+            machine: "computer".into(),
+            launch: None,
+        },
+        key: "binding".into(),
+        input_after: 0,
+        paused: false,
+        uncertain: false,
+        missed_notice: None,
+        sending: false,
+        cursor: Cursor::default(),
+        inbox: VecDeque::new(),
+        progress: None,
+        posting: false,
+        problem: None,
+        polled: None,
+        chat: Chat {
+            id: -17,
+            title: "Example".into(),
+            message: 5,
+            large: false,
+        },
+    };
+    let store = Store {
+        account: Some(Account {
+            key: "fixture".into(),
+            bot: Person {
+                id: 3,
+                name: "test_bot".into(),
+            },
+            owner: Person {
+                id: 7,
+                name: "person".into(),
+            },
+        }),
+        links: vec![binding],
+        offset: 0,
+        last_update: 0,
+        cleanup: None,
+    };
+    (
+        temp,
+        Worker {
+            activation: Default::default(),
+            typing: None,
+            store,
+            host: FakeHost {
+                file: file.clone(),
+                ..Default::default()
+            },
+            file,
+            api: Some(FakeAdapter::default()),
+            pending: None,
+            fault: None,
+            poll_error: None,
+            stopped: false,
+            next: 0,
+            input_next: 0,
+        },
+    )
+}
+fn sample_file(name: &str) -> Attachment {
+    Attachment {
+        name: name.into(),
+        mime: "text/plain".into(),
+        bytes: Arc::from(b"example".as_slice()),
+        reference: String::new(),
+    }
+}
+
+fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
+    Incoming {
+        id,
+        event: Some(Event::Message {
+            chat,
+            actor,
+            message: id,
+            text: "private prompt".into(),
+            file: None,
+        }),
+    }
+}
+
+fn registry(dir: &Path, settings: &Settings, replay: bool) -> Messaging {
+    start(
+        dir,
+        crate::pump::Pump::default(),
+        crate::actions::Actions::new(dir.join("marks")),
+        settings.clone(),
+        replay,
+    )
+}
+
+fn status(registry: &Messaging, id: &str) -> Result<View> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    registry.request(id, (Command::Status, None, tx))?;
+    rx.blocking_recv().unwrap()
+}
+
+#[test]
+fn extension_owns_the_existing_store_only_while_enabled() {
+    const KEY: &str = "extensions/messaging.telegram";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("external-chat-v1.json");
+    let settings = Settings::open(dir.join("settings.json"), None);
+    assert!(settings.flag(KEY));
+    settings.set(KEY, json!(false)).unwrap();
+    let registry = registry(dir, &settings, false);
+    assert_eq!(status(&registry, Telegram::ID).err(), Some(UNAVAILABLE));
+    assert!(!path.with_extension("lock").exists());
+    let saved = serde_json::to_vec(&Store {
+        offset: 123,
+        ..Store::default()
+    })
+    .unwrap();
+    std::fs::write(&path, &saved).unwrap();
+    for _ in 0..2 {
+        settings.set(KEY, json!(true)).unwrap();
+        assert_eq!(
+            status(&registry, "messaging.unknown").err(),
+            Some(UNAVAILABLE)
+        );
+        assert!(status(&registry, Telegram::ID).unwrap().account.is_none());
+        assert!(claim(&path).is_err());
+        settings.set(KEY, json!(false)).unwrap();
+        assert_eq!(status(&registry, Telegram::ID).err(), Some(UNAVAILABLE));
+        assert!(claim(&path).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+}
+
+#[test]
+fn replay_and_unreadable_preferences_never_activate_a_messenger() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let settings = Settings::open(dir.join("settings.json"), None);
+    assert!(settings.readable());
+    assert_eq!(
+        status(&registry(dir, &settings, true), Telegram::ID).err(),
+        Some(UNAVAILABLE)
+    );
+    let broken = dir.join("broken.json");
+    std::fs::write(&broken, b"{").unwrap();
+    let settings = Settings::open(broken, None);
+    assert!(!settings.readable());
+    assert_eq!(
+        status(&registry(dir, &settings, false), Telegram::ID).err(),
+        Some(UNAVAILABLE)
+    );
+    assert!(!dir.join(Telegram::FILE).with_extension("lock").exists());
+}
+
+#[test]
+fn disabling_during_a_poll_stops_both_directions_without_advancing_the_binding() {
+    let (_temp, mut w) = fixture();
+    let revision = Arc::<AtomicU64>::default();
+    w.activation = runtime::Activation::capture(&revision);
+    let api = w.api.as_mut().unwrap();
+    api.disable_on_poll = Some(revision);
+    api.incoming.replace(vec![msg(10, 7, -17)]);
+    w.host.reply.set(true);
+    w.persist().unwrap();
+    let before = std::fs::read(&w.file).unwrap();
+    assert_eq!(w.tick(), Err(UNAVAILABLE));
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+    assert_eq!(w.store.offset, 0);
+    assert_eq!(std::fs::read(&w.file).unwrap(), before);
+}
+
+#[test]
+fn same_update_after_restart_never_reaches_a_second_session() {
+    let (_temp, mut w) = fixture();
+    w.api.as_ref().unwrap().incoming.replace(vec![
+        msg(4, 7, -17),
+        msg(6, 8, -17),
+        msg(7, 7, -18),
+        msg(10, 7, -17),
+    ]);
+    w.tick().unwrap();
+    assert_eq!(&*w.host.deliveries.borrow(), &["private prompt"]);
+    w.store = load(&w.file);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.tick().unwrap();
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("private prompt"));
+}
+
+#[test]
+fn retry_poll_but_never_retry_uncertain_output() {
+    let (_temp, mut w) = fixture();
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.api.as_ref().unwrap().no_network.set(true);
+    assert_eq!(w.tick(), Err(UNAVAILABLE));
+    assert_eq!(w.store.offset, 0);
+    assert!(w.host.deliveries.borrow().is_empty());
+    let a = w.api.as_ref().unwrap();
+    a.no_network.set(false);
+    a.lost_ack.set(true);
+    w.host.reply.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    assert!(w.store.links[0].uncertain);
+    w.tick().unwrap();
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[(-17, "new answer".into())]
+    );
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("new answer"));
+}
+
+#[test]
+fn other_members_cannot_send_input_or_interrupt_owner_delivery() {
+    let (_temp, mut w) = fixture();
+    w.host.reply.set(true);
+    w.api.as_ref().unwrap().incoming.replace(vec![
+        msg(7, 8, -17),
+        Incoming { id: 8, event: None },
+        msg(9, 7, -18),
+    ]);
+    w.tick().unwrap();
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[(-17, "new answer".into())]
+    );
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(!w.store.links[0].paused);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.tick().unwrap();
+    assert_eq!(&*w.host.deliveries.borrow(), &["private prompt"]);
+}
+
+#[test]
+fn changed_source_cannot_export_another_conversation() {
+    let (_temp, mut w) = fixture();
+    w.host.reply.set(true);
+    w.host.changed.set(true);
+    w.tick().unwrap();
+    assert_eq!(w.store.links[0].problem, Some(STALE));
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+}
+
+#[test]
+fn disk_failure_cannot_admit_input() {
+    let (temp, mut w) = fixture();
+    w.file = temp.path().to_owned();
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    assert_eq!(w.tick(), Err(STATE));
+    assert!(w.stopped);
+    assert!(w.host.deliveries.borrow().is_empty());
+}
+
+#[test]
+fn pairing_fences_only_its_own_backlog_and_keeps_the_open_chat_link() {
+    let (_temp, mut w) = fixture();
+    let mut second = w.store.links[0].clone();
+    second.chat.id = -18;
+    second.id.selection.session = "second".into();
+    w.store.offset = 10;
+    let api = w.api.as_ref().unwrap();
+    let mut sibling = msg(10, 7, -17);
+    if let Some(Event::Message { message, .. }) = &mut sibling.event {
+        *message = 200;
+    }
+    api.incoming
+        .replace(vec![sibling, msg(11, 7, -18), msg(50, 8, -18)]);
+    api.pending_failed.set(true);
+    assert_eq!(
+        w.attach(second.id.clone(), second.chat.clone()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(w.store.links.len(), 1);
+    w.api.as_ref().unwrap().pending_failed.set(false);
+    w.attach(second.id, second.chat).unwrap();
+    w.store = load(&w.file);
+    assert_eq!(w.store.offset, 10);
+    assert_eq!(w.store.links[1].chat.message, 5);
+    assert_eq!(w.store.links[1].input_after, 11);
+    w.tick().unwrap();
+    assert_eq!(w.store.offset, 11);
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+    // Telegram repeats the unacknowledged tail on the next poll.
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(11, 7, -18), msg(12, 7, -18)]);
+    w.host.changed.set(true);
+    w.tick().unwrap();
+    let store = load(&w.file);
+    assert_eq!(store.offset, 13);
+    assert_eq!(store.links[1].inbox.len(), 1);
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+}
+
+#[test]
+fn cancelling_the_last_selector_clears_only_the_idle_poll_error() {
+    let (_temp, mut w) = fixture();
+    let id = w.store.links[0].id.clone();
+    let selector = || {
+        Pending::new(Pairing::Group {
+            id: id.clone(),
+            candidate: None,
+        })
+    };
+    w.pending = Some(selector());
+    w.poll_error = Some(UNAVAILABLE);
+    w.cancel();
+    assert_eq!(w.poll_error, Some(UNAVAILABLE));
+    w.store.links[0].pause();
+    w.pending = Some(selector());
+    w.cancel();
+    assert_eq!(w.poll_error, None);
+    assert!(w.api.is_some());
+    w.pending = Some(selector());
+    assert!(w.polling());
+    assert_eq!(w.poll_error, None);
+    w.api = None;
+    w.fault = Some(LOCKED);
+    w.cancel();
+    assert_eq!(w.fault, Some(LOCKED));
+}
+
+#[test]
+fn pairing_skips_history_and_never_steals_a_chat_or_session() {
+    let (_temp, mut w) = fixture();
+    let original = w.store.links.remove(0);
+    w.host.reply.set(true);
+    w.attach(original.id.clone(), original.chat.clone())
+        .unwrap();
+    assert_eq!(load(&w.file).links[0].cursor.seq, 3);
+    w.tick().unwrap();
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+    let mut another = original.id.clone();
+    another.selection.session = "elsewhere".into();
+    assert_eq!(w.attach(another, original.chat.clone()), Err(LINKED));
+    let mut chat = original.chat;
+    chat.id = -100;
+    assert_eq!(w.attach(original.id, chat), Err(LINKED));
+    assert_eq!(w.store.links.len(), 1);
+}
+
+#[test]
+fn only_the_verified_owner_can_select_a_group_with_the_current_ticket() {
+    let (_temp, mut w) = fixture();
+    let link = w.store.links.remove(0);
+    let p = Pending::new(Pairing::Group {
+        id: link.id,
+        candidate: None,
+    });
+    let key = p.nonce.clone();
+    w.pending = Some(p);
+    for (id, actor, nonce) in [(1, 8, key.clone()), (2, 7, "old".into()), (3, 7, key)] {
+        let event = Event::PairChat(nonce, actor, link.chat.clone());
+        w.api.as_ref().unwrap().incoming.replace(vec![Incoming {
+            id,
+            event: Some(event),
+        }]);
+        w.tick().unwrap();
+        assert_eq!(
+            matches!(
+                &w.pending.as_ref().unwrap().pairing,
+                Pairing::Group {
+                    candidate: Some(_),
+                    ..
+                }
+            ),
+            id == 3
+        );
+        assert!(w.store.links.is_empty());
+    }
+}
+
+#[test]
+fn old_poll_cursor_accepts_new_telegram_sequence_after_inactivity() {
+    // The local timestamp can lag the last Telegram update by up to a day.
+    for (age, reset) in [
+        (86400 - 1, false),
+        (7 * 86400 - 19 * 3600, true),
+        (8 * 86400, true),
+    ] {
+        let (_temp, mut w) = fixture();
+        w.store.last_update = chrono::Utc::now().timestamp() - age;
+        w.store.offset = 900;
+        w.api
+            .as_ref()
+            .unwrap()
+            .incoming
+            .replace(vec![msg(10, 7, -17)]);
+        w.tick().unwrap();
+        assert_eq!(
+            w.api.as_ref().unwrap().poll_offset.get(),
+            if reset { 0 } else { 900 }
+        );
+        assert_eq!(w.host.deliveries.borrow().len(), usize::from(reset));
+    }
+}
+
+#[test]
+fn other_members_do_not_discard_queued_owner_input() {
+    let (_temp, mut w) = fixture();
+    w.host.changed.set(true);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(9, 7, -17)]);
+    w.tick().unwrap();
+    assert_eq!(load(&w.file).links[0].inbox.len(), 1);
+    w.host.changed.set(false);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 8, -17)]);
+    w.tick().unwrap();
+    assert_eq!(&*w.host.deliveries.borrow(), &["private prompt"]);
+    assert!(load(&w.file).links[0].inbox.is_empty());
+}
+
+#[test]
+fn refusal_alert_survives_restart_and_normal_traffic_only_if_the_notice_failed() {
+    for failed in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.host.denied.set(true);
+        let api = w.api.as_ref().unwrap();
+        api.rate_limit.set(failed);
+        api.incoming.replace(vec![msg(10, 7, -17)]);
+        w.tick().unwrap();
+        assert_eq!(
+            w.api.as_ref().unwrap().sent.borrow().len(),
+            usize::from(!failed)
+        );
+        assert!(!std::fs::read_to_string(&w.file)
+            .unwrap()
+            .contains("private prompt"));
+        w.store = load(&w.file);
+        w.store.recover();
+        let alert = w.store.links[0].missed_notice.clone();
+        assert_eq!(alert.is_some(), failed);
+        assert!(w.store.links[0].inbox.is_empty());
+        assert!(!w.store.links[0].uncertain);
+        w.api.as_ref().unwrap().rate_limit.set(false);
+        w.host.denied.set(false);
+        w.host.reply.set(true);
+        w.tick().unwrap();
+        assert_eq!(load(&w.file).links[0].missed_notice, alert);
+        assert!(w.host.deliveries.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_stale_dismissal_cannot_clear_a_newer_refusal_or_a_different_binding() {
+    let (_temp, mut w) = fixture();
+    w.host.denied.set(true);
+    for (id, failed) in [(10, true), (11, false), (12, true)] {
+        let api = w.api.as_ref().unwrap();
+        api.rate_limit.set(failed);
+        api.incoming.replace(vec![msg(id, 7, -17)]);
+        let prior = w.store.links[0].missed_notice.clone();
+        w.tick().unwrap();
+        let link = &mut w.store.links[0];
+        let alert = link.missed_notice.clone().unwrap();
+        assert_eq!(prior.as_ref() != Some(&alert), failed);
+        assert_eq!(link.dismiss("old-binding", &alert), Err(STALE));
+        if id == 12 {
+            assert_eq!(
+                link.dismiss("binding", prior.as_deref().unwrap()),
+                Err(STALE)
+            );
+            link.dismiss("binding", &alert).unwrap();
+            assert!(link.missed_notice.is_none());
+        }
+    }
+}
+
+#[test]
+fn partial_send_stays_stopped_if_the_original_message_is_unavailable() {
+    let (_temp, mut w) = fixture();
+    w.host.reply.set(true);
+    w.api.as_ref().unwrap().split.set(true);
+    w.tick().unwrap();
+    w.host.reply.set(false);
+    w.tick().unwrap();
+    let link = &w.store.links[0];
+    assert!(link.problem.unwrap().starts_with("Sending stopped"));
+    assert_eq!(link.progress.as_ref().unwrap().sent, 4);
+    assert_eq!(w.api.as_ref().unwrap().sent.borrow().len(), 1);
+}
+
+#[test]
+fn offline_input_survives_restart_and_a_second_preflight_refusal() {
+    let (_temp, mut w) = fixture();
+    w.host.changed.set(true);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert_eq!(w.store.links[0].inbox.len(), 1);
+    let bytes = std::fs::read_to_string(&w.file).unwrap();
+    assert!(!bytes.contains("private prompt") && !bytes.contains("test credential"));
+    w.host.changed.set(false);
+    w.host.refuse.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    assert!(!w.store.links[0].uncertain);
+    assert_eq!(w.store.links[0].inbox.len(), 1);
+    w.host.refuse.set(false);
+    w.store.links[0].id.selection.run = "old".into();
+    w.tick().unwrap();
+    w.tick().unwrap();
+    assert_eq!(&*w.host.deliveries.borrow(), &["private prompt"]);
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("private prompt"));
+    assert_eq!(load(&w.file).links[0].id.selection.run, "run");
+}
+
+#[test]
+fn final_preflight_failure_and_confirmed_rate_limit_keep_the_unsent_answer() {
+    let (_temp, mut w) = fixture();
+    w.host.reply.set(true);
+    w.host.before_send.set(true);
+    w.tick().unwrap();
+    assert_eq!(w.store.links[0].problem, Some(STALE));
+    assert_eq!(w.store.links[0].cursor.seq, 0);
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(!w.store.links[0].uncertain);
+    assert_eq!(w.store.links[0].cursor.seq, 0);
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.tick().unwrap();
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+    w.store.links[0].progress.as_mut().unwrap().retry_at = 0;
+    w.tick().unwrap();
+    w.tick().unwrap();
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[(-17, "new answer".into())]
+    );
+}
+
+#[test]
+fn blank_telegram_parts_do_not_block_the_next_row_or_shift_resume_offsets() {
+    for (kind, prefix) in [("Stop", ""), ("UserPromptSubmit", "👤 You via Zerus\n")] {
+        let (_temp, mut w) = fixture();
+        let body = "x".repeat(4096 - prefix.encode_utf16().count());
+        w.host.page.replace(Some(json!({"cursor":2,"events":[
+            {"run_id":"run","type":kind,"seq":1,"detail":format!("{body}\n")},
+            {"run_id":"run","type":"Stop","seq":2,"detail":"next"}
+        ]})));
+        w.tick().unwrap();
+        assert!(load(&w.file).links[0].progress.is_none());
+        w.tick().unwrap();
+        assert_eq!(
+            &*w.api.as_ref().unwrap().sent.borrow(),
+            &[(-17, format!("{prefix}{body}")), (-17, "next".into())]
+        );
+    }
+
+    let (_temp, mut w) = fixture();
+    let first = "🚀".repeat(2048);
+    let blank = " ".repeat(4096);
+    let second = "中".repeat(4096);
+    let text = format!("{first}{blank}{second}done");
+    w.host.page.replace(Some(json!({"cursor":1,"events":[
+        {"run_id":"run","type":"Stop","seq":1,"detail":text}
+    ]})));
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    assert_eq!(
+        w.store.links[0].progress.as_ref().unwrap().sent,
+        first.len()
+    );
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    let progress = w.store.links[0].progress.as_mut().unwrap();
+    assert_eq!(progress.sent, first.len());
+    progress.retry_at = 0;
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    assert_eq!(
+        w.store.links[0].progress.as_ref().unwrap().sent,
+        text.len() - 4
+    );
+    w.tick().unwrap();
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[(-17, first), (-17, second), (-17, "done".into())]
+    );
+}
+
+#[test]
+fn opencode_resumes_the_original_input_without_consuming_an_interleaved_answer() {
+    let anchor = json!({"type":"AgentMessage","message_id":"old","at":1,"detail":"old"});
+    let answer =
+        json!({"type":"AgentMessage","message_id":"answer","at":3,"detail":"first answer"});
+    let last = json!({"type":"AgentMessage","message_id":"last","at":5,"detail":"last answer"});
+    let page = |events| json!({"agent":"opencode","history_truncated":true,"events":events});
+    for (reject, promote) in [(false, true), (true, true), (false, false)] {
+        let (_temp, mut w) = fixture();
+        let initial = page(json!([anchor]));
+        w.store.links[0].cursor = activity::Page::parse(&initial, "run", "conversation")
+            .unwrap()
+            .baseline();
+        let body = "x".repeat(if reject { 12 } else { 4090 });
+        let mut input = json!({"type":"UserPromptSubmit","message_id":"input","at":2,
+            "detail":body,"delivery_state":"queued"});
+        w.host.page.replace(Some(page(json!([anchor, input]))));
+        w.api.as_ref().unwrap().rate_limit.set(reject);
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        let progress = w.store.links[0].progress.as_mut().unwrap();
+        assert_eq!(progress.sent == 0, reject);
+        progress.retry_at = 0;
+        w.api.as_ref().unwrap().rate_limit.set(false);
+        if promote {
+            input.as_object_mut().unwrap().remove("delivery_state");
+            input["at"] = json!(4);
+        }
+        w.host
+            .page
+            .replace(Some(page(json!([anchor, answer, input, last]))));
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        assert!(w.store.links[0].progress.is_none());
+        for _ in 0..3 {
+            w.tick().unwrap();
+        }
+        let sent = w.api.as_ref().unwrap().sent.borrow();
+        let parts = if reject { 1 } else { 2 };
+        assert_eq!(sent.len(), parts + 2);
+        assert_eq!(
+            sent[..parts]
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect::<String>(),
+            format!("👤 You via Zerus\n{body}")
+        );
+        assert_eq!(sent[parts].1, "first answer");
+        assert_eq!(sent[parts + 1].1, "last answer");
+    }
+}
+
+#[test]
+fn opencode_cannot_resume_with_a_changed_source_or_an_identical_copy() {
+    let (_temp, mut w) = fixture();
+    let mut input = json!({"type":"UserPromptSubmit","message_id":"q","at":2,
+        "detail":"body","delivery_state":"queued"});
+    let copy = json!({"type":"UserPromptSubmit","message_id":"copy","at":4,"detail":"body"});
+    w.host
+        .page
+        .replace(Some(json!({"agent":"opencode","events":[input]})));
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.store.links[0].progress.as_mut().unwrap().retry_at = 0;
+    input["detail"] = json!("edited");
+    w.host
+        .page
+        .replace(Some(json!({"agent":"opencode","events":[copy,input]})));
+    w.tick().unwrap();
+    assert!(w.store.links[0]
+        .problem
+        .unwrap()
+        .starts_with("Sending stopped"));
+    assert!(w.store.links[0].progress.is_some());
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+}
+
+#[test]
+fn previously_rejected_blank_tail_finishes_without_another_post() {
+    let (_temp, mut w) = fixture();
+    w.host.page.replace(Some(json!({"cursor":1,"events":[
+        {"run_id":"run","type":"Stop","seq":1,"detail":"sent\n"}
+    ]})));
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    let old = w.store.links[0].progress.as_mut().unwrap();
+    old.sent = 4;
+    old.retry_at = 0;
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.tick().unwrap();
+    let link = &load(&w.file).links[0];
+    assert_eq!(link.cursor.seq, 1);
+    assert!(link.progress.is_none());
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+}
+
+#[test]
+fn multipart_progress_survives_inbound_delivery_and_restarts_without_storing_output() {
+    let (_temp, mut w) = fixture();
+    w.host.reply.set(true);
+    w.api.as_ref().unwrap().split.set(true);
+    w.tick().unwrap();
+    assert_eq!(load(&w.file).links[0].progress.as_ref().unwrap().sent, 4);
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert_eq!(w.store.links[0].progress.as_ref().unwrap().sent, 8);
+    assert!(!std::fs::read_to_string(&w.file).unwrap().contains("answer"));
+    w.tick().unwrap();
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[
+            (-17, "new ".into()),
+            (-17, "answ".into()),
+            (-17, "er".into())
+        ]
+    );
+    assert!(load(&w.file).links[0].progress.is_none());
+}
+
+#[test]
+fn incoming_and_outgoing_crash_reservations_are_never_replayed() {
+    let (_temp, mut w) = fixture();
+    for incoming in [true, false] {
+        let l = &mut w.store.links[0];
+        l.sending = incoming;
+        l.posting = !incoming;
+        l.uncertain = false;
+        w.persist().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        assert!(w.store.links[0].uncertain);
+        w.tick().unwrap();
+        assert!(w.host.deliveries.borrow().is_empty());
+        assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn aliases_share_one_binding_and_legacy_duplicates_are_paused() {
+    let (_temp, mut w) = fixture();
+    let mut other = w.store.links[0].clone();
+    other.id.selection.computer = "second".into();
+    other.chat.id = -18;
+    assert_eq!(
+        w.store.index(&other.id.selection, Some("computer")),
+        Some(0)
+    );
+    assert_eq!(w.store.index(&other.id.selection, Some("another")), None);
+    assert_eq!(w.attach(other.id.clone(), other.chat.clone()), Err(LINKED));
+    w.store.links.push(other);
+    w.store.recover();
+    assert!(w.store.links.iter().all(|l| l.paused));
+    assert_eq!(
+        w.store
+            .index(&w.store.links[1].id.selection, Some("computer")),
+        Some(1)
+    );
+}
+
+#[test]
+fn another_worker_cannot_claim_a_store_until_the_first_exits() {
+    let (_temp, mut w) = fixture();
+    let lock = claim(&w.file).unwrap();
+    w.persist().unwrap();
+    w.persist().unwrap();
+    assert!(claim(&w.file).is_err());
+    drop(lock);
+    assert!(claim(&w.file).is_ok());
+}
+
+#[test]
+fn credential_cleanup_survives_a_locked_vault_with_no_live_account() {
+    let (_temp, mut w) = fixture();
+    w.store = Store {
+        cleanup: Some("opaque".into()),
+        ..Store::default()
+    };
+    w.persist().unwrap();
+    assert_eq!(w.finish_cleanup(|_| Err(LOCKED)), Err(LOCKED));
+    w.store = load(&w.file);
+    assert!(w.store.account.is_none() && w.store.links.is_empty());
+    assert_eq!(w.store.cleanup.as_deref(), Some("opaque"));
+    w.finish_cleanup(|key| {
+        assert_eq!(key, "opaque");
+        Ok(())
+    })
+    .unwrap();
+    assert!(load(&w.file).cleanup.is_none());
+    w.finish_cleanup(|_| panic!("already deleted")).unwrap();
+}
+
+#[test]
+fn a_full_inbox_does_not_acknowledge_new_messages() {
+    use std::os::unix::fs::MetadataExt;
+    let (_temp, mut w) = fixture();
+    let key = w
+        .api
+        .as_ref()
+        .unwrap()
+        .inbox_key(&w.store.links[0])
+        .unwrap();
+    w.store.links[0].inbox =
+        VecDeque::from(vec![key.seal("waiting".to_owned()).unwrap(); MAX_INBOX]);
+    w.host.changed.set(true);
+    w.persist().unwrap();
+    // A durable save would atomically replace this file.
+    let original = std::fs::File::open(&w.file).unwrap();
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(10, 7, -17)]);
+    w.tick().unwrap();
+    let store = load(&w.file);
+    assert_eq!(store.offset, 0);
+    assert_eq!(store.last_update, 0);
+    assert_eq!(
+        original.metadata().unwrap().ino(),
+        std::fs::metadata(&w.file).unwrap().ino()
+    );
+    assert_eq!(store.links[0].inbox.len(), MAX_INBOX);
+    assert!(w.host.deliveries.borrow().is_empty());
+
+    // Ignored updates before the blocked message still advance the offset.
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![msg(9, 8, -17), msg(10, 7, -17)]);
+    w.tick().unwrap();
+    let store = load(&w.file);
+    assert_eq!(store.offset, 10);
+    assert!(store.last_update > 0);
+    assert_eq!(store.links[0].inbox.len(), MAX_INBOX);
+}
+
+#[test]
+fn queued_text_opens_only_for_the_original_binding_and_conversation() {
+    let (_temp, w) = fixture();
+    let adapter = w.api.as_ref().unwrap();
+    let mut link = w.store.links[0].clone();
+    let pending = adapter
+        .inbox_key(&link)
+        .unwrap()
+        .seal("prompt".into())
+        .unwrap();
+    link.id.selection.run = "new run".into();
+    assert_eq!(
+        adapter.inbox_key(&link).unwrap().open(&pending).unwrap(),
+        "prompt"
+    );
+    link.id.selection.conversation = "other".into();
+    assert!(adapter.inbox_key(&link).unwrap().open(&pending).is_err());
+}
+
+fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
+    Incoming {
+        id: 10,
+        event: Some(Event::Message {
+            actor,
+            chat,
+            message: 10,
+            text: caption.into(),
+            file: Some(RemoteFile {
+                id: "private-token-for-file".into(),
+                name: "private-document.md".into(),
+                size: Some(7),
+            }),
+        }),
+    }
+}
+
+#[test]
+fn encrypted_file_and_optional_caption_survive_restart_as_one_input() {
+    for caption in ["", "look at this 📸"] {
+        let (_temp, mut w) = fixture();
+        w.host.changed.set(true);
+        w.api
+            .as_ref()
+            .unwrap()
+            .incoming
+            .replace(vec![file_message(7, -17, caption)]);
+        w.tick().unwrap();
+        assert!(w.api.as_ref().unwrap().downloads.borrow().is_empty());
+        let serialized = std::fs::read_to_string(&w.file).unwrap();
+        assert!(!serialized.contains("private-") && !serialized.contains("look at"));
+        w.store = load(&w.file);
+        w.store.recover();
+        w.host.changed.set(false);
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        w.tick().unwrap();
+        assert_eq!(&*w.host.deliveries.borrow(), &[caption]);
+        assert_eq!(
+            &*w.host.attachments.borrow(),
+            &[sample_file("private-document.md")]
+        );
+        assert_eq!(
+            &*w.api.as_ref().unwrap().downloads.borrow(),
+            &["private-token-for-file"]
+        );
+    }
+}
+
+#[test]
+fn never_fetch_unpaired_files_or_submit_a_caption_for_a_failed_file() {
+    for (actor, chat, after) in [(8, -17, 0), (7, -18, 0), (7, -17, 10), (7, -17, 0)] {
+        let (_temp, mut w) = fixture();
+        w.store.links[0].input_after = after;
+        let api = w.api.as_ref().unwrap();
+        api.incoming
+            .replace(vec![file_message(actor, chat, "read the file")]);
+        api.download_failed.set(true);
+        w.tick().unwrap();
+        w.tick().unwrap();
+        let api = w.api.as_ref().unwrap();
+        assert!(w.host.deliveries.borrow().is_empty());
+        let accepted = actor == 7 && chat == -17 && after == 0;
+        assert_eq!(api.downloads.borrow().len(), usize::from(accepted));
+        assert_eq!(api.sent.borrow().len(), usize::from(accepted));
+        if accepted {
+            assert_eq!(api.sent.borrow()[0].1, "File unavailable");
+        }
+        assert!(w.store.links[0].inbox.is_empty());
+    }
+}
+
+fn file_page(caption: &str) -> serde_json::Value {
+    json!({"agent":"codex","cursor":1,"events":[
+        {"run_id":"run","type":"UserPromptSubmit","seq":1,"codex_terminal_request_id":"attachment-input",
+            "message_text":"Read the attached file at \"/private/example\""}],
+        "attachment_messages":[{"source":"hgs_delivery","run_id":"run","conversation_id":"conversation",
+            "message_id":"attachment-input","detail":format!("[File #1] [File #2] {caption}"),
+            "attachments":[{"request_id":"attachment-input","index":0,"reference":"[File #1]"},
+                {"request_id":"attachment-input","index":1,"reference":"[File #2]"}]}]})
+}
+
+#[test]
+fn file_progress_survives_restart_and_long_caption_is_lossless() {
+    for caption in ["", "read this", &"🚀".repeat(900)] {
+        let (_temp, mut w) = fixture();
+        w.host.page.replace(Some(file_page(caption)));
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        assert_eq!(w.store.links[0].progress.as_ref().unwrap().file_index, 1);
+        for _ in 0..4 {
+            w.tick().unwrap();
+        }
+        let api = w.api.as_ref().unwrap();
+        let sent = api.sent.borrow();
+        assert_eq!(&*api.uploads.borrow(), &["item-0.txt", "item-1.txt"]);
+        assert!(sent[0].1.encode_utf16().count() <= 1024);
+        assert!(sent[1].1.is_empty());
+        let text = sent
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>();
+        assert_eq!(
+            text,
+            if caption.is_empty() {
+                "👤 You via Zerus".to_owned()
+            } else {
+                format!("👤 You via Zerus\n{caption}")
+            }
+        );
+        assert!(load(&w.file).links[0].progress.is_none());
+    }
+}
+
+#[test]
+fn file_upload_respects_echo_suppression_and_uncertain_delivery() {
+    for echo in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.host.page.replace(Some(file_page("caption")));
+        if echo {
+            w.store.links[0]
+                .cursor
+                .remember("attachment-input".to_owned());
+        }
+        w.api.as_ref().unwrap().lost_ack.set(true);
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        w.tick().unwrap();
+        assert_eq!(w.store.links[0].uncertain, !echo);
+        assert_eq!(
+            w.api.as_ref().unwrap().uploads.borrow().len(),
+            usize::from(!echo)
+        );
+    }
+}
+
+#[test]
+fn list_badges_exposes_only_bound_session_identity_and_chat_label() {
+    let (temp, fixture) = fixture();
+    let host = Host {
+        pump: crate::pump::Pump::default(),
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut worker = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    worker.store = fixture.store;
+    worker.pending = Some(Pending::new(Pairing::Group {
+        id: worker.store.links[0].id.clone(),
+        candidate: Some(Chat {
+            id: -20,
+            title: "Not confirmed".into(),
+            message: 100,
+            large: false,
+        }),
+    }));
+    let list = worker.handle(Command::Bindings, None).unwrap();
+    assert!(list.bot.is_none() && list.pending.is_none() && list.account.is_none());
+    assert_eq!(
+        serde_json::to_value(list.bindings).unwrap(),
+        json!([{
+            "computer":"", "machine":"computer", "session":"durable", "conversation":"conversation",
+            "chat":"Example"
+        }])
+    );
+    assert!(worker.pending.is_some());
+    assert!(worker
+        .handle(Command::Status, None)
+        .unwrap()
+        .bindings
+        .is_empty());
+    assert!(!worker.file.exists());
+}
+
+fn reply_page(text: &str) -> serde_json::Value {
+    json!({"agent":"codex","cursor":1,"events":[
+        {"run_id":"run","type":"Stop","seq":1,"message_text":text}]})
+}
+
+#[test]
+fn agent_files_resume_in_order_without_replaying_or_persisting_paths() {
+    let (_temp, mut w) = fixture();
+    let caption = "📸".repeat(900);
+    w.host.page.replace(Some(reply_page(&format!(
+        "{caption}\n\n![photo](/tmp/private-screen.png)\n[image](/tmp/private-screen.png)\n[Archive](artifacts/export.zip \"attachment\")"
+    ))));
+    w.tick().unwrap();
+    let journal = std::fs::read_to_string(&w.file).unwrap();
+    assert!(!journal.contains("private-screen") && !journal.contains("export.zip"));
+    w.store = load(&w.file);
+    w.store.recover();
+    for _ in 0..4 {
+        w.tick().unwrap();
+    }
+    let api = w.api.as_ref().unwrap();
+    assert_eq!(
+        &*api.uploads.borrow(),
+        &["private-screen.png", "export.zip"]
+    );
+    let sent = api.sent.borrow();
+    assert!(sent[1].1.is_empty());
+    assert_eq!(
+        sent.iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>(),
+        caption
+    );
+    assert!(w.store.links[0].progress.is_none());
+}
+
+#[test]
+fn reply_files_do_not_leak_from_input_tools_or_partial_rows() {
+    let (_temp, mut w) = fixture();
+    let image = "[screenshot](private.png)";
+    w.host.page.replace(Some(json!({"agent":"codex","cursor":6,"events":[
+        {"run_id":"run","type":"UserPromptSubmit","seq":1,"message_text":image},
+        {"run_id":"run","type":"PostToolUse","seq":2,"detail":image},
+        {"run_id":"run","type":"Stop","seq":3,"agent_id":"child","detail":image},
+        {"run_id":"run","type":"Stop","seq":4,"message_phase":"commentary","detail":image},
+        {"run_id":"run","type":"Stop","seq":5,"message_text":image,"message_text_truncated":true},
+        {"run_id":"run","type":"Stop","seq":6,"message_text":"ordinary answer"}
+    ]})));
+    for _ in 0..5 {
+        w.tick().unwrap();
+    }
+    assert!(w.host.reply_reads.borrow().is_empty());
+    let api = w.api.as_ref().unwrap();
+    assert!(api.uploads.borrow().is_empty());
+    assert_eq!(api.sent.borrow().last().unwrap().1, "ordinary answer");
+}
+
+#[test]
+fn missing_reply_picture_does_not_eat_the_caption_or_block_the_next_picture() {
+    let (_temp, mut w) = fixture();
+    w.host
+        .page
+        .replace(Some(reply_page("Caption\n![](missing.png)\n![](good.png)")));
+    for _ in 0..4 {
+        w.tick().unwrap();
+    }
+    let api = w.api.as_ref().unwrap();
+    assert_eq!(&*api.uploads.borrow(), &["good.png"]);
+    assert_eq!(api.sent.borrow().len(), 2);
+    assert_eq!(api.sent.borrow()[1].1, "Caption");
+    assert_eq!(w.store.links[0].cursor.seq, 1);
+}
+
+#[test]
+fn changed_reply_file_is_not_substituted_on_retry_and_unknown_is_not_replayed() {
+    for unknown in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.host.page.replace(Some(reply_page("![](reply.png)")));
+        let api = w.api.as_ref().unwrap();
+        api.rate_limit.set(!unknown);
+        api.lost_ack.set(unknown);
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        if let Some(p) = &mut w.store.links[0].progress {
+            p.retry_at = 0;
+        }
+        w.host.reply_version.set(1);
+        let api = w.api.as_ref().unwrap();
+        api.rate_limit.set(false);
+        api.lost_ack.set(false);
+        w.tick().unwrap();
+        w.tick().unwrap();
+        assert_eq!(&*w.api.as_ref().unwrap().uploads.borrow(), &["reply.png"]);
+        assert_eq!(w.store.links[0].uncertain, unknown);
+    }
+}

@@ -116,6 +116,24 @@ describe("defaults", () => {
 });
 
 describe("answers and events in any order", () => {
+  it.each([true, false])("retains a pause on disk failure with the event delivered first = %s", async eventFirst => {
+    const key = "extensions/messaging.telegram";
+    const core = fakeCore();
+    core.backend.save = vi.fn(async () => ({ value: false, revision: 1, persisted: false }));
+    const view = createSettings(core.backend);
+    await view.ready;
+    if (eventFirst) core.elsewhere(key, false);
+    expect(await view.set(key, false)).toBe(false);
+    expect(view.settings[key]).toBe(false);
+    expect(view.unpersisted[key]).toBe(true);
+
+    core.backend.save = vi.fn(async () => ({ value: false, revision: 2, persisted: true }));
+    expect(await view.set(key, false)).toBe(true);
+    expect(view.settings[key]).toBe(false);
+    expect(view.unpersisted[key]).toBe(false);
+    view.dispose();
+  });
+
   it("keeps one save in flight per key and sends only the newest value next", async () => {
     const core = fakeCore();
     const store = createSettings(core.backend);

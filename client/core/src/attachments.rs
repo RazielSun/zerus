@@ -442,7 +442,11 @@ pub fn cache_name(name: &str) -> String {
     if is_device_name(&result) {
         result.insert(0, '_');
     }
-    if result.len() >= 4 && result[result.len() - 4..].eq_ignore_ascii_case(".lnk") {
+    if result
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(b".lnk"))
+    {
         result.push('_');
     }
     result
@@ -902,6 +906,7 @@ mod tests {
             "report_ final_.pdf"
         );
         assert_eq!(cache_name("C:\\Users\\example\\notes.txt"), "notes.txt");
+        assert_eq!(cache_name("отчёт.md"), "отчёт.md");
         assert_eq!(cache_name("Отчёт 2.txt"), "Отчёт 2.txt");
         assert_eq!(cache_name("trailing. . "), "trailing");
         assert_eq!(cache_name(""), "attachment");

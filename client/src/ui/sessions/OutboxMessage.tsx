@@ -171,6 +171,11 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
     const item = current();
     return item?.state === "waiting" ? composer.clearedWaitingBinding(item.handle, item.request_id) : undefined;
   };
+  const retryable = () => {
+    const item = current(), head = item?.binding?.queue[0];
+    return item?.state === "failed" && !item.target_changed && !item.discard
+      && head?.[0] === item.request_id && head[1] === "failed" ? item : undefined;
+  };
   const skippable = () => {
     const rows = scope?.rows(), item = current();
     const binding = item && composer.skipWaitingBinding(item.handle, item.request_id);
@@ -199,25 +204,31 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
     setReview(undefined);
     removeButton?.focus({ preventScroll: true });
   };
+  const submit = (handle: number, requestId: string, intent: WaitingRemovalIntent) => {
+    scope?.done?.();
+    const result = composer.removeWaiting(handle, requestId, intent);
+    if (scope?.removed) void result.then(() => scope.removed?.(requestId));
+  };
+  const retry = () => {
+    const item = retryable();
+    if (!item?.binding || composer.operationLocked()) return;
+    submit(item.handle, item.request_id, { kind: "change", binding: item.binding, action: { kind: "retry" } });
+  };
   const remove = (expected: unknown, restore: boolean) => {
     const bound = confirming();
     if (!bound || bound !== expected || !removable()
       || (restore && !bound.cleared && restorable()?.request_id !== bound.requestId)) return;
     setReview(undefined);
-    scope?.done?.();
-    const submit = (intent: WaitingRemovalIntent) => {
-      const result = composer.removeWaiting(bound.handle, bound.requestId, intent);
-      if (scope?.removed) void result.then(() => scope.removed?.(bound.requestId));
-    };
+    const apply = (intent: WaitingRemovalIntent) => submit(bound.handle, bound.requestId, intent);
     if (bound.discard) {
-      submit({ kind: "discard", binding: bound.discard });
+      apply({ kind: "discard", binding: bound.discard });
     } else if (bound.cleared) {
-      submit({ kind: "cleared", binding: bound.cleared, restore });
+      apply({ kind: "cleared", binding: bound.cleared, restore });
     } else if (bound.skipScope) {
       if (!bound.skipBinding) return;
-      submit({ kind: "skip_unknown", binding: bound.skipBinding, ...(restore ? { restore: true } : {}) });
+      apply({ kind: "skip_unknown", binding: bound.skipBinding, ...(restore ? { restore: true } : {}) });
     } else if (bound.binding) {
-      submit({ kind: "change", binding: bound.binding, action: { kind: "remove" } });
+      apply({ kind: "change", binding: bound.binding, action: { kind: "remove" } });
     }
   };
   return <>
@@ -227,7 +238,8 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
       <p class="act-inbox-hint">{tr("This message belongs to the cleared context. Restore it as a draft or remove it.")}</p>
     </Show>
     <Show when={!props.panel && !props.item.discard && props.item.blockedBy}>{(head) => (
-      <p class="act-inbox-hint">{tr("Waiting on the first queued message (delivery not confirmed): %1", head().preview || tr("Message with files"))}</p>
+      <p class="act-inbox-hint">{head().state === "failed" ? tr("Review the first message before the others can be sent.")
+        : tr("Waiting on the first queued message (delivery not confirmed): %1", head().preview || tr("Message with files"))}</p>
     )}</Show>
     <Show when={props.item.state === "unknown" && current()?.can_check_terminal}>
       <p class="act-error">{tr("Delivery unknown. Check Terminal before removing this message.")}</p>
@@ -236,7 +248,9 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
       <p class="act-inbox-hint">{tr("Delivery is unconfirmed. Check Activity before removing this message.")}</p>
     </Show>
     <Show when={props.item.state === "failed"}>
-      <p class="act-error">{tr("The agent did not accept this message.")}</p>
+      <p class="act-error">{current()?.can_check_terminal
+        ? tr("Check Terminal for a draft or dialog before retrying.")
+        : tr("The agent did not accept this message.")}</p>
     </Show>
     <Show when={checkable()}>
       <div role="status" class="act-inbox-hint">{(() => {
@@ -249,8 +263,12 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
       })()}</div>
     </Show>
     <Show when={current()}>
-      <div class="act-local-actions act-outbox-actions" classList={{ "queue-more": !!props.panel && !!(checkable() || skippable() || cleared() || current()?.can_check_terminal) }}>
+      <div class="act-local-actions act-outbox-actions" classList={{ "queue-more": !!props.panel && !!(retryable() || checkable() || skippable() || cleared() || current()?.can_check_terminal) }}>
         {props.children}
+        <Show when={retryable()}>
+          <button type="button" class="btn small" disabled={composer.operationLocked()}
+            onClick={retry}>{tr("Retry this message")}</button>
+        </Show>
         <Show when={checkable()}>
           <button type="button" class="btn small" disabled={checking()}
             onClick={() => void checkDelivery()}>{tr("Check delivery")}</button>

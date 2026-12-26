@@ -19,7 +19,8 @@ it("admits every shipped registration without reading preferences or importing i
   expectTypeOf<ExtensionFor<"session.inspector">>().toEqualTypeOf<
     "session.goal" | "session.plan" | "session.claude-loops" | "session.usage-breakdown"
   >();
-  expect(extensionIds).toHaveLength(18);
+  expectTypeOf<ExtensionFor<"messaging.adapter">>().toEqualTypeOf<"messaging.telegram">();
+  expect(extensionIds).toHaveLength(19);
   const slots = new Set<string>();
   for (const id of extensionIds) {
     const contract = featureContract(id);
@@ -28,7 +29,7 @@ it("admits every shipped registration without reading preferences or importing i
     expect(featureSupported(id), id).toBe(true);
     slots.add(contract.slot);
   }
-  expect(slots.size).toBe(11);
+  expect(slots.size).toBe(12);
   // Public session.inspector/1 has a separate version history.
   expect(featureContract("session.goal")).toEqual({
     slot: "builtin.session.inspector", required: { major: 1, minor: 0 }, available: { major: 1, minor: 0 },

@@ -200,7 +200,7 @@ export function QueuePanel(props: { button?: (element: HTMLButtonElement) => voi
         ? tr("Check Activity for the first message. Remove old messages here to send your draft.")
         : tr("Remove old messages here to send your draft. Nothing will be sent automatically."),
     };
-    if (first.state === "unknown" && waiting().length > 1) return {
+    if ((first.state === "unknown" || first.state === "failed") && waiting().length > 1) return {
       title: tr("Queue paused"),
       text: tr("Review the first message before the others can be sent."),
     };

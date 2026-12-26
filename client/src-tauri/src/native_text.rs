@@ -27,7 +27,7 @@ pub fn lines(texts: &[Text]) -> String {
     texts.iter().map(render).collect::<Vec<_>>().join("\n")
 }
 
-fn render_in(text: &Text, russian: bool) -> String {
+pub(crate) fn render_in(text: &Text, russian: bool) -> String {
     let args: Vec<String> = text
         .args
         .iter()

@@ -52,6 +52,7 @@
   "extensions/analytics.tokens": true,
   "extensions/analytics.voice": true,
   "extensions/composer.recording": true,
+  "extensions/messaging.telegram": true,
   "extensions/overview.account-limits": true,
   "extensions/overview.machines": true,
   "extensions/session.claude-loops": true,

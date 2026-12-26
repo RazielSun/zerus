@@ -193,6 +193,7 @@ pub enum QueueAction {
     Edit { text: String },
     Earlier,
     Later,
+    Retry,
     Remove,
 }
 
@@ -204,7 +205,7 @@ const QUEUE_CHANGED: &str = zerus_client_core::source!(
 /// already offered ID back into Waiting, so a text change always rotates it.
 fn change_waiting(entries: &mut Vec<Entry>, index: usize, action: QueueAction) -> Result<(), String> {
     let entry = &entries[index];
-    if !matches!(action, QueueAction::Remove) && entry.state != State::Waiting {
+    if !matches!(action, QueueAction::Remove | QueueAction::Retry) && entry.state != State::Waiting {
         return Err(QUEUE_CHANGED.into());
     }
     match action {
@@ -236,6 +237,15 @@ fn change_waiting(entries: &mut Vec<Entry>, index: usize, action: QueueAction) -
                 return Err(QUEUE_CHANGED.into());
             };
             entries.swap(index, other);
+        }
+        QueueAction::Retry => {
+            if index != 0 || entry.state != State::Failed {
+                return Err(QUEUE_CHANGED.into());
+            }
+            // The refusal belongs to the old request. Requeue the saved
+            // original in place for the normal guarded delivery path.
+            entries[0].request_id = uuid::Uuid::new_v4().to_string();
+            entries[0].state = State::Waiting;
         }
         QueueAction::Remove => {
             entries.remove(index);
@@ -319,7 +329,7 @@ pub(super) fn view(
                         claude_delivery_head(entry, key, &ctx.session, &ctx.row, ctx.online, details)
                     })
                 }),
-            can_check_terminal: entry.state == State::Unknown
+            can_check_terminal: matches!(entry.state, State::Unknown | State::Failed)
                 && !opencode_outbox(entry)
                 && !dsh_outbox(entry)
                 && entry.draft_key == key
@@ -1670,6 +1680,7 @@ impl Composers {
             return;
         };
         let original = restore.then(|| entries[index].clone());
+        let retry = matches!(change, Some(QueueAction::Retry));
         if let Some(action) = change {
             if let Err(error) = change_waiting(&mut entries, index, action) {
                 let _ = done.send(Err(error));
@@ -1718,7 +1729,7 @@ impl Composers {
                 Ok(()) => {
                     c.outbox = entries;
                     c.outbox_revision = c.outbox_revision.wrapping_add(1);
-                    c.queue_check_at = me.now() + CHECK_INTERVAL;
+                    c.queue_check_at = if retry { me.now() } else { me.now() + CHECK_INTERVAL };
                     if let Some(stored) = restored {
                         c.draft = stored.draft;
                         c.position = stored.position;

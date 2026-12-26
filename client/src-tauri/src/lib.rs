@@ -78,6 +78,8 @@ mod metrics;
 #[cfg(feature = "live")]
 mod mobile;
 #[cfg(feature = "live")]
+mod messaging;
+#[cfg(feature = "live")]
 mod model_servers;
 #[cfg(feature = "live")]
 mod native_text;
@@ -883,6 +885,13 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     app.state::<settings::Store>().0.clone(),
                 ));
                 app.state::<actions::Actions>().set_termination_pump(pump.clone());
+                app.manage(messaging::start(
+                    &dir,
+                    pump.clone(),
+                    app.state::<actions::Actions>().inner().clone(),
+                    app.state::<settings::Store>().0.clone(),
+                    replay,
+                ));
                 let allowed = actions::actions_allowed(
                     std::env::var("ZERUS_CLIENT_REPLAY").ok().as_deref(),
                     std::env::var("ZERUS_CLIENT_HGS").ok().as_deref(),
@@ -1834,6 +1843,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         worktree_policy::worktree_policy_read,
         worktree_policy::worktree_policy_choose,
         worktree_policy::worktree_policy_apply,
+        messaging::external_chat,
         mobile::mobile_phone_open,
         mobile::mobile_phone_close,
         mobile::mobile_phone_invite,
@@ -2152,6 +2162,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         session_files::media::session_media,
         session_files::media::session_media_external,
         session_files::media::picture::session_media_copy_image,
+        session_files::media::session_media_copy_path,
         #[cfg(target_os = "linux")]
         session_files::video::session_video_open,
         #[cfg(target_os = "linux")]

@@ -19,7 +19,7 @@ default = ["live"]
 # Streams from `hgs watch` through zerus-client-core. Without it the app builds
 # with no data source and the frontend uses its built-in replay.
 # On Linux it talks to Konsole over D-Bus (libdbus) for terminal tabs.
-live = ["dep:qrcodegen", "dep:image", "dep:zerus-client-core", "dep:zerus-extension-contract", "dep:zerus-extension-repository", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
+live = ["dep:qrcodegen", "dep:image", "dep:keyring", "dep:ring", "dep:pulldown-cmark", "dep:zerus-client-core", "dep:zerus-extension-contract", "dep:zerus-extension-repository", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
 # Voice messages: microphone capture through client/media (cpal). Linux
 # builds need the ALSA development package; nothing else does.
 media = ["live", "dep:zerus-client-media"]
@@ -29,6 +29,12 @@ media = ["live", "dep:zerus-client-media"]
 video = ["media", "zerus-client-media/video"]
 
 [dependencies]
+# Recognize explicit reply attachments without interpreting examples in code.
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+# Telegram credentials never enter the settings store or the replica.
+keyring = { version = "3.6.3", optional = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# Existing TLS dependency, also used to seal the bounded External Chat inbox.
+ring = { version = "0.17", optional = true }
 # Same Nayuki encoder as Qt, generating pairing QR modules locally.
 qrcodegen = { version = "1.8", optional = true }
 tauri = { version = "2", features = ["tray-icon", "unstable"] }

@@ -1469,6 +1469,44 @@ pub async fn dispatch_as(
     dispatch_composer_as(state, target, action, request_id, None).await
 }
 
+/// External Chat pins a verified machine for the lifetime of the binding.
+/// Apply the CLI guard to the actual send, even if an SSH alias changed
+/// between a watch refresh and dispatch. Capability probes carry no input.
+pub(crate) async fn dispatch_external_message(
+    state: &Actions,
+    target: Target,
+    text: String,
+    attachments: Vec<zerus_client_core::attachments::Attachment>,
+    request_id: String,
+    machine: String,
+) -> Result<Outcome, String> {
+    if blocked() {
+        return Ok(failed(REPLAY_NEEDS_HGS));
+    }
+    let action = Action::Send {
+        text,
+        attachments,
+        agent_id: None,
+        expected_compaction_id: None,
+    };
+    dispatch_with_plan(
+        state,
+        target,
+        action,
+        request_id,
+        move |hgs, inv, _| {
+            if inv.stdin.is_none() {
+                return run(hgs, inv);
+            }
+            let mut guarded = inv.clone();
+            zerus_client_core::worktrees::guard(&mut guarded.args, &machine);
+            run(hgs, &guarded)
+        },
+        None,
+    )
+    .await
+}
+
 pub(crate) async fn dispatch_composer_as(
     state: &Actions,
     target: Target,

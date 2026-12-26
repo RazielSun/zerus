@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { inTauri, onSessionMedia, sessionMedia, sessionMediaCopyImage, sessionMediaExternal } from "../bridge";
+import { inTauri, onSessionMedia, sessionMedia, sessionMediaCopyImage, sessionMediaCopyPath, sessionMediaExternal } from "../bridge";
 import { mediaKind, mediaName, mediaNote, type MediaAnswer, type MediaKind } from "../ui/sessions/media";
 import { tr } from "../i18n";
 
@@ -136,9 +136,10 @@ export function openMedia(scope: MediaScope, href: string) {
 
 /** Never retry a copy. A changed grant needs a fresh lookup next time
  * the user opens a tile, including any other tile sharing that token. */
-export async function copyMediaImage(file: MediaViewerFile) {
+export async function copyMediaImage(file: MediaViewerFile, what: "image" | "path" = "image") {
   try {
-    await sessionMediaCopyImage(file.token);
+    if (what === "path") await sessionMediaCopyPath(file.token);
+    else await sessionMediaCopyImage(file.token);
   } catch (error) {
     if (error === "changed") {
       for (const key of order) if (tiles[key]?.token === file.token) setTiles(key, "stale", true);

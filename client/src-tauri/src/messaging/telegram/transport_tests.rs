@@ -1,0 +1,328 @@
+//! Exercise the wire format against a loopback Bot API, with a synthetic bot.
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+fn exchange(listener: &TcpListener, route: &str, status: u16, reply: &[u8]) -> Vec<u8> {
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&socket);
+    let mut lines = reader.by_ref().lines().map(|line| line.unwrap());
+    assert_eq!(lines.next().unwrap(), format!("{route} HTTP/1.1"));
+    let mut size = 0;
+    for line in lines.take_while(|line| !line.is_empty()) {
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            size = value.trim().parse::<usize>().unwrap();
+        }
+    }
+    let mut body = vec![0; size];
+    reader.read_exact(&mut body).unwrap();
+    write!(
+        socket,
+        "HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        reply.len()
+    )
+    .unwrap();
+    socket.write_all(reply).unwrap();
+    body
+}
+
+fn loopback() -> (TcpListener, Telegram) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let api = Telegram {
+        bot_id: 1,
+        token: "1:fixture".into(),
+        origin,
+        agent: ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .http_status_as_error(false)
+            .build()
+            .new_agent(),
+    };
+    (listener, api)
+}
+
+#[test]
+fn photo_roundtrip_keeps_bytes_and_caption_on_document_fallback() {
+    let (listener, api) = loopback();
+    let png = b"\x89PNG\r\n\x1a\n\x00\xff";
+    let caption = "Описание 📷";
+    let server = std::thread::spawn(move || {
+        let request = exchange(
+            &listener,
+            "POST /bot1:fixture/getFile",
+            200,
+            br#"{"ok":true,"result":{"file_path":"photos/sample.png","file_size":10}}"#,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request).unwrap(),
+            json!({"file_id":"original"})
+        );
+        exchange(
+            &listener,
+            "GET /file/bot1:fixture/photos/sample.png",
+            200,
+            png,
+        );
+        let receipt = br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#;
+        for (method, field, status, reply) in [
+            (
+                "sendPhoto",
+                "photo",
+                400,
+                br#"{"ok":false,"error_code":400}"#.as_slice(),
+            ),
+            ("sendDocument", "document", 200, receipt.as_slice()),
+        ] {
+            let body = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                status,
+                reply,
+            );
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains(&format!("name=\"{field}\"; filename=\"screen.png\"")));
+            assert!(text.contains(caption));
+            assert!(body.windows(png.len()).any(|bytes| bytes == png));
+        }
+        let request = exchange(
+            &listener,
+            "POST /bot1:fixture/sendRichMessage",
+            200,
+            receipt,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request).unwrap()["rich_message"]["markdown"],
+            "**done**"
+        );
+    });
+    let attachment = api
+        .download(&RemoteFile {
+            id: "original".into(),
+            name: "screen.png".into(),
+            size: None,
+        })
+        .unwrap();
+    assert_eq!(attachment.mime, "image/png");
+    assert_eq!(&*attachment.bytes, png);
+    assert!(api.post_file(-5, &attachment, caption.into()).is_ok());
+    assert!(api.post(-5, "**done**".into()).is_ok());
+    server.join().unwrap();
+}
+
+#[test]
+fn final_activity_reply_posts_local_png_once_as_a_photo_with_caption() {
+    use super::super::{
+        activity::{Cursor, Files, Identity, Page},
+        reply_files, Selection,
+    };
+    let identity = Identity {
+        machine: "machine".into(),
+        launch: None,
+        selection: Selection {
+            computer: String::new(),
+            session: "session".into(),
+            run: "run".into(),
+            conversation: "thread".into(),
+        },
+    };
+    let text = "Скриншот Zerus\n\n![Screen](shots/screen.png)\n[Preview](shots/screen.png)";
+    let page = Page::parse(
+        &json!({"agent":"codex","cursor":1,"events":[
+            {"run_id":"run","type":"Stop","seq":1,"message_text":text}
+        ]}),
+        "run",
+        "thread",
+    )
+    .unwrap();
+    let item = page
+        .outgoing(&mut Cursor::default(), None)
+        .unwrap()
+        .unwrap();
+    let Some(Files::Reply(files)) = item.files else {
+        panic!("missing reply image")
+    };
+    assert_eq!(files.len(), 1);
+    let png = include_bytes!("../../../icons/32x32.png");
+    let file = Attachment {
+        name: "screen.png".into(),
+        mime: "image/png".into(),
+        bytes: png[..].into(),
+        reference: String::new(),
+    };
+    let receipt = json!({"request_id":"request","name":"fixture","conversation_id":"thread","run_id":"run",
+        "requested_path":"shots/screen.png","file_name":"screen.png","sha256":reply_files::digest(&file),
+        "bytes":png.len(),"data_base64":json!(file)["data_base64"]});
+    let image = reply_files::decode(
+        &serde_json::to_vec(&receipt).unwrap(),
+        &identity,
+        "fixture",
+        "run",
+        &files[0],
+        "request",
+    )
+    .unwrap();
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let body = exchange(
+            &listener,
+            "POST /bot1:fixture/sendPhoto",
+            200,
+            br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#,
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"photo\"; filename=\"screen.png\""));
+        assert!(text.contains("name=\"caption\"\r\n\r\nСкриншот Zerus\r\n"));
+        assert!(!text.contains("shots/"));
+        assert!(body.windows(png.len()).any(|part| part == png));
+    });
+    assert!(api
+        .post_file(-5, &image, api.caption(&item.text).into())
+        .is_ok());
+    server.join().unwrap();
+}
+
+#[test]
+fn activity_bitmap_and_webp_are_delivered_as_photos_and_gif_as_animation() {
+    use image::{DynamicImage, ImageFormat};
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        for method in ["sendPhoto", "sendPhoto", "sendAnimation"] {
+            let body = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                200,
+                br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#,
+            );
+            let text = String::from_utf8_lossy(&body);
+            if method == "sendPhoto" {
+                assert!(text.contains("name=\"photo\"; filename=\"shot.png\""));
+                assert!(body.windows(8).any(|b| b == b"\x89PNG\r\n\x1a\n"));
+            } else {
+                assert!(text.contains("name=\"animation\"; filename=\"shot.gif\""));
+            }
+        }
+    });
+    for (ext, format) in [
+        ("bmp", ImageFormat::Bmp),
+        ("webp", ImageFormat::WebP),
+        ("gif", ImageFormat::Gif),
+    ] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(8, 4)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        let data = bytes.into_inner();
+        let file = Attachment {
+            name: format!("shot.{ext}"),
+            mime: zerus_client_core::attachments::sniff(&data),
+            bytes: data.into(),
+            reference: String::new(),
+        };
+        assert!(api.post_file(-5, &file, "preview".into()).is_ok());
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn typing_is_a_transient_action_and_respects_the_provider_cooldown() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        for (status, reply) in [
+            (200, br#"{"ok":true,"result":true}"#.as_slice()),
+            (
+                429,
+                br#"{"ok":false,"error_code":429,"parameters":{"retry_after":33}}"#.as_slice(),
+            ),
+        ] {
+            let body = exchange(
+                &listener,
+                "POST /bot1:fixture/sendChatAction",
+                status,
+                reply,
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"chat_id":-5,"action":"typing"})
+            );
+        }
+    });
+    assert_eq!(api.typing(-5), Duration::from_secs(4));
+    assert_eq!(api.typing(-5), Duration::from_secs(33));
+    server.join().unwrap();
+}
+
+#[test]
+fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let ok = br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#;
+        for label in ["You via Zerus", "Вы через Zerus"] {
+            let text = format!("👤 {label}\nПривет! 👋");
+            let body = exchange(&listener, "POST /bot1:fixture/sendMessage", 200, ok);
+            let posted: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(posted["text"], text);
+            let entities =
+                json!([{"type":"bold","offset":3,"length":label.encode_utf16().count()}]);
+            assert_eq!(posted["entities"], entities);
+            let rich = exchange(
+                &listener,
+                "POST /bot1:fixture/sendRichMessage",
+                400,
+                br#"{"ok":false,"error_code":400}"#,
+            );
+            let markdown: Value = serde_json::from_slice(&rich).unwrap();
+            assert_eq!(
+                markdown["rich_message"]["markdown"],
+                format!("**👤 {label}**\n**body**")
+            );
+            let plain = exchange(&listener, "POST /bot1:fixture/sendMessage", 200, ok);
+            let fallback: Value = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(fallback["entities"], entities);
+            assert_eq!(fallback["text"], format!("👤 {label}\n**body**"));
+            let body = exchange(&listener, "POST /bot1:fixture/sendDocument", 200, ok);
+            let form = String::from_utf8_lossy(&body);
+            assert!(form.contains(&format!("name=\"caption\"\r\n\r\n{text}\r\n")));
+            assert!(form.contains(&format!("name=\"caption_entities\"\r\n\r\n{entities}\r\n")));
+            let body = exchange(&listener, "POST /bot1:fixture/sendMessage", 200, ok);
+            let agent: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(agent["text"], text);
+            assert!(agent.get("entities").is_none());
+        }
+    });
+    for russian in [false, true] {
+        let label =
+            crate::native_text::render_in(&zerus_client_core::text!("You via Zerus"), russian);
+        let text = format!("👤 {label}\nПривет! 👋");
+        let formatted = format!("👤 {label}\n**body**");
+        let owner = Part {
+            text: &text,
+            heading: true,
+        };
+        assert_eq!(api.post(-5, owner).ok(), Some(text.len()));
+        assert_eq!(
+            api.post(
+                -5,
+                Part {
+                    text: &formatted,
+                    heading: true
+                }
+            )
+            .ok(),
+            Some(formatted.len())
+        );
+        let file = Attachment {
+            name: "report.txt".into(),
+            mime: "text/plain".into(),
+            bytes: vec![1, 2].into(),
+            reference: String::new(),
+        };
+        assert!(api.post_file(-5, &file, owner).is_ok());
+        assert_eq!(api.post(-5, text.as_str().into()).ok(), Some(text.len()));
+    }
+    server.join().unwrap();
+}

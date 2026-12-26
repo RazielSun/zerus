@@ -165,34 +165,42 @@ fn user_message(event: &Value) -> Option<Value> {
 fn wire_messages(bytes: &[u8], clipped_start: bool) -> Vec<Value> {
     let mut messages: Vec<Value> = Vec::new();
     let mut envelopes = Vec::new();
-    let mut steps = BTreeMap::<String, usize>::new();
-    let mut finishes = BTreeMap::<String, (String, String)>::new();
+    let mut steps = BTreeMap::<(usize, String), usize>::new();
+    let mut finishes = BTreeMap::new();
     let mut parts = BTreeSet::new();
+    // A public main turn owns its wire steps until the next main prompt.
+    // A clipped prefix or a non-user prompt carries no such identity.
+    let mut user_turn = None;
+    let mut segment = 0;
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
-        if (clipped_start && index == 0) || line.len() > 1024 * 1024 || !line.ends_with(b"\n") {
-            continue;
-        }
-        if ![
-            b"agent.message.appended".as_slice(),
-            b"context.append_loop_event".as_slice(),
-            b"turn.prompt".as_slice(),
-        ]
-        .iter()
-        .any(|kind| line.windows(kind.len()).any(|part| part == *kind))
-        {
-            continue;
-        }
-        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+        // A missing record may have started another main turn. Keep the
+        // display history but never join a step or its finish across a gap.
+        let event = (!(clipped_start && index == 0) && line.len() <= 1024 * 1024
+            && line.ends_with(b"\n"))
+            .then(|| serde_json::from_slice::<Value>(line).ok())
+            .flatten();
+        let Some(event) = event.filter(|v| !matches!(string(v, "type"), "" | "gap" | "wire.gap")) else {
+            user_turn = None;
+            segment = index + 1;
             continue;
         };
         if !["", "main"].contains(&string(&event, "agentId")) {
             continue;
         }
+        if event["type"] == "turn.prompt" {
+            segment = index + 1;
+            user_turn = event["turnId"].as_u64().filter(|id| {
+                *id <= i64::MAX as u64 && event["agentId"] == "main" && event["origin"]["kind"] == "user"
+            });
+        }
         if let Some(message) = user_message(&event) {
             messages.push(message);
             continue;
         }
-        if let Some(message) = assistant_message(&event) {
+        if let Some(mut message) = assistant_message(&event) {
+            if let Some(id) = user_turn {
+                message["kimi_turn_id"] = json!(id);
+            }
             envelopes.push(message);
             continue;
         }
@@ -202,10 +210,10 @@ fn wire_messages(bytes: &[u8], clipped_start: bool) -> Vec<Value> {
         let item = &event["event"];
         if string(item, "type") == "step.end" && !string(item, "uuid").is_empty() {
             finishes.insert(
-                string(item, "uuid").into(),
+                (segment, string(item, "uuid").to_owned()),
                 (
-                    string(item, "messageId").into(),
-                    string(item, "finishReason").into(),
+                    string(item, "messageId").to_owned(),
+                    string(item, "finishReason").to_owned(),
                 ),
             );
             continue;
@@ -225,14 +233,18 @@ fn wire_messages(bytes: &[u8], clipped_start: bool) -> Vec<Value> {
         {
             continue;
         }
-        if let Some(index) = steps.get(step) {
+        let key = (segment, step.to_owned());
+        if let Some(index) = steps.get(&key) {
             let combined = format!("{}\n{}", string(&messages[*index], "detail"), text);
             messages[*index]["detail"] = json!(journal::clipped(&json!(combined), 32000));
         } else {
-            steps.insert(step.into(), messages.len());
+            steps.insert(key, messages.len());
             messages.push(json!({"type":"AgentMessage", "source":"kimi_wire", "at":at,
                 "message_id":format!("kimi-step:{step}"), "agent_id":"", "message_phase":"commentary",
                 "detail":journal::clipped(&json!(text),32000)}));
+            if let Some(id) = user_turn {
+                messages.last_mut().unwrap()["kimi_turn_id"] = json!(id);
+            }
         }
     }
     let mut mirrored = BTreeSet::new();
@@ -484,6 +496,54 @@ mod tests {
         json!({"type":"agent.message.appended", "time":400000,
             "message":{"message":{"role":"assistant", "content":[{"type":"text", "text":text}]},
                 "meta":{"messageId":id, "finish":{"finishReason":finish}}}})
+    }
+
+    #[test]
+    fn public_finals_keep_the_exact_main_user_turn_even_for_turn_zero() {
+        let mut job = user_turn(1, "job");
+        job["origin"]["kind"] = json!("cron_job");
+        let messages = wire_messages(&lines(&[
+            user_turn(0, "question"), text_part("s", "p", "answer", 101000),
+            step_end("s", "answer", "stop"), job,
+            text_part("t", "q", "private", 102000), step_end("t", "job", "stop"),
+        ]), false);
+        assert_eq!(messages.iter().find(|m| m["detail"] == "answer").unwrap()["kimi_turn_id"], 0);
+        assert!(messages.iter().find(|m| m["detail"] == "private").unwrap()["kimi_turn_id"].is_null());
+    }
+
+    #[test]
+    fn a_missing_wire_boundary_breaks_step_and_turn_ownership_until_the_next_user_prompt() {
+        let mut job = user_turn(1, &"x".repeat(1024 * 1024));
+        job["origin"]["kind"] = json!("cron_job");
+        for gap in [
+            lines(&[json!({"type":"gap"})]),
+            lines(&[json!({"type":"wire.gap"})]),
+            b"invalid json\n".to_vec(),
+            lines(&[job]),
+        ] {
+            let mut input = lines(&[
+                user_turn(0, "question"),
+                text_part("complete", "a", "earlier", 100100),
+                step_end("complete", "m0", "stop"),
+                text_part("s", "b", "partial", 100200),
+            ]);
+            input.extend(gap);
+            input.extend(lines(&[
+                text_part("s", "c", "background", 101000),
+                step_end("s", "m1", "stop"),
+                envelope("m2", "late envelope", "completed"),
+                user_turn(2, "next"),
+                text_part("t", "d", "new answer", 102000),
+                step_end("t", "m3", "stop"),
+            ]));
+            let messages = wire_messages(&input, false);
+            let row = |text: &str| messages.iter().find(|m| m["detail"] == text).unwrap();
+            assert_eq!(row("earlier")["kimi_turn_id"], 0);
+            assert_eq!(row("partial")["message_phase"], "commentary");
+            assert!(row("background")["kimi_turn_id"].is_null());
+            assert!(row("late envelope")["kimi_turn_id"].is_null());
+            assert_eq!(row("new answer")["kimi_turn_id"], 2);
+        }
     }
 
     fn lines(events: &[Value]) -> Vec<u8> {

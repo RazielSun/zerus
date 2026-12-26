@@ -1,0 +1,244 @@
+//! Telegram file IDs are opaque and safe to queue. Download URLs include
+//! the bot credential and must never cross the provider boundary.
+use super::{
+    heading_entities, post_with_fallback, Attachment, Part, PostFailure, RemoteFile, Result,
+    Telegram,
+};
+use serde_json::{json, Value};
+use zerus_client_core::attachments::{cache_name, sniff, MAX_ATTACHMENT_BYTES};
+
+const DOWNLOAD: &str = "Zerus could not download the attachment. Please resend it.";
+const SIZE: &str = "Send a nonempty file up to 10 MiB.";
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+pub(super) fn remote(m: &Value) -> Option<RemoteFile> {
+    let (source, default_name) = if let Some(photos) = m["photo"].as_array() {
+        let photo = photos.iter().max_by_key(|p| {
+            let dimension = |k: &str| p[k].as_u64().unwrap_or(0);
+            (
+                dimension("width").saturating_mul(dimension("height")),
+                dimension("file_size"),
+            )
+        })?;
+        (photo, "photo.jpg")
+    } else {
+        [
+            ("document", "attachment"),
+            ("video", "video.mp4"),
+            ("audio", "audio.mp3"),
+        ]
+        .into_iter()
+        .find_map(|(key, name)| m[key].is_object().then_some((&m[key], name)))?
+    };
+    Some(RemoteFile {
+        id: source["file_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 1024)?
+            .to_owned(),
+        name: cache_name(source["file_name"].as_str().unwrap_or(default_name)),
+        size: source["file_size"].as_u64(),
+    })
+}
+
+fn check_size(size: Option<u64>) -> Result<()> {
+    if size.is_some_and(|n| n == 0 || n > MAX_ATTACHMENT_BYTES as u64) {
+        return Err(SIZE);
+    }
+    Ok(())
+}
+
+fn file_path(metadata: &Value) -> Result<&str> {
+    check_size(metadata["file_size"].as_u64())?;
+    metadata["file_path"]
+        .as_str()
+        .filter(|s| {
+            s.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+        })
+        .ok_or(DOWNLOAD)
+}
+
+impl Telegram {
+    pub(super) fn fetch(&self, file: &RemoteFile) -> Result<Attachment> {
+        check_size(file.size)?;
+        let metadata = self
+            .call("getFile", json!({"file_id":file.id}))
+            .map_err(|_| DOWNLOAD)?;
+        let path = file_path(&metadata)?;
+        let mut response = self
+            .agent
+            .get(format!("{}/file/bot{}/{path}", self.origin, self.token))
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call()
+            .map_err(|_| DOWNLOAD)?;
+        if response.status() != 200 {
+            return Err(DOWNLOAD);
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ATTACHMENT_BYTES as u64 + 1)
+            .read_to_vec()
+            .map_err(|_| DOWNLOAD)?;
+        check_size(Some(bytes.len() as u64))?;
+        if metadata["file_size"]
+            .as_u64()
+            .or(file.size)
+            .is_some_and(|n| n != bytes.len() as u64)
+        {
+            return Err(DOWNLOAD);
+        }
+        Ok(Attachment {
+            name: file.name.clone(),
+            mime: sniff(&bytes),
+            bytes: bytes.into(),
+            reference: String::new(),
+        })
+    }
+
+    pub(super) fn upload(
+        &self,
+        chat: i64,
+        file: &Attachment,
+        caption: Part<'_>,
+    ) -> std::result::Result<(), PostFailure> {
+        let converted = photo_copy(file);
+        let media = converted.as_ref().unwrap_or(file);
+        let inline = matches!(
+            media.mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif"
+        );
+        post_with_fallback(chat, inline, |as_media| {
+            let (method, field, upload) = match (as_media, media.mime.as_str()) {
+                (true, "image/gif") => ("sendAnimation", "animation", media),
+                (true, _) => ("sendPhoto", "photo", media),
+                (false, _) => ("sendDocument", "document", file),
+            };
+            let boundary = uuid::Uuid::new_v4().simple().to_string();
+            let body = multipart(&boundary, chat, field, upload, caption);
+            self.request_bytes(
+                method,
+                &format!("multipart/form-data; boundary={boundary}"),
+                &body,
+                TIMEOUT,
+            )
+        })
+    }
+}
+
+// Telegram may render WebP as a sticker and BMP as a document. Keep the
+// original bytes for the document fallback, including on conversion failure.
+fn photo_copy(file: &Attachment) -> Option<Attachment> {
+    use image::{ImageFormat, ImageReader};
+    use std::io::Cursor;
+    use zerus_client_core::attachments::{image::dimensions, MAX_IMAGE_PIXELS};
+
+    if !matches!(file.mime.as_str(), "image/webp" | "image/bmp") {
+        return None;
+    }
+    let size = dimensions(&file.bytes)?;
+    if u64::from(size.width) * u64::from(size.height) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let mut reader = ImageReader::new(Cursor::new(&file.bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let bitmap = reader.decode().ok()?;
+    let mut output = vec![0; MAX_ATTACHMENT_BYTES];
+    let mut writer = Cursor::new(output.as_mut_slice());
+    bitmap.write_to(&mut writer, ImageFormat::Png).ok()?;
+    let len = writer.position() as usize;
+    output.truncate(len);
+    Some(Attachment {
+        name: std::path::Path::new(&file.name)
+            .with_extension("png")
+            .to_string_lossy()
+            .into_owned(),
+        mime: "image/png".into(),
+        bytes: output.into(),
+        reference: String::new(),
+    })
+}
+
+fn multipart(
+    boundary: &str,
+    chat: i64,
+    field: &str,
+    file: &Attachment,
+    caption: Part<'_>,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(file.bytes.len() + caption.text.len() + 1024);
+    let mut part = |name: &str, value: &str| {
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+    };
+    part("chat_id", &chat.to_string());
+    if !caption.text.is_empty() {
+        part("caption", caption.text);
+        if let Some(entities) = heading_entities(caption) {
+            part("caption_entities", &entities.to_string());
+        }
+    }
+    let name = cache_name(&file.name);
+    let mime = &file.mime; // Sniffed locally from the verified attachment bytes.
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
+    body.extend_from_slice(&file.bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn download_rejects_empty_oversize_or_non_telegram_paths() {
+        for size in [0, MAX_ATTACHMENT_BYTES as u64 + 1] {
+            assert_eq!(
+                file_path(&json!({"file_path":"photos/file_7.jpg", "file_size":size})),
+                Err(SIZE)
+            );
+        }
+        for path in [
+            "",
+            "/tmp/file",
+            "../file",
+            "x/%2e%2e/file",
+            "file?x",
+            "https://example.test/1",
+        ] {
+            assert_eq!(file_path(&json!({"file_path":path})), Err(DOWNLOAD));
+        }
+        assert_eq!(
+            file_path(&json!({"file_path":"photos/file_7.jpg"})),
+            Ok("photos/file_7.jpg")
+        );
+    }
+
+    #[test]
+    fn multipart_preserves_binary_and_caption_but_never_injects_headers() {
+        let file = Attachment {
+            name: "../a\"\r\nотчёт.md".into(),
+            mime: "application/octet-stream".into(),
+            bytes: vec![0, 255, 1].into(),
+            reference: String::new(),
+        };
+        let body = multipart("bound", -5, "document", &file, "Hello\n🚀".into());
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
+        assert!(text.contains("name=\"caption\"\r\n\r\nHello\n🚀\r\n"));
+        assert!(text.contains("name=\"document\"; filename=\"a___отчёт.md\"\r\n"));
+        assert!(body.ends_with(b"\r\n\r\n\x00\xff\x01\r\n--bound--\r\n"));
+        let body = multipart("bound", -5, "photo", &file, "".into());
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"photo\""));
+        assert!(!text.contains("caption"));
+    }
+}

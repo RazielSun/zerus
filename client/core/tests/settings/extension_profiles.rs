@@ -30,7 +30,9 @@ fn all_controls_share_one_revision_and_the_batch_arrives_before_changed_keys() {
         "client/launcherOrder": "", "client/planOrder": "", "client/overviewLayout": ""
     }));
     for (name, value) in &before {
-        if name.starts_with("extensions/") || name.starts_with("client/launcher/") {
+        if (name.starts_with("extensions/") && !name.starts_with("extensions/messaging."))
+            || name.starts_with("client/launcher/")
+        {
             expected.insert(name.clone(), value.clone());
         }
     }
@@ -156,6 +158,7 @@ fn malformed_out_of_scope_or_mismatched_maps_never_publish() {
         "workspace/alwaysOnTop",
         "automaticApprovals/enabled",
         "extensions/unknown",
+        "extensions/messaging.telegram",
         "client/launcher/unknown",
         "client/launcher/grok/extra",
         "accounts/hide/test",

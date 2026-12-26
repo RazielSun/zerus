@@ -1035,8 +1035,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
       can_check_terminal: row.state === "running" && item.can_check_terminal === true && !item.target_changed && !!item.run_id && !!item.conversation_id
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
-      blockedBy: index > 0 && item.state === "waiting" && head?.state === "unknown"
-        ? { requestId: head.request_id, preview: head.preview } : undefined,
+      blockedBy: index > 0 && item.state === "waiting" && (head?.state === "unknown" || head?.state === "failed")
+        ? { requestId: head.request_id, preview: head.preview, state: head.state } : undefined,
     }));
   });
   const project = createActivityProjections();

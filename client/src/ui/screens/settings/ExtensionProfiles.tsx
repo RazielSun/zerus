@@ -224,7 +224,7 @@ export function ExtensionProfiles(props: { close(): void; initial?: ExtensionKit
     <Switch>
       <Match when={step() === "list"}>
         <div class="dlg-body">
-          <p>{tr("Save built-in extensions, agent visibility, options and layout. Accounts, sessions and local packages stay unchanged.")}</p>
+          <p>{tr("Save interface features, agent visibility, options and layout. Integrations, accounts, sessions and local packages stay unchanged.")}</p>
           <div class="ep-capture">
             <form class="ep-save" onSubmit={event => { event.preventDefault(); save(); }}>
               <TextInput class="field" placeholder={tr("Profile name")} aria-label={tr("Profile name")}

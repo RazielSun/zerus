@@ -2710,6 +2710,133 @@ does. Events of jobs that no live session holds are not recorded. A command
 such a job runs, such as `hgs task` or `hgs self`, acts as that session while
 the job is on its conversation.
 
+### Telegram and External Chat
+
+Telegram is a built-in extension, enabled by default. **Settings → Extensions
+→ Integrations → Telegram** pauses or resumes messaging on this computer.
+Turning it off hides the setup page and stops new transfers in both directions.
+An operation already under way can finish. The saved token and session links
+stay in place, so pending messages can arrive when you turn it back on.
+If Zerus cannot save the switch, the change still applies until you quit.
+Choose **Retry** beside the warning before restarting to keep the change.
+Use **Disconnect** to remove a link or the saved bot. Extension profiles
+leave this switch unchanged.
+
+1. In **Settings → Integrations → Telegram**, open **@BotFather**, create
+   a dedicated bot with `/newbot` and paste its token into **Bot token**.
+   Use one Zerus installation per bot. **Connect** checks the token and
+   opens a private conversation with the bot. Press **Start** in Telegram.
+2. Verify your Telegram account and numeric ID in Zerus before confirming.
+   Confirmation enables adding the bot to groups and allows it to receive
+   ordinary messages in **every** group it joins. Keep it out of unrelated
+   groups. If you added the bot before enabling group messages, remove it
+   and add it again. The token stays in this computer's system credential
+   store. The desktop app contacts the Telegram Bot API directly.
+   **Test connection** checks the token, webhook and group permissions.
+3. Choose a private Telegram group without topics. Everyone with access
+   to the group can read the messages and replies shared there. Only messages
+   from the Telegram account you verified in Zerus go to the agent.
+   Zerus does not check the member list or pause delivery when people join
+   or leave. You manage who can read the conversation in Telegram.
+   In the session's context menu choose **External Chat → Telegram →
+   Select Telegram Group**. Select the group in Telegram and confirm its
+   name in Zerus. Pairing links expire after five minutes. Each session
+   and each group can have only one binding at a time. Two SSH aliases
+   for the same computer share the same session binding.
+   Wait for Zerus to confirm the connection before sending your first
+   message. Zerus skips messages already queued for that group at confirmation.
+   If it cannot check the whole queue, let pending updates clear and retry.
+
+While the desktop app runs, including in the tray, messages from your
+account go to the bound agent through ordinary session input. Treat
+access to this Telegram account as access to the agent. Everyone in the
+group can see new public messages, their attachments and agent replies.
+Telegram stores them in its cloud. Zerus uses Telegram Rich Markdown for
+formatted replies, including headings, links, lists, tables and code.
+If Telegram rejects the format, Zerus sends the text without formatting.
+
+While a linked session shows **Working**, the bot refreshes Telegram's
+typing indicator about every four seconds. The reply clears the indicator.
+If the session stops, needs input or switches to **Background**, the
+indicator expires on its own. No status messages appear in chat history.
+
+Messages you send directly in Zerus carry the heading **👤 You via Zerus**
+in the app's interface language, including on the first attachment.
+The bot leaves agent replies unlabelled and skips echoes of Telegram input.
+
+Send photos or files up to 10 MiB each, with or without a caption.
+Each Telegram file and its caption arrive as one session message.
+Photos use the largest available size. Send an image as a document to
+preserve the original bytes. If the file cannot be downloaded, Zerus
+reports the failure and withholds the caption. The target agent must
+support attachments. In the other direction, Zerus reads verified Activity
+attachments from the session computer.
+
+External Chat also uploads pictures linked in a new final agent reply.
+Both `![Preview](shots/screen.png)` and `[Preview](shots/screen.png)` work.
+Paths resolve on the session computer, including over SSH. Relative paths
+start in the session's working folder. The first twelve distinct files in
+a reply are eligible, up to 10 MiB each. Plain paths, code examples and
+tool previews do not trigger uploads. Web links stay in the message.
+To attach another file, the agent can use `[Report](out/report.pdf "attachment")`.
+Keep these documents in the session folder or the system temporary folder,
+outside hidden paths. Update the session computer's CLI for document attachments.
+Ordinary document and source links stay links.
+
+Zerus sends JPEG and PNG as photos, converts supported WebP and BMP pictures
+to PNG and sends GIFs as animations. Other files travel as documents.
+If conversion fails or Telegram rejects the media format, Zerus tries the
+original file as a document. The first available file carries the reply text
+as a plain caption. Longer captions continue in a separate message. If a
+linked file is unavailable, the chat receives a notice and the reply continues.
+
+OpenCode input can appear while still queued, as it does in Activity.
+Earlier history, tool output, forwarded input, routed questions, native
+question replies, slash commands and permission controls stay outside the
+bridge. Use Zerus to handle approvals. Keep the computer online.
+Telegram retains pending updates for at most 24 hours. Update the CLI
+on the session computer as well as the desktop app to get the matching
+turn and request identifiers for Kimi and Cursor.
+
+If the session computer is temporarily unavailable, Zerus can keep up
+to 64 incoming messages across bindings in a private local file. Queued
+text, captions and Telegram file references are encrypted with a key
+derived from the bot credential and bound
+to its original group, machine, session and conversation. Disconnecting
+a group discards its pending input.
+Delivery resumes only for the verified machine, session and conversation.
+A full inbox delays new incoming messages in all groups. Zerus can still
+deliver saved input and outgoing replies. For multipart replies Zerus
+saves the confirmed position and checks the source message
+before continuing. It skips parts containing only whitespace.
+If the source changes or disappears, check both chats
+and reconnect. Only one app process per data directory can run External Chat.
+
+If a session refuses input and the bot cannot confirm delivery of the warning
+to Telegram, **External Chat** shows an alert that survives a restart. It
+contains no message text. **Dismiss** clears the alert without resending.
+
+A linked session shows a Telegram badge on the lower-right corner of the
+agent icon in the full card, compact row and collapsed session list. Hover
+over the badge to see the group name. Clicking the badge selects the session
+just like clicking the card. The badge indicates a saved link and stays
+visible during a temporary network outage. Disabling the extension hides it.
+
+**Open Chat** opens a private post link for a supergroup or Telegram Web
+for a basic group. A changed conversation requires a fresh pairing. Check
+both ends of a delivery marked uncertain before sending again. Zerus never
+automatically repeats an uncertain send.
+
+**Disconnect** in **External Chat** removes that binding and asks the bot
+to leave the group. Wait for the disconnected state before quitting Zerus.
+Removing the bot in Telegram alone leaves the binding and queued input in
+Zerus. You can disconnect an archived session before choosing **Forget**.
+**Disconnect** in Telegram settings clears all local
+bindings and removes the stored credential. It preserves Telegram groups,
+messages and bot settings. Use **@BotFather** to revoke a token or change
+the bot's group permissions. If the credential store is locked during
+removal, unlock it and choose **Retry** in Telegram settings.
+
 ### Sending and attachments
 
 On Linux and macOS, `hgs send-verified SESSION --observe --json` checks whether a local,
@@ -3237,10 +3364,17 @@ also be removed. They never transfer to the new run.
 Provider controls depend on the current native snapshot. OpenCode can offer
 **Remove** for a message marked **Not delivered**. A supported terminal
 queue has its own **Send now** action for the displayed snapshot. A refused or unknown
-delivery pauses the Zerus queue at that message. When delivery of the first
-message is unconfirmed, later waiting rows in Activity identify that message,
-even when the agent is ready. For OpenCode, Zerus can check
-the original native message and settle the original receipt without another offer.
+delivery pauses the Zerus queue at that message. If the first message is
+**Not sent**, use **Check Terminal** when available to check for a draft or
+dialog. Choose **Retry this message** in Activity or Queue to try again in
+the same running session. Zerus keeps the original text, files, enqueue time
+and queue position, assigns a fresh request ID and leaves the editor draft
+untouched. Later messages can proceed once the first is accepted.
+
+When delivery of the first message is unconfirmed, later waiting rows in
+Activity identify that message, even when the agent is ready. For OpenCode,
+Zerus can check the original native message and settle the original receipt
+without another offer.
 For Claude, a final original receipt can settle a lost command response. Activity
 matches the original request and Claude's typed prompt ID to link the outgoing
 row and its files. A native queue hook can reuse the active prompt ID, so it
@@ -3482,6 +3616,8 @@ right-click menu. Ctrl+C (⌘C on Mac) also copies the open picture. The
 clipboard receives the original pixel dimensions, up to 32 megapixels,
 with the first frame for animations. Copy uses the local or downloaded
 file already granted to the viewer. If it changed, reopen the preview.
+The right-click menu also offers **Copy path**. It copies the source
+path on the session computer, including for downloaded pictures.
 
 On Linux the built-in viewer plays local and downloaded videos over 64 MiB
 too. Zerus streams from disk in 64 KiB blocks through a temporary address

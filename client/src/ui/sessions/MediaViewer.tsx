@@ -112,7 +112,7 @@ const copyChord = () => document.documentElement.dataset.platform === "macos" ? 
 
 // A page-level menu would be inert behind the modal viewer. Use the same
 // top layer as a dropdown inside a dialog and keep Escape local to the menu.
-function PictureMenu(p: { x: number; y: number; copy: () => void; close: () => void }) {
+function PictureMenu(p: { x: number; y: number; copy: (what: "image" | "path") => void; close: () => void }) {
   let layer!: HTMLDialogElement;
   let menu!: HTMLDivElement;
   onMount(() => {
@@ -127,8 +127,11 @@ function PictureMenu(p: { x: number; y: number; copy: () => void; close: () => v
       onCancel={(e) => { e.preventDefault(); e.stopPropagation(); p.close(); }}
       onClick={(e) => { if (e.target === layer) p.close(); }}>
       <div ref={menu} class="menu" role="menu" data-shortcut-context="none">
-        <button class="menu-item" role="menuitem" onClick={p.copy}>
+        <button class="menu-item" role="menuitem" onClick={() => p.copy("image")}>
           <Icon name="copy" size={14} />{tr("Copy image")}<span class="kbd">{copyChord()}</span>
+        </button>
+        <button class="menu-item" role="menuitem" onClick={() => p.copy("path")}>
+          <Icon name="copy" size={14} />{tr("Copy path")}
         </button>
       </div>
     </dialog>
@@ -145,22 +148,22 @@ export function MediaViewerDialog() {
         const picture = file.kind === "image" || file.kind === "animation";
         const [loaded, setLoaded] = createSignal(false);
         const [menu, setMenu] = createSignal<{ x: number; y: number }>();
-        const [state, setState] = createSignal<"idle" | "copying" | "copied" | "changed" | "failed">("idle");
+        const [state, setState] = createSignal<"idle" | "copying" | "copied" | "pathCopied" | "changed" | "failed" | "pathFailed">("idle");
         const ready = () => picture && loaded() && !broken() && state() !== "copying";
         let reset: ReturnType<typeof setTimeout> | undefined;
         onCleanup(() => clearTimeout(reset));
-        const copy = async () => {
+        const copy = async (what: "image" | "path" = "image") => {
           if (!ready() || mediaViewer() !== file) return;
           setMenu(undefined);
           clearTimeout(reset);
           setState("copying");
           try {
-            await copyMediaImage(file);
+            await copyMediaImage(file, what);
             if (mediaViewer() !== file) return;
-            setState("copied");
+            setState(what === "path" ? "pathCopied" : "copied");
             reset = setTimeout(() => setState("idle"), 1800);
           } catch (error) {
-            if (mediaViewer() === file) setState(error === "changed" ? "changed" : "failed");
+            if (mediaViewer() === file) setState(error === "changed" ? "changed" : what === "path" ? "pathFailed" : "failed");
           }
         };
         // Some system Edit menus send a copy event directly. Leave selected
@@ -201,12 +204,13 @@ export function MediaViewerDialog() {
               {(point) => <PictureMenu x={point.x} y={point.y} copy={copy} close={() => setMenu(undefined)} />}
             </Show>
             <div class="dlg-foot">
-              <span class="grow media-copy-status" classList={{ ell: state() === "copied", error: state() === "changed" || state() === "failed" }} role="status">
-                {state() === "copied" ? tr("Copied") : state() === "changed" ? tr("The image changed or is no longer available. Reopen it and try again.")
-                  : state() === "failed" ? tr("Could not copy the image.") : ""}
+              <span class="grow media-copy-status" classList={{ ell: state() === "copied" || state() === "pathCopied", error: state() === "changed" || state() === "failed" || state() === "pathFailed" }} role="status">
+                {state() === "copied" ? tr("Copied") : state() === "pathCopied" ? tr("Path copied")
+                  : state() === "changed" ? tr("The image changed or is no longer available. Reopen it and try again.")
+                  : state() === "failed" ? tr("Could not copy the image.") : state() === "pathFailed" ? tr("Could not copy the path.") : ""}
               </span>
               <Show when={picture}>
-                <button class="btn" data-media-copy title={tr("Copy image") + " (" + copyChord() + ")"} disabled={!ready()} onClick={copy}>
+                <button class="btn" data-media-copy title={tr("Copy image") + " (" + copyChord() + ")"} disabled={!ready()} onClick={() => void copy()}>
                   <Icon name={state() === "copied" ? "check" : "copy"} size={14} />{tr("Copy image")}
                 </button>
               </Show>

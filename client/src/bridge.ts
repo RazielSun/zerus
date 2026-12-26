@@ -1,3 +1,4 @@
+import type { MessengerId } from "./extensions/messaging";
 import { desktopService } from "./store/desktopService";
 import { liveBatch } from "./perf/liveBatch";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -1313,6 +1314,33 @@ const DESKTOP_ACTIONS = "Actions need the desktop app.";
 const desktop = <T>(command: string, args: Record<string, unknown>): Promise<T> =>
   inTauri() ? actionInvoke<T>(command, args) : Promise.reject(DESKTOP_ACTIONS);
 
+export type ChatSelection = { computer: string; session: string; run: string; conversation: string };
+export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string };
+export type ChatCommand =
+  | { op: "bindings" | "status" | "test" | "setup" }
+  | { op: "connect"; token: string }
+  | { op: "dismiss"; key: string; notice: string }
+  | { op: "confirm" | "cancel"; ticket: string }
+  | { op: "select" | "disconnect" | "unlink" | "open"; key: string };
+type ChatPerson = { id: number; name: string };
+export interface ChatView {
+  bindings?: ChatBinding[];
+  bot: ChatPerson | null;
+  account: string | null;
+  chat: string | null;
+  binding: string | null;
+  missed_notice?: string | null;
+  expires_in_ms?: number | null;
+  cleanup?: boolean;
+  paused: boolean;
+  problem: string | null;
+  pending: string | null;
+  candidate: ChatPerson | null;
+  group: string | null;
+}
+export const externalChat = (provider: MessengerId, command: ChatCommand, selection?: ChatSelection) =>
+  desktop<ChatView>("external_chat", { provider, command, selection: selection ?? null });
+
 /** Opens the selected session's composer (undefined: none is open); null outside the app. */
 export const composerOpen = (session: SessionRef | undefined) =>
   inTauri() ? invoke<ComposerView | null>("composer_open", { session: session ?? null }) : Promise.resolve(null);
@@ -1436,6 +1464,7 @@ export const onSessionFileNotice = (listener: (notice: { text: string; warn: boo
 export const sessionMedia = (request: number, computer: string, href: string, key: string, open: boolean) =>
   desktop<import("./ui/sessions/media").MediaAnswer>("session_media", { request, computer, href, key, open });
 export const sessionMediaCopyImage = (token: string) => desktop<void>("session_media_copy_image", { token });
+export const sessionMediaCopyPath = (token: string) => desktop<void>("session_media_copy_path", { token });
 export const sessionMediaExternal = (token: string) => desktop<void>("session_media_external", { token });
 export const sessionVideoOpen = (token: string) => desktop<{ port: number; id: string } | null>("session_video_open", { token });
 export const sessionVideoControl = (id: string, action: "read" | "play" | "hold" | "close", duration: number, position: number) =>

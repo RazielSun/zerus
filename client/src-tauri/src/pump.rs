@@ -1302,6 +1302,18 @@ impl Pump {
             .cloned()
     }
 
+    /// Recover a resumed session without a launch ID. Overlapping rows
+    /// during a watch transition do not identify a unique new run.
+    pub(crate) fn row_for_session(&self, computer: &str, session: &str) -> Option<ViewRow> {
+        let inner = self.lock();
+        let rows = inner.mirror.computers.get(computer)?;
+        let keys = rows.sessions.get(session)?;
+        if keys.len() != 1 {
+            return None;
+        }
+        rows.rows.get(keys.first()?).cloned()
+    }
+
     /// The listed durable session ID of the computer's row for `run`, its
     /// catalog key `run:<id>`, without copying the row (zerus-ucck P1c).
     pub fn run_session_id(&self, computer: &str, run: &str) -> Option<String> {
@@ -1516,6 +1528,7 @@ struct Rows {
     promoted: BTreeSet<String>,
     rows: HashMap<String, ViewRow>,
     launches: HashMap<String, String>,
+    sessions: HashMap<String, BTreeSet<String>>,
     notification_scope: Option<crate::desktop_service::NotificationScope>,
     /// Provider/conversation -> highest revision, then native key order.
     /// At most one key per current mirror row; no row or payload copies.
@@ -1608,6 +1621,14 @@ impl Rows {
     }
 
     fn forget_launch(&mut self, key: &str, row: &ViewRow) {
+        if let Some(id) = &row.session_id {
+            if let Some(keys) = self.sessions.get_mut(id) {
+                keys.remove(key);
+                if keys.is_empty() {
+                    self.sessions.remove(id);
+                }
+            }
+        }
         if let Some(launch) = &row.launch_id {
             if self
                 .launches
@@ -1649,6 +1670,12 @@ impl Rows {
             }
         }
         if row.state != "archived" {
+            if let Some(id) = row.session_id.as_ref().filter(|id| !id.is_empty()) {
+                self.sessions
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(key.into());
+            }
             if let Some(launch) = row.launch_id.as_ref().filter(|launch| !launch.is_empty()) {
                 self.launches.insert(launch.clone(), key.into());
             }
@@ -1704,6 +1731,7 @@ impl Mirror {
                 entry.promoted.clear();
                 entry.rows.clear();
                 entry.launches.clear();
+                entry.sessions.clear();
                 entry.notification_rows.clear();
                 entry.question_rows.clear();
                 for (key, row) in rows {
@@ -2035,6 +2063,32 @@ mod tests {
             snapshots.try_recv().is_err(),
             "uninterested changes do not wake"
         );
+    }
+
+    #[test]
+    fn resumed_session_lookup_rejects_ambiguous_live_runs_and_forgets_removed_rows() {
+        let pump = Pump::default();
+        let mut session = row("codex/p/example");
+        session.session_id = Some("stable".into());
+        for key in ["run:a", "run:b"] {
+            pump.push(Change::Upsert {
+                computer: ComputerId::local(),
+                key: key.into(),
+                row: session.clone(),
+            });
+        }
+        assert!(pump.row_for_session("", "stable").is_none());
+        pump.push(Change::Remove {
+            computer: ComputerId::local(),
+            key: "run:a".into(),
+            reason: None,
+        });
+        assert!(pump.row_for_session("", "stable").is_some());
+        pump.push(Change::Replace {
+            computer: ComputerId::local(),
+            rows: Vec::new(),
+        });
+        assert!(pump.row_for_session("", "stable").is_none());
     }
 
     #[test]

@@ -25,7 +25,7 @@ function skipFixture() {
   const head: OutboxItem = { handle: 7, request_id: "original", run_id: "run", conversation_id: "conversation",
     state: "unknown", preview: "Original text", can_check_delivery: true };
   const follower: OutboxItem = { ...head, request_id: "follower", preview: "Follower text", state: "waiting", can_check_delivery: false,
-    blockedBy: { requestId: head.request_id, preview: head.preview } };
+    blockedBy: { requestId: head.request_id, preview: head.preview, state: "unknown" } };
   const rows = () => [head, follower];
   vi.spyOn(composer, "waitingMessages").mockImplementation(rows);
   const binding: SkipWaiting = { handle: head.handle, key: "key", target: { computer: "studio", name: "claude/sample-project/review", run_id: "run", conversation_id: "conversation" },

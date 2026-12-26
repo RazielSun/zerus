@@ -68,6 +68,7 @@ it("copies the open image grant from the footer, modal context menu and keyboard
   const read = vi.spyOn(bridge, "sessionMedia").mockImplementation(async (request) => ({
     request, kind: "image", name: "preview.jpg", size: 12, detail: "", state: "ready", code: "", token: "a".repeat(32),
   }));
+  const copyPath = vi.spyOn(bridge, "sessionMediaCopyPath").mockResolvedValue(undefined);
   const copy = vi.spyOn(bridge, "sessionMediaCopyImage").mockResolvedValue(undefined);
   const external = vi.spyOn(bridge, "sessionMediaExternal").mockResolvedValue(undefined);
   const root = document.body.appendChild(document.createElement("div"));
@@ -97,6 +98,16 @@ it("copies the open image grant from the footer, modal context menu and keyboard
     root.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
     await vi.waitFor(() => expect(button.disabled).toBe(false));
     expect(copy).toHaveBeenCalledTimes(2);
+    context();
+    const pathButton = root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1];
+    expect(pathButton.textContent).toContain("Copy path");
+    pathButton.click();
+    await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toBe("Path copied"));
+    expect(copyPath).toHaveBeenCalledExactlyOnceWith("a".repeat(32));
+    copyPath.mockRejectedValueOnce("failed");
+    context();
+    root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1].click();
+    await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toBe("Could not copy the path."));
     expect(key(button, { ctrlKey: true, key: "с" })).toBe(false);
     await vi.waitFor(() => expect(button.disabled).toBe(false));
     expect(key(button, { metaKey: true })).toBe(false);

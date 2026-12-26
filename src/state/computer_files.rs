@@ -17,7 +17,8 @@ fn bounded(value: &Value, key: &str, max: usize) -> Result<String> {
     }
     Ok(text.to_owned())
 }
-const FILE_TARGET_CHANGED: &str = "The conversation changed. Reopen the file from its original conversation";
+const FILE_TARGET_CHANGED: &str =
+    "The conversation changed. Reopen the file from its original conversation";
 
 fn binding(name: &str, input: &Value) -> Result<Value> {
     // zerus-ucck P3c: the request's identities select among sessions that
@@ -98,7 +99,23 @@ fn resolve(record: &Value, input: &Value) -> Result<PathBuf> {
     }
     Ok(cwd.join(path))
 }
-fn snapshot(path: &Path, expected: &str) -> Result<Value> {
+// A document explicitly embedded in a public reply has a narrower scope
+// than a file the person picked. Check on the session computer after resolution.
+fn reply_document_allowed(resolved: &Path, cwd: &Path, temp: &Path) -> bool {
+    [cwd, temp].into_iter().any(|root| {
+        root.is_absolute()
+            && crate::platform::canonical(root).is_ok_and(|base| {
+                base.parent().is_some()
+                    && resolved.strip_prefix(base).is_ok_and(|relative| {
+                        relative
+                            .components()
+                            .all(|part| !part.as_os_str().to_string_lossy().starts_with('.'))
+                    })
+            })
+    })
+}
+
+fn snapshot(path: &Path, expected: &str, reply_folder: Option<&Path>) -> Result<Value> {
     #[cfg(windows)]
     let pinned_parent = {
         let local = path.to_str().ok_or("Invalid Windows path")?;
@@ -134,6 +151,11 @@ fn snapshot(path: &Path, expected: &str) -> Result<Value> {
             .map_err(|_| "The computer could not resolve the parent folder")?;
         parent.join(path.file_name().ok_or("Missing filename")?)
     };
+    if let Some(cwd) = reply_folder {
+        if !reply_document_allowed(&resolved, cwd, &std::env::temp_dir()) {
+            return Err("Choose a document in the session or temporary folder".into());
+        }
+    }
     let mut handle = crate::platform::no_follow(OpenOptions::new().read(true))
         .open(&resolved)
         .map_err(|_| "The computer could not open this file")?;
@@ -219,7 +241,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if raw.len() > 32768 {
         return Err("File request is too large".into());
     }
-    let input: Value = serde_json::from_slice(crate::state::without_bom(&raw)).map_err(|_| "Invalid file request")?;
+    let input: Value = serde_json::from_slice(crate::state::without_bom(&raw))
+        .map_err(|_| "Invalid file request")?;
     let fields = input.as_object().ok_or("Invalid file request")?;
     if fields.keys().any(|k| {
         ![
@@ -228,6 +251,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             "expected_conversation_id",
             "path",
             "sha256",
+            "reply_document",
             "archive_id",
             "agent_id",
         ]
@@ -261,7 +285,12 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     }
     let record = binding(&args[0], &input)?;
     let path = resolve(&record, &input)?;
-    let mut result = snapshot(&path, expected)?;
+    let reply_folder = match input.get("reply_document") {
+        None => None,
+        Some(Value::Bool(true)) => Some(Path::new(string(&record, "cwd"))),
+        _ => return Err("Invalid reply document request".into()),
+    };
+    let mut result = snapshot(&path, expected, reply_folder)?;
     let current = binding(&args[0], &input)?;
     if resolve(&current, &input)? != path {
         return Err("The conversation's folder changed. Reopen this file".into());
@@ -284,12 +313,44 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn reply_documents_stay_in_the_selected_output_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let base = crate::platform::canonical(root.path()).unwrap();
+        let cwd = base.join("project");
+        let temp = base.join("temp");
+        fs::create_dir(&cwd).unwrap();
+        fs::create_dir(&temp).unwrap();
+        for path in [cwd.join("export/plan.pdf"), temp.join("report.txt")] {
+            assert!(reply_document_allowed(&path, &cwd, &temp));
+        }
+        for path in [
+            base.join("sibling.txt"),
+            cwd.join(".env"),
+            temp.join(".hidden/key"),
+        ] {
+            assert!(!reply_document_allowed(&path, &cwd, &temp));
+        }
+        #[cfg(unix)]
+        {
+            let link = cwd.join("report.pdf");
+            let target = base.join("private.txt");
+            fs::write(&target, b"private").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(!reply_document_allowed(
+                &crate::platform::canonical(&link).unwrap(),
+                &cwd,
+                &temp
+            ));
+        }
+    }
     #[test]
     fn exact_unicode_bytes_digest_and_spreadsheet_mime() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("Сводная итог.xlsx");
         fs::write(&path, [0, 255, 80, 75, 10]).unwrap();
-        let file = snapshot(&path, "").unwrap();
+        let file = snapshot(&path, "", None).unwrap();
         assert_eq!(file["file_name"], "Сводная итог.xlsx");
         assert_eq!(file["bytes"], 5);
         assert_eq!(
@@ -301,21 +362,21 @@ mod tests {
             [0, 255, 80, 75, 10]
         );
         fs::write(&path, [0, 255, 80, 75, 11]).unwrap();
-        assert!(snapshot(&path, string(&file, "sha256")).is_err());
+        assert!(snapshot(&path, string(&file, "sha256"), None).is_err());
     }
     #[test]
     fn missing_nonregular_empty_and_oversized_files_are_rejected() {
         let root = tempfile::tempdir().unwrap();
-        assert!(snapshot(root.path(), "").is_err());
+        assert!(snapshot(root.path(), "", None).is_err());
         let path = root.path().join("file");
-        assert!(snapshot(&path, "").is_err());
+        assert!(snapshot(&path, "", None).is_err());
         fs::write(&path, []).unwrap();
-        assert!(snapshot(&path, "").is_err());
+        assert!(snapshot(&path, "", None).is_err());
         fs::File::create(&path)
             .unwrap()
             .set_len(MAX_FILE + 1)
             .unwrap();
-        assert!(snapshot(&path, "").is_err());
+        assert!(snapshot(&path, "", None).is_err());
     }
     #[test]
     fn relative_paths_use_original_session_not_cli_folder() {
@@ -339,7 +400,10 @@ mod tests {
         fs::write(&file, b"fixture").unwrap();
         let record = json!({"cwd":folder});
         let path = resolve(&record, &json!({"path":"../report.txt"})).unwrap();
-        assert_eq!(snapshot(&path, "").unwrap()["path"], json!(crate::platform::canonical(&file).unwrap()));
+        assert_eq!(
+            snapshot(&path, "", None).unwrap()["path"],
+            json!(crate::platform::canonical(&file).unwrap())
+        );
         assert!(resolve(&record, &json!({"path":"../report.txt:stream"})).is_err());
     }
     #[cfg(unix)]
@@ -351,7 +415,7 @@ mod tests {
         let c = CString::new(path.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let start = std::time::Instant::now();
-        assert!(snapshot(&path, "").is_err());
+        assert!(snapshot(&path, "", None).is_err());
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 }

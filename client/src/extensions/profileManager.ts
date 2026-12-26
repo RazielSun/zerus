@@ -6,7 +6,7 @@ import { extensionOptions, optionIds, optionSupported } from "./options";
 import { providerAdapters } from "./providerAdapters";
 import { packages } from "./packages";
 import { comparePackage, type ProfilePackage } from "./profilePackages";
-import { extensionIds, extensions, featureSupported } from "./registry";
+import { profileExtensionIds, extensions, featureSupported } from "./registry";
 import {
   MAX_PROFILES, captureProfile, encodeProfiles, parseProfile, profileValues, readProfiles, type ExtensionProfile,
 } from "./profiles";
@@ -99,7 +99,7 @@ function differences(before: ExtensionProfile, after: ExtensionProfile): Change[
   const enabled = (v: boolean | number) => typeof v === "number" ? String(v) : v ? tr("Enabled") : tr("Disabled");
   const visible = (v: boolean) => v ? tr("Visible") : tr("Hidden");
   const agent = (id: string) => providerAdapters.find(p => p.launcher === id)!.label;
-  for (const id of extensionIds) {
+  for (const id of profileExtensionIds) {
     if (!featureSupported(id)) continue;
     const label = tr(extensions[id].label);
     add(extensions[id].slot === "analytics.tab" ? tr("%1 in Analytics", label) : label,

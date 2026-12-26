@@ -2860,6 +2860,60 @@ fn inspection_and_durable_reservation_fence_a_competing_edit_in_both_orders() {
 }
 
 #[test]
+fn explicit_retry_requeues_only_the_refused_original_and_keeps_its_files_and_position() {
+    let root = dir("outbox-retry");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = target_session("codex");
+    let view = present(&c, &fake, &target, "codex");
+    let path = root.join("original.txt");
+    std::fs::write(&path, b"saved file").unwrap();
+    c.attach_paths(view.handle, vec![path], Default::default());
+    let file = until(&c, |v| v.attachments.len() == 1);
+    let text = format!("  first {}\n", file.attachments[0].reference);
+    let first = enqueue(&c, &text);
+    let queued = enqueue(&c, "second");
+    c.edit(queued.handle, queued.rev + 1, queued.text_epoch, "new draft".into(), 5, 2);
+    store.flush();
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Failed { detail: "refused before input".into() });
+    lock(&fake.row).phase = Some("idle".into());
+    settle_next(&c, &fake, &store, details(&target, "codex", false, Some(false)));
+    let failed = until(&c, |v| v.waiting_in_zerus[0].state == State::Failed);
+    assert!(failed.waiting_in_zerus[0].can_check_terminal);
+    assert!(change(&c, &failed, 1, QueueAction::Retry).is_err());
+    let retried = change(&c, &failed, 0, QueueAction::Retry).unwrap();
+    assert!(change(&c, &failed, 0, QueueAction::Retry).is_err());
+    assert_eq!(lock(&fake.calls).len(), 1);
+    let mut expected = first.waiting_in_zerus[0].clone();
+    let fresh = &retried.waiting_in_zerus[0].request_id;
+    assert_ne!(*fresh, expected.request_id);
+    expected.request_id.clone_from(fresh);
+    assert_eq!(retried.waiting_in_zerus[0], expected);
+    assert_eq!(retried.waiting_in_zerus[1], queued.waiting_in_zerus[1]);
+    assert_eq!(retried.text, "new draft");
+    assert_eq!((retried.position, retried.anchor), (5, 2));
+    c.flush();
+    drop(c);
+
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let reopened = present(&c, &fake, &target, "codex");
+    assert_eq!(reopened.waiting_in_zerus, retried.waiting_in_zerus);
+    let name = target.name.clone();
+    *lock(&fake.outcome) = Box::new(move |_, id| Outcome::Done {
+        receipt: json!({"status":"submitted","request_id":id,"name":name,"run_id":"run-1","conversation_id":"conv-1"}),
+        cleanup: None,
+    });
+    lock(&fake.row).phase = Some("idle".into());
+    settle_next(&c, &fake, &store, details(&target, "codex", false, Some(false)));
+    until(&c, |v| v.waiting_in_zerus.len() == 1);
+    let calls = lock(&fake.calls);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(&calls[0].2, fresh);
+    assert!(matches!(&calls[0].1, Action::SendWhenIdle { text: sent, attachments }
+        if sent == &text && attachments[0].bytes.as_ref() == b"saved file"));
+}
+
+#[test]
 fn waiting_actions_cannot_rewrite_or_cross_delivery_barriers() {
     let root = dir("outbox-barriers");
     let store = drafts(&root);
@@ -2869,6 +2923,11 @@ fn waiting_actions_cannot_rewrite_or_cross_delivery_barriers() {
     enqueue(&c, "one");
     let before = enqueue(&c, "two");
     assert!(change(&c, &before, 0, QueueAction::Edit { text: "/clear".into() }).is_err());
+    for state in [State::Waiting, State::Reserved, State::Unknown] {
+        let mut entries = c.lock().composers[&before.key].outbox.clone();
+        entries[0].state = state;
+        assert!(change_waiting(&mut entries, 0, QueueAction::Retry).is_err());
+    }
     for state in [State::Unknown, State::Failed] {
         let mut entries = c.lock().composers[&before.key].outbox.clone();
         entries[0].state = state;

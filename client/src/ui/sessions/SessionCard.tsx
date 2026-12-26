@@ -8,6 +8,7 @@ import { TeamStrip } from "./TeamStrip";
 import type { TeamSummary } from "../../store/teams";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { steadyTitle } from "../lib/steady-title";
+import { ChatBadge } from "./ChatBadge";
 import { FavoriteMark } from "./FavoriteMark";
 import { tr, trc, trNoop } from "../../i18n";
 import { AGENT_LABEL, Icon } from "../lib/icons";
@@ -551,7 +552,7 @@ export function SessionCard(props: {
   const kind = () => badgeKind(s());
   return (
     <div class="scard tiled" classList={{ selected: props.selected, offline: statusOf(s()) === "offline", muted: !!s().muted, "agent-team-lead": !!props.agentTeamSummary }} data-emphasis={emphasis(s())}>
-      <span class="sc-tile"><AgentTile agent={s().agent} /></span>
+      <span class="sc-tile"><AgentTile agent={s().agent} /><ChatBadge session={s()} /></span>
       <div class="sc-l1">
         {/* Supervision and Mute are independent: the arrow before the name,
             the crossed bell right after it (owner, 2026-11-08). */}
@@ -774,7 +775,7 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
     <div class="scard compact" classList={{ "agent-team-lead": !!props.agentTeamSummary, selected: props.selected, two: !!props.team }} data-emphasis={emphasis(s())}
       aria-description={tr("Collapsed session row. Press Right to expand.")}>
       <div class="cc-line">
-      <span class="cc-tile"><AgentTile agent={s().agent} size={22} /></span>
+      <span class="cc-tile"><AgentTile agent={s().agent} size={22} /><ChatBadge session={s()} /></span>
       <Show when={sessionMark(s())}>{(m) => <span class="cc-mark" title={markTooltip(s(), m())}><AccountGlyph mark={m()} size={14} /></span>}</Show>
       <Show when={!s().discovered && s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
       <span class="sc-title ell" title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{sessionTitle(s())}</span>

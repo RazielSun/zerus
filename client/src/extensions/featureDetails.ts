@@ -7,6 +7,8 @@ type Details = { location: string; requirement: string };
 // unavailable. Hosts own the actual eligibility checks and subscriptions.
 export function featureDetails(id: ExtensionId): Details {
   switch (id) {
+    case "messaging.telegram":
+      return { location: tr("Integrations"), requirement: tr("Use External Chat in a session menu to connect a private group.") };
     case "analytics.tokens":
       return { location: tr("Analytics"), requirement: tr("Uses token details recorded by the selected computers.") };
     case "analytics.activity":

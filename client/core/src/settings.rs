@@ -366,6 +366,8 @@ pub const KEYS: &[Key] = &[
     ),
     // One manually saved, anonymous Activity comparison for this device.
     client("client/activitySnapshot", Kind::BoundedText(256)),
+    // Local to this device. Presentation profiles cannot activate a messenger.
+    client("extensions/messaging.telegram", Kind::Flag(true)),
     // Per-device visibility of bundled client extensions. These preferences
     // never change collection on an owning computer or mutate a session.
     client("extensions/analytics.tokens", Kind::Flag(true)),

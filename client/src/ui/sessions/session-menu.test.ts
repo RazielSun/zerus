@@ -111,10 +111,31 @@ describe("the owner's compact session row menu", () => {
     const live = toSession("", "run:run-live", { name: "codex/example/live", agent: "codex", state: "running", status: "ready", run_id: "run-live", conversation_id: "conv-live" });
     expect(labels(sessionMenu(live))).toEqual([
       "Mark needs attention", "Mute", "---", "Add to favorites", "Compact session row", "---",
-      "Open terminal", "Open folder", "Copy connect command", "Copy session ID", "---",
+      "Open terminal", "External Chat", "Open folder", "Copy connect command", "Copy session ID", "---",
       "Clear session…", "Rename…", "Move to project…", "Switch…", "---", "Terminate session…",
     ]);
     expect(menuItem("Terminate session…", sessionMenu(live))).toMatchObject({ icon: "circle-stop", danger: true });
+  });
+
+  it("hides External Chat when all messenger extensions are off", async () => {
+    const saved = archivedSession("", "Local", { ...archived("codex"), session_id: "s" });
+    try {
+      await setExtensionEnabled("messaging.telegram", false);
+      expect(labels(sessionMenu(saved))).not.toContain("External Chat");
+    } finally {
+      await setExtensionEnabled("messaging.telegram", true);
+    }
+    expect(labels(sessionMenu(saved))).toContain("External Chat");
+  });
+
+  it("lets an archived session manage a binding and hides unsupported providers", () => {
+    const session_id = "10000000-0000-4000-8000-000000000003";
+    const saved = archivedSession("", "Local", { ...archived("codex"), session_id });
+    expect(menuItem("External Chat", sessionMenu(saved))).toMatchObject({ disabled: false });
+    for (const agent of ["qwen", "hermes", "sh"]) {
+      const session = toSession("", "run:r", { name: agent + "/example/live", agent, state: "running", session_id, run_id: "r", conversation_id: "c" });
+      expect(labels(sessionMenu(session))).not.toContain("External Chat");
+    }
   });
 
   it("a live row with a conversation offers Switch from its context menu", () => {

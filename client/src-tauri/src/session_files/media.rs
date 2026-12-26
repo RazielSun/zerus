@@ -47,7 +47,8 @@ pub struct Grants {
 #[derive(Clone, PartialEq)]
 struct Grant {
     path: PathBuf,
-    remote: bool,
+    // The session computer's source path can differ from the downloaded copy.
+    remote_path: Option<String>,
     picture: Option<picture::Version>,
     #[cfg(target_os = "linux")]
     video: Option<video::Identity>,
@@ -70,6 +71,12 @@ impl Grants {
         }
         token
     }
+    fn picture_path(&self, token: &str) -> Option<&str> {
+        let grant = self.paths.get(token)?;
+        grant.picture.as_ref()?;
+        grant.remote_path.as_deref().or_else(|| grant.path.to_str())
+    }
+
     pub fn path(&self, token: &str) -> Option<PathBuf> {
         (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| self.paths.get(token).map(|p| p.path.clone()))
@@ -110,7 +117,7 @@ pub fn local_answer(
     request: u64,
     path: &Path,
     open: bool,
-    remote: bool,
+    remote_path: Option<&str>,
     grants: &Mutex<Grants>,
 ) -> MediaAnswer {
     let name = path
@@ -132,7 +139,7 @@ pub fn local_answer(
     }
     let token = lock(grants).grant(Grant {
         path: path.to_path_buf(),
-        remote,
+        remote_path: remote_path.map(str::to_owned),
         picture: matches!(kind, Kind::Image | Kind::Animation)
             .then(|| picture::Version::from(&metadata)),
         #[cfg(target_os = "linux")]
@@ -206,7 +213,7 @@ impl SessionFiles {
             return error(request, "unknown_folder", String::new(), shown, name);
         }
         if !remote {
-            return local_answer(request, Path::new(&resolved), open, false, &self.media);
+            return local_answer(request, Path::new(&resolved), open, None, &self.media);
         }
         if shown == Kind::None {
             return error(request, "not_media", String::new(), shown, name);
@@ -231,7 +238,7 @@ impl SessionFiles {
             root,
             Source {
                 host: computer,
-                path: resolved,
+                path: resolved.clone(),
             },
             false,
             limit,
@@ -239,7 +246,8 @@ impl SessionFiles {
                 let answer = match result {
                     Ok((path, _)) => {
                         external_file::mark_downloaded(&path);
-                        let mut answer = local_answer(request, &path, open, true, &me.media);
+                        let mut answer =
+                            local_answer(request, &path, open, Some(&resolved), &me.media);
                         answer.name = answered;
                         answer
                     }
@@ -278,7 +286,9 @@ impl SessionFiles {
 
     /// "Open in default app": a granted file only.
     pub(super) fn media_external(self: &Arc<Self>, token: &str) -> Result<(), String> {
-        let Grant { path, remote, .. } = lock(&self.media)
+        let Grant {
+            path, remote_path, ..
+        } = lock(&self.media)
             .paths
             .get(token)
             .cloned()
@@ -288,7 +298,7 @@ impl SessionFiles {
         }
         self.open(
             path,
-            if remote {
+            if remote_path.is_some() {
                 Origin::OtherMachine
             } else {
                 Origin::ThisComputer
@@ -309,6 +319,18 @@ pub fn session_media(
     open: bool,
 ) -> MediaAnswer {
     files.media(request, computer, href, key, open)
+}
+
+#[tauri::command(async)]
+pub fn session_media_copy_path(
+    files: tauri::State<'_, Arc<SessionFiles>>,
+    token: String,
+) -> Result<(), String> {
+    let path = lock(&files.media)
+        .picture_path(&token)
+        .ok_or("changed")?
+        .to_owned();
+    crate::clipboard::copy_text(files.app.clone(), path)
 }
 
 #[tauri::command(async)]
@@ -339,7 +361,7 @@ mod tests {
         let mut grants = Grants::default();
         let picture = |path: &str| Grant {
             path: PathBuf::from(path),
-            remote: false,
+            remote_path: None,
             picture: None,
             #[cfg(target_os = "linux")]
             video: None,
@@ -372,7 +394,7 @@ mod tests {
             .unwrap()
             .set_len(PREVIEW_LIMIT + 1)
             .unwrap();
-        for cached in [false, true] {
+        for cached in [None, Some("/work/clip.mp4")] {
             let answer = local_answer(1, &video, false, cached, &grants);
             assert_eq!(answer.state, "ready");
             assert_eq!(answer.kind, Kind::Video);
@@ -380,7 +402,7 @@ mod tests {
         }
         std::fs::rename(video, &image).unwrap();
         assert_eq!(
-            local_answer(2, &image, false, false, &grants).code,
+            local_answer(2, &image, false, None, &grants).code,
             "too_large"
         );
     }
@@ -392,7 +414,7 @@ mod tests {
         let picture = dir.join("shot.png");
         std::fs::write(&picture, [137, 80, 78, 71]).unwrap();
         let grants = Mutex::new(Grants::default());
-        let answer = local_answer(7, &picture, false, false, &grants);
+        let answer = local_answer(7, &picture, false, None, &grants);
         assert_eq!(
             (
                 answer.request,
@@ -404,7 +426,7 @@ mod tests {
             (7, "ready", Kind::Image, 4, "shot.png")
         );
         assert_eq!(lock(&grants).path(&answer.token), Some(picture.clone()));
-        let missing = local_answer(8, &dir.join("gone.png"), false, false, &grants);
+        let missing = local_answer(8, &dir.join("gone.png"), false, None, &grants);
         assert_eq!(
             (
                 missing.state.as_str(),
@@ -416,11 +438,11 @@ mod tests {
         let text = dir.join("notes.txt");
         std::fs::write(&text, "x").unwrap();
         assert_eq!(
-            local_answer(9, &text, true, false, &grants).code,
+            local_answer(9, &text, true, None, &grants).code,
             "not_media"
         );
         assert_eq!(
-            local_answer(10, &dir, true, false, &grants).code,
+            local_answer(10, &dir, true, None, &grants).code,
             "not_media"
         );
         std::fs::remove_dir_all(dir).unwrap();

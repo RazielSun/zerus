@@ -49,6 +49,7 @@ it("round-trips only the 35 host preferences, preserving hidden cards, width and
   expect(parseProfile(exported)).toEqual(profile);
   const values = profileValues(profile);
   expect(Object.keys(values)).toHaveLength(35);
+  expect(Object.keys(values)).not.toContain("extensions/messaging.telegram");
   expect(values).toMatchObject(changed);
   expect(Object.keys(values).every(key => Object.hasOwn(preferences.DEFAULTS, key))).toBe(true);
   preferences.restoreSettings();

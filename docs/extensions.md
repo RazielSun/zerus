@@ -771,6 +771,7 @@ Changing a switch affects this client immediately.
 
 | Switch | When turned off | What continues |
 | --- | --- | --- |
+| Telegram | Pauses both directions, closes pending pairing and hides Telegram settings. External Chat disappears when no messenger is enabled. | The saved bot and session links stay on this device. Pending messages can be delivered after reactivation. |
 | Token usage | Removes the Tokens tab and Accounts shortcut. An open report releases its worker. | Collection, retention, saved labels and other enabled reports |
 | Activity | Removes the daily work tab | Activity journaling, the session timeline and other reports |
 | Reliability | Removes the daily failure and recovery tab | Recovery policy, failure history and other reports |
@@ -856,12 +857,12 @@ name to save a variation.
   reviewed settings without saving a copy. A duplicate name requires a
   new name before saving.
 
-The profile carries the built-in feature switches, agent visibility in
+The profile carries the interface feature switches, agent visibility in
 New session, extension options including local package notices, and the
 layouts of New session, Plan & agents and Overview. A native account order
 remains native on the destination. A custom order groups the destination's
 own accounts by agent. Package positions refer to fixed host slots.
-Profiles exclude accounts, credentials, access grants, session data,
+Profiles exclude messenger switches, accounts, credentials, access grants, session data,
 Activity snapshots, package manifests and package activation.
 
 #### Share package requirements
@@ -1315,6 +1316,29 @@ ordering, notifications and rollback on a rejected write.
 
 These are compile-time boundaries between trusted modules. A package from
 another publisher would need its own permission and isolation model.
+
+### Messenger integrations
+
+The [messenger registry](../client/src/extensions/messaging/index.ts)
+contributes a settings page and External Chat prompts for each enabled
+`messaging.adapter`. The dialog lists configured accounts and keeps an
+existing pairing or binding on its original adapter. Only opening a page
+or dialog requests account status. Linked sessions exchange messages in
+the background independently of these views.
+
+Each adapter supplies its session badge glyph. The list shares one local
+snapshot of confirmed links per enabled adapter across normal cards,
+compact rows and strip tiles. Pairing and disconnect actions refresh the
+snapshot. Rendering a row never queries the bot.
+
+To add a bot integration, register its `messaging.<name>` ID and lazy settings
+page, implement the [native adapter](../client/src-tauri/src/messaging/mod.rs)
+and register the same ID in the [desktop host](../client/src-tauri/src/messaging/runtime.rs).
+Use a distinct state file and credential service for each adapter. The
+adapter owns setup links, token checks and transport. The host routes
+commands by ID, checks the local switch and owns the session and delivery
+logic. Disabling an adapter drops its worker and cancels pending pairing
+without deleting the local data. See [Telegram and External Chat](reference.md#telegram-and-external-chat).
 
 ### Analytics tabs
 

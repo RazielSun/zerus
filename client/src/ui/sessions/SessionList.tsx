@@ -1,5 +1,8 @@
 import { speeds, speedLabel } from "./speed";
 import { useSessionViews } from "../../extensions/sessionViews";
+import { availableMessengers } from "../../extensions/messaging";
+import { ChatBadge, ChatBadges } from "./ChatBadge";
+import { chatTarget, createChatBadges, setChatTarget } from "../../store/externalChat";
 import { shortSessionId } from "./session-address";
 import { ResizeHandle } from "../components/ResizeHandle";
 import { sessionTitle } from "../../store/rename";
@@ -93,6 +96,7 @@ import { LazyBoundary } from "../lazy-boundary";
 const SearchResults = lazyView(() => import("./SearchResults"), (m) => m.SearchResults);
 
 const SavedDraftsDialog = lazy(() => import("./SavedDrafts").then((m) => ({ default: m.SavedDraftsDialog })));
+const ExternalChatDialog = lazy(() => import("./ExternalChatDialog"));
 
 // Five state filters, in SessionsWindow order, then the scope filters.
 const FILTERS: { id: StateFilter; icon: string; tip: string; count: () => string; tipText?: () => string }[] = [
@@ -270,6 +274,13 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     // A saved session resumes in the background, or with its terminal opened.
     ...(saved ? [act.change] : []),
     ...(archived ? [] : [sessionTerminalEntry(s, details)]),
+    ...(!availableMessengers().length || (archived && !s.sessionId) || s.backend === "agy" ||
+      !["codex", "claude", "kimi", "opencode", "deepseek", "dsh", "cursor"].includes(s.agent) ? [] : [{
+      label: tr("External Chat"), icon: "send", disabled: !s.sessionId,
+      action: () => setChatTarget({
+        title: s.name, inactive: archived || saved, selection: { computer: s.computer, run: s.runId ?? "", session: s.sessionId!, conversation: s.conversationId ?? "" },
+      }),
+    }]),
     rowFolderEntry(s, details),
     cp.command,
     cp.id,
@@ -652,6 +663,7 @@ function slideOpenLater(el: () => HTMLElement | undefined, width: () => number) 
 const publishDemand = demandWriter(value => catalogDemand(value));
 
 export function SessionList() {
+  const badges = createChatBadges(availableMessengers);
   const views = useSessionViews();
   compactNewChildren(hasParents);
   const refreshAccounts = () => { void openFilterAccounts().catch(() => {}); };
@@ -877,6 +889,7 @@ export function SessionList() {
   const toggleCaption = () => (!stripMode() ? tr("Collapse session list") : peek() ? tr("Keep session list open") : tr("Expand session list"));
 
   return (
+    <ChatBadges.Provider value={badges}>
     <section class="sessions-pane" ref={section} classList={{ strip: stripMode(), peek: stripMode() && peek() }} aria-label={tr("Sessions")}
       style={{ "--pane-w": stripMode() ? `${STRIP_WIDTH}px` : `${sessionsWidth()}px`, "--panel-w": `${sessionsWidth()}px` }}
       onPointerEnter={onSectionEnter} onPointerLeave={onSectionLeave}>
@@ -966,7 +979,9 @@ export function SessionList() {
       </div>
       <Show when={!stripMode()}><ResizeHandle /></Show>
       <Show when={savedOpen()}><Suspense><SavedDraftsDialog /></Suspense></Show>
+      <Show when={chatTarget()} keyed>{target => <Suspense><ExternalChatDialog {...target} /></Suspense>}</Show>
     </section>
+    </ChatBadges.Provider>
   );
 }
 
@@ -1366,6 +1381,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
           <AdvisorMark session={s()} onOpen={openAdvisorSession} />
           <span class="st-provider">
             <AgentBadge agent={s().agent} narrow />
+            <ChatBadge session={s()} />
             <Show when={optionalCount()}><i class="st-question" classList={{ muted: !!s().muted }}>?</i></Show>
           </span>
         </span>

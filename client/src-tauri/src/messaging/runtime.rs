@@ -1,0 +1,190 @@
+//! One bounded queue per built-in messenger. Only enabled extensions own a
+//! worker, a store lock and credentials. Disabled queues sleep until notified.
+use super::{claim, telegram::Telegram, Host, Messenger, Request, Result, Worker, UNAVAILABLE};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+use zerus_client_core::settings::Settings;
+
+#[derive(Default)]
+pub struct Messaging(Vec<Arc<Endpoint>>);
+
+struct Endpoint {
+    id: &'static str,
+    revision: Arc<AtomicU64>,
+    tx: mpsc::SyncSender<Message>,
+}
+
+enum Message {
+    Reload,
+    Request(u64, Request),
+}
+
+// Invalidating a generation also stops a poll that was already in flight
+// from dispatching its results after a quick off/on.
+#[derive(Clone, Default)]
+pub(super) struct Activation {
+    revision: Arc<AtomicU64>,
+    version: u64,
+}
+
+impl Activation {
+    pub(super) fn capture(revision: &Arc<AtomicU64>) -> Self {
+        Self {
+            revision: revision.clone(),
+            version: revision.load(Ordering::Acquire),
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if self.revision.load(Ordering::Acquire) == self.version {
+            Ok(())
+        } else {
+            Err(UNAVAILABLE)
+        }
+    }
+}
+
+pub fn start(
+    dir: &Path,
+    pump: crate::pump::Pump,
+    actions: crate::actions::Actions,
+    settings: Settings,
+    replay: bool,
+) -> Messaging {
+    let mut registry = Messaging::default();
+    if !replay {
+        let host = Host { pump, actions };
+        registry.register::<Telegram>(dir, &host, &settings);
+    }
+    registry
+}
+
+impl Messaging {
+    pub(super) fn request(&self, provider: &str, request: Request) -> Result<()> {
+        let endpoint = self
+            .0
+            .iter()
+            .find(|e| e.id == provider)
+            .ok_or(UNAVAILABLE)?;
+        let version = endpoint.revision.load(Ordering::Acquire);
+        endpoint
+            .tx
+            .try_send(Message::Request(version, request))
+            .map_err(|_| UNAVAILABLE)
+    }
+
+    fn register<A: Messenger>(&mut self, dir: &Path, host: &Host, settings: &Settings) {
+        let key = format!("extensions/{}", A::ID);
+        let path = dir.join(A::FILE);
+        let (tx, rx) = mpsc::sync_channel(8);
+        let revision = Arc::<AtomicU64>::default();
+        let endpoint = Arc::new(Endpoint {
+            id: A::ID,
+            tx,
+            revision: revision.clone(),
+        });
+        let weak = Arc::downgrade(&endpoint);
+        let watch = key.clone();
+        settings.subscribe(Box::new(move |name, _, _| {
+            if name == watch {
+                if let Some(e) = weak.upgrade() {
+                    e.revision.fetch_add(1, Ordering::AcqRel);
+                    // A full queue already guarantees the worker will wake up.
+                    let _ = e.tx.try_send(Message::Reload);
+                }
+            }
+        }));
+        let settings = settings.clone();
+        let host = host.clone();
+        let thread = std::thread::Builder::new()
+            .name(A::ID.into())
+            .spawn(move || {
+                serve(&revision, rx, |activation| {
+                    if !settings.readable() || !settings.flag(&key) {
+                        return Err(UNAVAILABLE);
+                    }
+                    activation.check()?;
+                    let lock = claim(&path)?;
+                    let worker = Worker::<A>::new(path.clone(), host.clone(), activation)?;
+                    Ok((worker, lock))
+                });
+            });
+        if thread.is_ok() {
+            self.0.push(endpoint);
+        }
+    }
+}
+
+fn serve<A: Messenger>(
+    revision: &Arc<AtomicU64>,
+    rx: mpsc::Receiver<Message>,
+    activate: impl Fn(Activation) -> Result<(Worker<A>, std::fs::File)>,
+) {
+    loop {
+        let activation = Activation::capture(revision);
+        let mut active = activate(activation.clone());
+        let mut next = Instant::now();
+        // A settings change drops the pending pairing, credentials and lock
+        // before opening the next generation, even on rapid reactivation.
+        while activation.check().is_ok() {
+            let wait = active.as_mut().ok().and_then(|(w, _)| w.advance(&mut next));
+            let message = match wait {
+                Some(delay) => match rx.recv_timeout(delay) {
+                    Ok(message) => message,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                },
+                None => match rx.recv() {
+                    Ok(message) => message,
+                    Err(_) => return,
+                },
+            };
+            if let Message::Request(sent, (cmd, session, reply)) = message {
+                let result = match &mut active {
+                    Ok((w, _)) if sent == activation.version && activation.check().is_ok() => {
+                        w.handle(cmd, session)
+                    }
+                    Err(error) => Err(*error),
+                    _ => Err(UNAVAILABLE),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+}
+
+impl<A: Messenger> Worker<A> {
+    fn advance(&mut self, next: &mut Instant) -> Option<Duration> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.expires <= Instant::now())
+        {
+            self.cancel();
+        }
+        if !self.polling() {
+            return None;
+        }
+        if self.typing.is_none() && self.store.links.iter().any(|link| !link.paused) {
+            self.typing = super::typing::Watch::start(
+                self.api.as_ref()?,
+                &self.host,
+                &self.activation,
+                &self.store.links,
+            );
+        }
+        if Instant::now() >= *next {
+            self.poll_error = self.tick().err();
+            self.clear_idle_poll_error();
+            *next = Instant::now()
+                + if self.poll_error.is_some() {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::from_millis(100)
+                };
+        }
+        Some(next.saturating_duration_since(Instant::now()))
+    }
+}

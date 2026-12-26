@@ -6,6 +6,7 @@ import { extensionsPaused } from "./diagnostics";
 // Each compiled host interface has its own version line. In particular,
 // session.inspector here is independent of the public data package API.
 const slotVersions = {
+  "messaging.adapter": { major: 1, minor: 0 },
   "analytics.tab": { major: 1, minor: 0 },
   "activity.reply": { major: 1, minor: 0 },
   "workspace.page": { major: 1, minor: 0 },
@@ -24,6 +25,12 @@ type Registration = { slot: Slot; required: ApiVersion; label: string; hint: str
 // Only trusted, built-in client contributions. Keep the metadata inert so
 // Settings and search never import a report, parser or worker to list it.
 export const extensions = {
+  "messaging.telegram": {
+    slot: "messaging.adapter",
+    required: { major: 1, minor: 0 },
+    label: trNoop("Telegram"),
+    hint: trNoop("Connect sessions to Telegram groups. Turning this off pauses delivery and keeps the bot and linked groups on this device."),
+  },
   "analytics.tokens": {
     slot: "analytics.tab",
     required: { major: 1, minor: 0 },
@@ -153,6 +160,11 @@ export function acceptsRegistration({ slot, required }: { slot: string; required
 // stays visible for inspection but cannot activate or change its preference.
 const admitted = new Set(extensionIds.filter(id => acceptsRegistration(extensions[id])));
 export const featureSupported = (id: ExtensionId) => admitted.has(id);
+
+// Shared presentation profiles must never start a connection on another device.
+export type ProfileExtensionId = Exclude<ExtensionId, ExtensionFor<"messaging.adapter">>;
+export const profileExtensionIds = extensionIds.filter((id): id is ProfileExtensionId =>
+  extensions[id].slot !== "messaging.adapter");
 
 // Wait for the device's preferences before mounting default-on features.
 // In particular, a disabled report must not briefly start a worker at boot.

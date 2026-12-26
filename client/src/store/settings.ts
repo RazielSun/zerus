@@ -43,8 +43,8 @@ export interface SettingsStorage {
   removeItem(key: string): void;
 }
 
-/** A store answer: the value in effect (null for a removed override) and the revision. */
-export interface Saved { value: SettingValue | null; revision: number }
+/** A false persisted flag means the value took effect but the disk write was not confirmed. */
+export interface Saved { value: SettingValue | null; revision: number; persisted?: boolean }
 interface ProfileChange { values: Settings; revision: number }
 
 const profileKeys = new Set([
@@ -52,7 +52,8 @@ const profileKeys = new Set([
   "client/extensionMachineCards", "client/extensionLimitPreview",
   "client/extensionPackageNotices", "client/extensionTokenShortcut",
   "client/overviewLayout", "client/planOrder", "client/launcherOrder",
-  ...Object.keys(DEFAULTS).filter(k => k.startsWith("extensions/") || k.startsWith("client/launcher/")),
+  ...Object.keys(DEFAULTS).filter(k =>
+    (k.startsWith("extensions/") && !k.startsWith("extensions/messaging.")) || k.startsWith("client/launcher/")),
 ]);
 
 /** Where settings live: the core store in the app, local storage outside it. */
@@ -211,6 +212,7 @@ interface Slot { queued?: { value: SettingValue | null }; running: boolean; wait
  */
 export function createSettings(backend: SettingsBackend, options: { legacy?: Legacy; hint?: Settings; remember?: (settings: Settings) => void } = {}) {
   const [settings, setSettings] = createStore<Settings>({ ...DEFAULTS, ...options.hint });
+  const [unpersisted, setUnpersisted] = createStore<Record<string, boolean>>({});
   const [loaded, setLoaded] = createSignal(false);
   // What the store last confirmed, the newest revision applied per key, the
   // keys holding a value tried without storing, and the saves per key.
@@ -256,11 +258,16 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
       let saved: Saved | undefined;
       try {
         saved = await backend.save(key, value);
+        ok = saved.persisted !== false;
       } catch (error) {
         ok = false;
         console.warn(`settings: ${key} not saved: ${String(error)}`);
       }
       if (saved && fresh(key, saved.revision)) confirm(key, saved.value);
+      // The settings-changed event can already have applied this revision.
+      // Keep the effective switch even when the write still needs a retry.
+      if (saved?.persisted !== undefined && saved.revision === revisions.get(key))
+        setUnpersisted(key, !saved.persisted);
       // Once the newest value has its answer, the key shows what the store
       // holds: this answer, or the event for it (the core announces a change
       // before it answers), a newer change from elsewhere, or after a
@@ -366,7 +373,7 @@ export function createSettings(backend: SettingsBackend, options: { legacy?: Leg
     setLoaded(true);
   })();
 
-  return { settings, set, applyProfile, restore, loaded, available: () => loaded() && complete, ready, dispose: () => unlisten?.() };
+  return { settings, set, unpersisted, applyProfile, restore, loaded, available: () => loaded() && complete, ready, dispose: () => unlisten?.() };
 }
 
 function browserStorage(): SettingsStorage | undefined {
@@ -404,6 +411,7 @@ const store = inTauri()
 export const settings = store.settings;
 /** Changes one setting and stores it (unless `persist: false`); `null` removes a supported override; whether it was stored. */
 export const setSetting = store.set;
+export const settingNeedsRetry = (key: string) => store.unpersisted[key] === true;
 export const applyExtensionSettings = store.applyProfile;
 /** Undoes values tried with `persist: false`. */
 export const restoreSettings = store.restore;

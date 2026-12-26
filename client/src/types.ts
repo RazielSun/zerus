@@ -1062,7 +1062,7 @@ export interface WaitingMessage {
   can_check_delivery?: boolean;
   delivery_in_composer?: boolean;
 }
-/** Native confirmation snapshot, never a retry or offer permit. */
+/** Native queue snapshot. Delivery still requires its own admission checks. */
 export interface QueueBinding {
   handle: number;
   key: string;
@@ -1091,7 +1091,7 @@ export interface ClearedWaiting {
     successor?: string;
   };
 }
-export type QueueAction = { kind: "edit"; text: string } | { kind: "earlier" | "later" | "remove" };
+export type QueueAction = { kind: "edit"; text: string } | { kind: "earlier" | "later" | "retry" | "remove" };
 export type WaitingRemovalIntent =
   | { kind: "discard"; binding: QueueBinding; restore?: never }
   | { kind: "change"; binding: QueueBinding; action: QueueAction; restore?: never }

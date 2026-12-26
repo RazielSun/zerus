@@ -1,0 +1,46 @@
+import { lazy } from "solid-js";
+import { trNoop } from "../../i18n";
+import { LazyBoundary } from "../../ui/lazy-boundary";
+import { Group, SectionHead } from "../../ui/screens/settings/ui";
+import { extensionEnabled, extensions, type ExtensionFor } from "../registry";
+
+const id = "messaging.telegram" satisfies ExtensionFor<"messaging.adapter">;
+const TelegramForm = lazy(() => import("../../ui/screens/settings/Telegram").then(m => ({ default: m.TelegramForm })));
+
+// Listing integrations must not load a credential form or query a bot.
+export const telegram = {
+  id,
+  badge: () => <svg viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="12" fill="#229fdf" />
+    <path fill="white" d="M4.6 11.6 18.7 6c1-.4 1.52-.07 1.28 1.15L17.6 18c-.18.98-.85 1.08-1.6.61l-4.9-3.68-2.37 2.25.43-3.76 7.63-5.22c.19-.14.12-.34-.23-.18l-9.08 4.86-2.95-.85c-.37-.11-.36-.29.07-.43Z" />
+  </svg>,
+  settings: {
+    id: "telegram", group: trNoop("Integrations"), label: extensions[id].label, icon: "send",
+    visible: () => extensionEnabled(id),
+    // Search needs its anchor immediately, even on the first lazy import.
+    component: () => <>
+      <SectionHead title={extensions[id].label} />
+      <Group anchor="telegram"><LazyBoundary><TelegramForm /></LazyBoundary></Group>
+    </>,
+    topics: [{ label: trNoop("Bot token"), anchor: "telegram", aliases: trNoop("External Chat") }],
+  },
+  connectHint: trNoop("Connect Telegram in Settings first."),
+  groupHint: trNoop("Choose a private Telegram group without topics."),
+  selectGroup: trNoop("Select Telegram Group"),
+  errors: [
+    trNoop("Allow the bot to join groups and read group messages in BotFather."),
+    trNoop("Another service is already using this bot."),
+    trNoop("Chat disconnected. Remove the bot from the group in Telegram."),
+    trNoop("Telegram still has pending updates. Try connecting again shortly."),
+    trNoop("Complete pairing in Telegram first."),
+    trNoop("Connect Telegram in Settings first."),
+    trNoop("Could not open Telegram."),
+    trNoop("Enter a valid Telegram bot token."),
+    trNoop("Telegram is unavailable. Check your connection."),
+    trNoop("Send a nonempty file up to 10 MiB."),
+    trNoop("Zerus could not download the attachment. Please resend it."),
+    trNoop("Telegram rate limit reached. Try again later."),
+    trNoop("Telegram refused the request. Check the bot token and permissions."),
+    trNoop("This bot has a webhook. Use a dedicated bot for Zerus."),
+  ],
+} as const;

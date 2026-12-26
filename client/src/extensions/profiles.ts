@@ -4,7 +4,7 @@ import { extensionOption, extensionOptions, optionIds, optionSupported, validExt
 import { readLayout, type OverviewPart } from "./overviewLayout";
 import { normalizePackages, type ProfilePackage } from "./profilePackages";
 import { launcherVisible, type LauncherId } from "./providerVisibility";
-import { extensionIds, featureSupported, type ExtensionId } from "./registry";
+import { profileExtensionIds, featureSupported, type ProfileExtensionId } from "./registry";
 
 export const MAX_PROFILE_BYTES = 8192;
 export const MAX_PACKAGE_PROFILE_BYTES = 16384;
@@ -16,7 +16,7 @@ const hideable = ["metrics", "sessions"] as const;
 
 interface Preferences {
   name: string;
-  extensions: Record<ExtensionId, boolean>;
+  extensions: Record<ProfileExtensionId, boolean>;
   launchers: Record<LauncherId, boolean>;
   options: { [Id in OptionId]: ReturnType<typeof extensionOption<Id>> };
   // null preserves native account ordering, including interleaved providers.
@@ -97,7 +97,7 @@ function normalize(value: unknown): ExtensionProfile | undefined {
   const { options, overview } = value;
   if (!exact(options, optionIds) || !optionIds.every(id => validExtensionOption(id, options[id])) ||
       !exact(overview, ["order", "wide", "hidden"])) return;
-  const extensions = switches(value.extensions, extensionIds);
+  const extensions = switches(value.extensions, profileExtensionIds);
   const launchers = switches(value.launchers, defaultLaunchers);
   const launch = value.launcherOrder === null ? null : permutation(value.launcherOrder, defaultLaunchers);
   const plan = permutation(value.planOrder, defaultPlan);
@@ -120,7 +120,7 @@ export function captureProfile(name: string, packages: readonly ProfilePackage[]
   return normalize({
     ...(packages.length ? { schema: 2, packages } : { schema: 1 }), name,
     // Export saved choices, including features that cannot run in this build.
-    extensions: collect(extensionIds, id => flag("extensions/" + id)),
+    extensions: collect(profileExtensionIds, id => flag("extensions/" + id)),
     launchers: collect(defaultLaunchers, launcherVisible),
     options: collect(optionIds, extensionOption),
     launcherOrder: launcherOrder() ?? null, planOrder: planOrder(),
@@ -137,7 +137,7 @@ export function parseProfile(value: string): ExtensionProfile | undefined {
 // never package state, grants, device IDs or account configuration.
 export function profileValues(profile: ExtensionProfile): Settings {
   const values: Settings = {};
-  for (const id of extensionIds) {
+  for (const id of profileExtensionIds) {
     if (featureSupported(id)) values["extensions/" + id] = profile.extensions[id];
   }
   for (const id of defaultLaunchers) values["client/launcher/" + id] = profile.launchers[id];

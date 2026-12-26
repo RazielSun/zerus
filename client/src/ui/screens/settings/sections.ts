@@ -22,6 +22,7 @@ import { TeamsSection } from "./Teams";
 import { AgentsSection } from "./Agents";
 import { WorktreesSection, refreshWorktrees } from "./Worktrees";
 import { MobileSection } from "./Mobile";
+import { messengers } from "../../../extensions/messaging";
 import { ProcessesSection } from "./Processes";
 import { ServiceSection } from "./Service";
 import { AboutSection, refreshAbout } from "./About";
@@ -32,7 +33,7 @@ import { trNoop } from "../../../i18n";
 export type SectionId =
   | "appearance" | "keyboard" | "voice" | "extensions" | "sessions" | "worktrees" | "processes" | "mobile"
   | "agents" | "teams" | "modelservers" | "claude-gateway" | "approvals" | "recovery" | "priority"
-  | "files" | "service" | "updates" | "about";
+  | "files" | "service" | "updates" | "about" | (typeof messengers)[number]["settings"]["id"];
 
 export interface Section {
   id: SectionId;
@@ -151,6 +152,7 @@ export const SECTIONS: readonly Section[] = [
   { group: automation, id: "priority", label: trNoop("Account priority"), icon: "list-ordered", component: PrioritySection, refresh: refreshRecovery, topics: [
     topic(trNoop("Launch order and switching at usage limits"), "account-order", trNoop("Use account priority")), topic(trNoop("Agent change")), topic(trNoop("Switch on limit")),
   ] },
+  ...messengers.map(m => m.settings),
   { group: system, id: "files", label: trNoop("Storage"), icon: "hard-drive", component: FilesSection, topics: [
     topic(trNoop("Analytics"), "analytics", trNoop("Purge local history…")),
     topic(trNoop("Daily aggregate retention"), "analytics"),

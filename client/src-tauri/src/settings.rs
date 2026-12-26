@@ -204,13 +204,29 @@ pub async fn settings_set(
         )
         .into());
     }
-    let (value, revision) = if key == ALWAYS_ON_TOP {
+    if key == ALWAYS_ON_TOP {
         let on = value.as_bool().ok_or("Keep Above requires a boolean.")?;
-        crate::window_layer::request(&app, on).await?
-    } else {
-        store.0.set_tracked(&key, value)?
-    };
-    Ok(json!({ "value": value, "revision": revision }))
+        let (value, revision) = crate::window_layer::request(&app, on).await?;
+        return Ok(json!({ "value": value, "revision": revision }));
+    }
+    save_setting(&store.0, &key, value).await
+}
+
+async fn save_setting(settings: &Settings, key: &str, value: Value) -> Result<Value, String> {
+    let (value, revision) = settings.set_tracked(key, value)?;
+    let mut reply = json!({ "value": value, "revision": revision });
+    if key.starts_with("extensions/messaging.") {
+        // The worker has already applied the switch. Report persistence separately
+        // so a failed disk write never rolls back a requested pause in the UI.
+        let settings = settings.clone();
+        let persisted = tauri::async_runtime::spawn_blocking(move || {
+            settings.flush_within(Duration::from_secs(5))
+        })
+        .await
+        .unwrap_or(false);
+        reply["persisted"] = Value::Bool(persisted);
+    }
+    Ok(reply)
 }
 
 /// Publish the reviewed subset as one revision before the normal per-key
@@ -239,6 +255,34 @@ pub async fn settings_apply_extension_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_messenger_save_keeps_the_pause_and_allows_retrying_it() {
+        const KEY: &str = "extensions/messaging.telegram";
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("data");
+        let moved = temp.path().join("moved");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = Settings::open(path.clone(), None);
+        let enabled = save_setting(&settings, KEY, json!(true)).await.unwrap();
+        assert_eq!(enabled["persisted"], true);
+
+        // Block atomic replacement even when running with elevated permissions.
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::write(&dir, b"blocked").unwrap();
+        let paused = save_setting(&settings, KEY, json!(false)).await.unwrap();
+        assert_eq!(paused["value"], false);
+        assert_eq!(paused["persisted"], false);
+        assert!(!settings.flag(KEY));
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&moved, &dir).unwrap();
+        assert!(Settings::open(path.clone(), None).flag(KEY));
+
+        let retry = save_setting(&settings, KEY, json!(false)).await.unwrap();
+        assert_eq!(retry["persisted"], true);
+        assert!(!Settings::open(path, None).flag(KEY));
+    }
 
     #[test]
     fn only_the_switch_identity_seeds_from_qt() {

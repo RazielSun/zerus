@@ -247,7 +247,14 @@
     border-radius: calc(var(--tile) * .26); color: var(--agent); background: var(--z-list-agent-tile); border: 1px solid var(--z-list-agent-tile-border); }
   .scard.tiled .sc-tile { position: absolute; left: 10px; top: 9px; display: inline-flex; }
   .scard.tiled .sc-l1, .scard.tiled .sc-l2, .scard.tiled .sc-l3, .scard.tiled .sc-foot { left: 54px; }
-  .cc-tile { flex: none; display: inline-flex; margin-right: 7px; }
+  .cc-tile { position: relative; flex: none; display: inline-flex; margin-right: 7px; }
+  /* The chat overlays the provider tile. Its footprint never competes with the name or status. */
+  .sc-chat { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; padding: 0; border-radius: 50%;
+    pointer-events: auto; box-shadow: 0 0 0 1.5px var(--z-color-pane); }
+  .sc-chat svg { display: block; width: 100%; height: 100%; }
+  .cc-tile .sc-chat { right: -3px; bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-color-pane); }
+  .st-provider .sc-chat { bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-list-tile-surface); }
+  :is(.scard, .strip-tile).selected .sc-chat { box-shadow: 0 0 0 1px var(--z-color-card-selected); }
   /* Team toggle: a parent's child sessions, working of all, with a chevron. */
   .sc-team { position: relative; flex: none; margin-left: 8px; height: 20px; display: inline-flex; align-items: center; padding: 0 20px 0 26px; border-radius: 4px; background: var(--z-list-counter); color: var(--z-list-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .sc-team:hover { background: var(--z-list-counter-hover); color: var(--z-list-text); }

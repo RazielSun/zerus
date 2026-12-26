@@ -6,7 +6,7 @@ import {
   extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
-import { settingsAvailable } from "../../../store/settings";
+import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
 import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
@@ -38,6 +38,7 @@ import { openSettings, type SectionId } from "./sections";
 const workspace = trNoop("Workspace"), sessions = trNoop("Sessions");
 const activity = trNoop("Activity"), tasks = trNoop("Tasks and Teams");
 const groups = {
+  "messaging.adapter": trNoop("Integrations"),
   "overview.block": workspace, "workspace.page": workspace, "analytics.tab": trNoop("Analytics"),
   "session.inspector": sessions, "session.tab": sessions, "composer.launcher": sessions,
   "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
@@ -47,12 +48,14 @@ const sections = [...new Set(Object.values(groups))].map(title => ({
   title, ids: extensionIds.filter(id => groups[extensions[id].slot] === title),
 }));
 const featureIcons = {
+  "messaging.adapter": "send",
   "overview.block": "layout-dashboard", "workspace.page": "monitor", "analytics.tab": "activity",
   "session.inspector": "panel-right", "session.tab": "terminal", "composer.launcher": "mic",
   "activity.reply": "message-square", "activity.history": "file-text", "activity.tasks": "list-todo",
   "tasks.attachment": "paperclip", "teams.phase": "users",
 } satisfies Record<keyof typeof groups, string>;
 const relatedSettings: Partial<Record<ExtensionId, { section: SectionId; label: string }>> = {
+  "messaging.telegram": { section: "telegram", label: trNoop("Telegram") },
   "session.processes": { section: "processes", label: trNoop("Processes") },
   "teams.observed-timing": { section: "teams", label: trNoop("Agent Teams") },
   "workspace.model-servers": { section: "modelservers", label: trNoop("Model servers") },
@@ -107,6 +110,7 @@ function Options(props: { owner: ExtensionId | "local-packages" }) {
 
 function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id?: string): void }) {
   const status = saveStatus();
+  const change = (on: boolean) => status.save(() => setExtensionEnabled(props.id, on));
   const feature = extensions[props.id];
   const enabled = () => extensionConfigured(props.id);
   const paused = () => enabled() && extensionsPaused();
@@ -119,10 +123,21 @@ function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id
     tone={!available() || paused() ? "neutral" : enabled() ? "active" : "muted"}
     expanded={props.expanded} onExpand={open => props.select(open ? props.id : undefined)}
     control={<Switch label={feature.label} checked={enabled()} disabled={!available() || status.disabled()}
-      onChange={on => status.save(() => setExtensionEnabled(props.id, on))} />}
-    footer={<>{status.error}<Options owner={props.id} /></>}>
+      onChange={change} />}
+    footer={<>
+        <Show when={feature.slot === "messaging.adapter" && settingNeedsRetry("extensions/" + props.id)} fallback={status.error}>
+          <p class="set-foot" role="alert">
+            {enabled()
+              ? tr("Messaging is on, but Zerus could not save this setting. It may turn off after a restart.")
+              : tr("Messaging is paused, but Zerus could not save this setting. It may resume after a restart.")}{" "}
+            <button type="button" class="btn small" disabled={!available() || status.disabled()}
+              onClick={() => change(enabled())}>{tr("Retry")}</button>
+          </p>
+        </Show>
+        <Options owner={props.id} />
+    </>}>
     <p>{details().requirement}</p>
-    <Show when={link?.section !== "modelservers" || extensionEnabled(props.id) ? link : undefined}>{target =>
+    <Show when={(link?.section !== "modelservers" && feature.slot !== "messaging.adapter") || extensionEnabled(props.id) ? link : undefined}>{target =>
       <div class="set-actions">
         <button type="button" class="btn small" onClick={() => openSettings(target().section)}>
           <Icon name="settings" size={14} />{tr(target().label)}

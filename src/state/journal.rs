@@ -715,6 +715,12 @@ pub(super) fn log_event_with_send(
         }
     }
     retain_message_text(&mut data, event);
+    if record["agent"] == "cursor" && event["hook_event_name"] == "UserPromptSubmit"
+        && session_id::canonical(string(event, "cursor_request_id"))
+    {
+        data["cursor_request_id"] = event["cursor_request_id"].clone();
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
     codex_busy::note_turn(record, event, &mut data);
     if let Some(request) = codex_terminal_request {
         data["codex_terminal_request_id"] = json!(request);

@@ -3805,6 +3805,66 @@ it("opens the stopped Claude queue and removes local originals without a termina
   expect(host.querySelector(".cmp-draft-status")?.textContent).toContain("Send asks how to continue");
 });
 
+it.each(["en", "ru"] as const)("retries a refused message with its saved attachment from Activity or Queue in %s", async (lang) => {
+  transport.language = lang;
+  const labels = queueDraftLabels[lang];
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(340);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Retry queue");
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const draft = { ...sessionComposer(row), handle: lang === "en" ? 630 : 631, available: true, unavailable_reason: "",
+    offers_outbox: true, text: "Separate draft" };
+  const first = { ...scope, request_id: uuid(630), preview: "First", state: "failed" as const, can_check_terminal: true,
+    attachments: [{ name: "saved.png", mime: "image/png", reference: "[Image #1]", bytes: 42 }] };
+  const second = { ...scope, request_id: uuid(631), preview: "Second", state: "waiting" as const };
+  const snapshot = (revision: number, entry: NonNullable<ComposerView["waiting_in_zerus"]>[number]): ComposerView =>
+    ({ ...draft, queue_revision: revision, waiting_in_zerus: [entry, second], queue_binding: {
+      handle: draft.handle, key: draft.key, target: { name: row.name, computer: "", ...scope },
+      selection_epoch: 2, route_revision: 3, queue_revision: revision, queue: [[entry.request_id, entry.state], [second.request_id, second.state]],
+    } });
+  const failed = snapshot(1, first);
+  vi.mocked(bridge.composerOpen).mockResolvedValue(failed);
+  const changes: unknown[] = [];
+  transport.composer = (name, args) => {
+    if (name !== "composer_remove_waiting") return;
+    changes.push(args);
+    return snapshot(5, { ...first, request_id: uuid(632), state: "waiting", can_check_terminal: false });
+  };
+  await open(row);
+  const actions = (selector: string, label: string) => [...host.querySelectorAll<HTMLButtonElement>(selector + " .act-outbox-actions button")]
+    .filter(button => button.textContent === label);
+  const retry = () => actions(".act-scroll", labels.retry);
+  await vi.waitFor(() => expect(retry()).toHaveLength(1));
+  expect(actions(".act-scroll", labels.check)).toHaveLength(1);
+  expect(host.querySelector(".act-outbox .act-error")?.textContent).toContain(lang === "ru" ? "черновика" : "draft or dialog");
+  expect(host.querySelector(`[data-blocked-by-request="${first.request_id}"] .act-inbox-hint`)?.textContent)
+    .toContain(lang === "ru" ? "первое сообщение" : "first message");
+  const editor = () => host.querySelector<HTMLTextAreaElement>(".cmp-editor")!;
+  expect(editor().value).toBe(draft.text);
+  const stale = retry()[0];
+  receive({ ...emptyBatch(), composer: snapshot(2, { ...first, state: "unknown" }) });
+  await vi.waitFor(() => expect(retry()).toHaveLength(0));
+  stale.click();
+  receive({ ...emptyBatch(), composer: snapshot(3, { ...first, target_changed: true }) });
+  await flush();
+  expect(retry()).toHaveLength(0);
+  expect(changes).toEqual([]);
+  const current = snapshot(4, first);
+  receive({ ...emptyBatch(), composer: current });
+  await vi.waitFor(() => expect(retry()).toHaveLength(1));
+  if (lang === "ru") {
+    host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
+    expect(host.querySelector(".queue-notice")).not.toBeNull();
+    expect(actions(".queue-pop", labels.retry)).toHaveLength(1);
+    actions(".queue-pop", labels.retry)[0].click();
+  } else retry()[0].click();
+  await vi.waitFor(() => expect(retry()).toHaveLength(0));
+  expect(changes).toEqual([{ handle: draft.handle, request_id: first.request_id,
+    intent: { kind: "change", binding: current.queue_binding, action: { kind: "retry" } } }]);
+  expect(editor().value).toBe(draft.text);
+});
+
 it("manages the selected Activity queue without borrowing the draft or counting historical receipts", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(340);

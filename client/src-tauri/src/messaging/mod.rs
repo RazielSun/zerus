@@ -1,0 +1,879 @@
+//! Device-local external chats. Each built-in adapter serializes pairing,
+//! disconnect, provider offsets and native requests, even with no Activity open.
+mod activity;
+mod delivery;
+mod inbox;
+mod reply_files;
+mod runtime;
+mod telegram;
+#[cfg(all(test, unix))]
+mod tests;
+mod typing;
+
+use activity::{Cursor, Host, Identity};
+pub use runtime::{start, Messaging};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use zerus_client_core::{attachments::Attachment, fsx};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const FILE_READ: &str = "Could not read the attachment in Zerus.";
+const STATE: &str = "Could not save external chat state. Delivery stopped.";
+const LOCKED: &str = "Unlock the system credential store and test the connection.";
+const UNAVAILABLE: &str = "External chat is unavailable.";
+const STALE: &str = "The connection changed. Open the dialog again.";
+const EXPIRED: &str = "Pairing expired. Start again.";
+const LINKED: &str = "This group or session is already connected.";
+const LIMIT: usize = 64;
+const MAX_INBOX: usize = 64;
+const MAX_TEXT_BYTES: usize = 16 * 1024;
+const MAX_STORE_BYTES: usize = 12 << 20;
+
+#[derive(Clone)]
+struct Incoming {
+    id: i64,
+    event: Option<Event>,
+}
+#[derive(Clone)]
+enum Event {
+    PairOwner(String, Person),
+    PairChat(String, i64, Chat),
+    Message {
+        chat: i64,
+        actor: i64,
+        message: i64,
+        text: String,
+        file: Option<RemoteFile>,
+    },
+}
+
+/// Provider reference only. Resolve bytes after checking the sender and session.
+#[derive(Clone, Serialize, Deserialize)]
+struct RemoteFile {
+    id: String,
+    name: String,
+    size: Option<u64>,
+}
+enum InputFailure {
+    // The local check failed before a native action could start.
+    NotStarted(&'static str),
+    Refused(&'static str),
+    Unknown(&'static str),
+}
+
+enum PostFailure {
+    Rejected(&'static str, i64),
+    Unknown(&'static str),
+}
+
+trait Sessions {
+    fn stamp(&self, id: &Identity) -> Result<Option<f64>>;
+    fn read(&self, id: &Identity, after: i64) -> Result<activity::Page>;
+    fn prepare(&self, id: &Identity) -> Result<String>;
+    fn attachment(
+        &self,
+        id: &Identity,
+        run: &str,
+        request: &str,
+        index: usize,
+    ) -> Result<Attachment>;
+    fn reply_file(
+        &self,
+        id: &Identity,
+        run: &str,
+        file: &reply_files::Reference,
+    ) -> Result<Attachment>;
+    fn deliver(
+        &self,
+        id: &Identity,
+        run: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+        request: String,
+    ) -> std::result::Result<Option<String>, InputFailure>;
+}
+
+/// Trusted built-in bot integrations own their native entry points and local identities.
+/// The host handles session selection, durable delivery and credential storage.
+trait Messenger: Adapter + Clone + Send + 'static {
+    const ID: &'static str;
+    const FILE: &'static str;
+    const KEYRING: &'static str;
+    const MISSING: &'static str;
+    const INCOMPLETE: &'static str;
+    const LEAVE_FAILED: &'static str;
+
+    fn new(token: String) -> Result<Self>;
+    fn restore(token: String, bot: &Person) -> Result<Self>;
+    fn secret(&self) -> &str;
+    fn test(&self, configured: bool) -> Result<Person>;
+    fn allow_groups(&self) -> Result<()>;
+    fn setup() -> Result<()>;
+    fn pair(bot: &Person, nonce: &str, group: bool) -> Result<()>;
+    fn open_chat(chat: &Chat) -> Result<()>;
+    /// Ephemeral presence only. Return how long to wait before refreshing it.
+    fn typing(&self, chat: i64) -> Duration;
+}
+
+/// The first line is an app-supplied heading only on the first part of
+/// the person's local message. Never infer authorship from the text.
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    text: &'a str,
+    heading: bool,
+}
+
+impl<'a> From<&'a str> for Part<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            heading: false,
+        }
+    }
+}
+
+trait Adapter {
+    const OFFSET_TTL: Option<i64> = None;
+    fn inbox_key(&self, link: &Binding) -> Result<inbox::Key>;
+    fn poll(&self, offset: i64) -> Result<Vec<Incoming>>;
+    /// Read the pending batch without acknowledging any group's input.
+    fn pending_updates(&self) -> Result<Vec<Incoming>>;
+    fn download(&self, file: &RemoteFile) -> Result<Attachment>;
+    fn caption<'a>(&self, text: &'a str) -> &'a str;
+    fn post_file(
+        &self,
+        chat: i64,
+        file: &Attachment,
+        caption: Part<'_>,
+    ) -> std::result::Result<(), PostFailure>;
+    /// Number of source bytes confirmed, including a shorter plain-text fallback.
+    fn post(&self, chat: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
+    fn leave(&self, chat: i64) -> Result<()>;
+    fn parts<'a>(&self, text: &'a str) -> Vec<&'a str>;
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Person {
+    id: i64,
+    name: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Chat {
+    id: i64,
+    title: String,
+    message: i64,
+    large: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    computer: String,
+    session: String,
+    run: String,
+    conversation: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Progress {
+    digest: String,
+    sent: usize,
+    #[serde(default)]
+    file_index: usize,
+    // A provider refusal can be retried, but the path may now name different bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_digest: Option<String>,
+    retry_at: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Binding {
+    key: String,
+    id: Identity,
+    chat: Chat,
+    // The original pairing post remains the target of Open Chat.
+    #[serde(default)]
+    input_after: i64,
+    cursor: Cursor,
+    paused: bool,
+    uncertain: bool,
+    // Opaque ID only. A refusal whose chat notice failed must survive
+    // normal polling, successful sends and restarts until acknowledged.
+    #[serde(default)]
+    missed_notice: Option<String>,
+    #[serde(default)]
+    sending: bool,
+    #[serde(skip)]
+    problem: Option<&'static str>,
+    #[serde(skip)]
+    polled: Option<(Instant, Option<f64>)>,
+    #[serde(default)]
+    inbox: VecDeque<inbox::PendingText>,
+    #[serde(default)]
+    posting: bool,
+    #[serde(default)]
+    progress: Option<Progress>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Store {
+    account: Option<Account>,
+    offset: i64,
+    #[serde(default)]
+    last_update: i64,
+    links: Vec<Binding>,
+    // A durable deletion intent closes the crash windows on both sides of
+    // a keychain write. Only the opaque key is kept here.
+    #[serde(default)]
+    cleanup: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Account {
+    key: String,
+    bot: Person,
+    owner: Person,
+}
+
+impl Binding {
+    fn dismiss(&mut self, key: &str, notice: &str) -> Result<()> {
+        if self.key != key || self.missed_notice.as_deref() != Some(notice) {
+            return Err(STALE);
+        }
+        self.missed_notice = None;
+        Ok(())
+    }
+
+    fn pause(&mut self) {
+        self.paused = true;
+        self.inbox.clear();
+        self.progress = None;
+    }
+}
+
+impl Store {
+    fn recover(&mut self) {
+        for i in 0..self.links.len() {
+            let (prior, rest) = self.links.split_at_mut(i);
+            let link = &mut rest[0];
+            link.uncertain |= std::mem::take(&mut link.sending);
+            link.uncertain |= std::mem::take(&mut link.posting);
+            // Old stores allowed two aliases for one session. Never pick a
+            // winner or let the other binding publish before manual review.
+            for other in prior {
+                if (other.id.machine == link.id.machine
+                    && other.id.selection.session == link.id.selection.session)
+                    || other.chat.id == link.chat.id
+                {
+                    link.pause();
+                    other.pause();
+                }
+            }
+        }
+    }
+
+    fn index(&self, s: &Selection, machine: Option<&str>) -> Option<usize> {
+        self.links
+            .iter()
+            .position(|l| {
+                l.id.selection.computer == s.computer && l.id.selection.session == s.session
+            })
+            .or_else(|| {
+                self.links.iter().position(|l| {
+                    l.id.selection.session == s.session && machine == Some(l.id.machine.as_str())
+                })
+            })
+    }
+    fn accepts(&self, chat: i64, actor: i64) -> Option<usize> {
+        if actor != self.account.as_ref()?.owner.id {
+            return None;
+        }
+        self.links
+            .iter()
+            .position(|l| l.chat.id == chat && !l.paused)
+    }
+}
+
+enum Pairing {
+    Owner {
+        bot: Person,
+        candidate: Option<Person>,
+    },
+    Group {
+        id: Identity,
+        candidate: Option<Chat>,
+    },
+}
+
+struct Pending {
+    expires: Instant,
+    nonce: String,
+    ticket: String,
+    pairing: Pairing,
+}
+
+impl Pending {
+    fn new(pairing: Pairing) -> Self {
+        Self {
+            expires: Instant::now() + Duration::from_secs(300),
+            nonce: Uuid::new_v4().simple().to_string(),
+            ticket: Uuid::new_v4().to_string(),
+            pairing,
+        }
+    }
+    fn matches(&self, s: Option<&Selection>) -> bool {
+        match &self.pairing {
+            Pairing::Owner { .. } => s.is_none(),
+            Pairing::Group { id, .. } => Some(&id.selection) == s,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Bindings,
+    Status,
+    Setup,
+    Connect { token: String },
+    Test,
+    Disconnect { key: String },
+    Select { key: String },
+    Confirm { ticket: String },
+    Cancel { ticket: String },
+    Open { key: String },
+    Unlink { key: String },
+    Dismiss { key: String, notice: String },
+}
+
+// A list row needs only the target identity and the group label.
+#[derive(Serialize)]
+struct ChatBinding {
+    computer: String,
+    machine: String,
+    session: String,
+    conversation: String,
+    chat: String,
+}
+
+impl From<&Binding> for ChatBinding {
+    fn from(link: &Binding) -> Self {
+        let s = &link.id.selection;
+        Self {
+            computer: s.computer.clone(),
+            machine: link.id.machine.clone(),
+            session: s.session.clone(),
+            conversation: s.conversation.clone(),
+            chat: link.chat.title.clone(),
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub struct View {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bindings: Vec<ChatBinding>,
+    bot: Option<Person>,
+    account: Option<String>,
+    chat: Option<String>,
+    binding: Option<String>,
+    cleanup: bool,
+    paused: bool,
+    missed_notice: Option<String>,
+    problem: Option<&'static str>,
+    pending: Option<String>,
+    expires_in_ms: Option<u64>,
+    candidate: Option<Person>,
+    group: Option<String>,
+}
+
+fn entry<A: Messenger>(key: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(A::KEYRING, key).map_err(|_| LOCKED)
+}
+
+fn forget<A: Messenger>(key: &str) -> Result<()> {
+    const RETRY: &str = "Unlock the credential store and retry removing the saved token.";
+    match entry::<A>(key).map_err(|_| RETRY)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        _ => Err(RETRY),
+    }
+}
+
+struct Worker<A, H = Host> {
+    activation: runtime::Activation,
+    typing: Option<typing::Watch>,
+    file: PathBuf,
+    host: H,
+    store: Store,
+    pending: Option<Pending>,
+    api: Option<A>,
+    fault: Option<&'static str>,
+    poll_error: Option<&'static str>,
+    stopped: bool,
+    next: usize,
+    input_next: usize,
+}
+
+impl<A: Messenger> Worker<A> {
+    fn new(file: PathBuf, host: Host, activation: runtime::Activation) -> Result<Self> {
+        let store: Store =
+            match fsx::read_private_bounded(&file, MAX_STORE_BYTES).map_err(|_| STATE)? {
+                None => Store::default(),
+                Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| STATE)?,
+            };
+        if store.cleanup.is_some() && store.account.is_some()
+            || store.links.len() > LIMIT
+            || store.links.iter().map(|l| l.inbox.len()).sum::<usize>() > MAX_INBOX
+            || store.account.is_none() && !store.links.is_empty()
+        {
+            return Err(STATE);
+        }
+        let mut worker = Self {
+            activation,
+            typing: None,
+            file,
+            host,
+            store,
+            pending: None,
+            api: None,
+            fault: None,
+            poll_error: None,
+            stopped: false,
+            next: 0,
+            input_next: 0,
+        };
+        worker.store.recover();
+        if let Err(e) = worker.clean_credentials() {
+            worker.fault = Some(e);
+        }
+        if worker.store.account.is_some() {
+            if let Err(e) = worker.unlock() {
+                worker.fault = Some(e);
+            }
+        }
+        Ok(worker)
+    }
+
+    fn clean_credentials(&mut self) -> Result<()> {
+        self.finish_cleanup(forget::<A>)
+    }
+
+    fn unlock(&mut self) -> Result<()> {
+        let a = self.store.account.as_ref().ok_or(A::MISSING)?;
+        let token = entry::<A>(&a.key)?.get_password().map_err(|_| LOCKED)?;
+        self.api = Some(A::restore(token, &a.bot)?);
+        self.fault = None;
+        Ok(())
+    }
+}
+
+impl<A: Adapter, H: Sessions> Worker<A, H> {
+    fn finish_cleanup(&mut self, remove: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        if let Some(key) = &self.store.cleanup {
+            remove(key)?;
+            self.store.cleanup = None;
+            self.persist()?;
+            self.fault = None;
+        }
+        Ok(())
+    }
+
+    fn attach(&mut self, id: Identity, chat: Chat) -> Result<()> {
+        if self.store.links.len() >= LIMIT {
+            return Err("Disconnect an external chat before adding another.");
+        }
+        let owner = self.store.account.as_ref().ok_or(STALE)?.owner.id;
+        if self.store.index(&id.selection, Some(&id.machine)).is_some()
+            || self.store.links.iter().any(|l| l.chat.id == chat.id)
+        {
+            return Err(LINKED);
+        }
+        let api = self.api.as_ref().ok_or(LOCKED)?;
+        let page = self.host.read(&id, 0)?;
+        if page.run != id.selection.run {
+            return Err(STALE);
+        }
+        // A busy sibling can leave pre-confirmation input in the common
+        // queue. Fence only this group, keeping the shared offset intact.
+        let mut input_after = chat.message;
+        self.activation.check()?;
+        let updates = api.pending_updates()?;
+        self.activation.check()?;
+        for update in updates {
+            if let Some(Event::Message {
+                chat: group,
+                actor,
+                message,
+                ..
+            }) = update.event
+            {
+                if group == chat.id && actor == owner {
+                    input_after = input_after.max(message);
+                }
+            }
+        }
+        self.store.links.push(Binding {
+            key: Uuid::new_v4().to_string(),
+            chat,
+            input_after,
+            id,
+            cursor: page.baseline(),
+            paused: false,
+            uncertain: false,
+            missed_notice: None,
+            sending: false,
+            problem: None,
+            polled: None,
+            inbox: VecDeque::new(),
+            posting: false,
+            progress: None,
+        });
+        self.persist()
+    }
+
+    fn persist(&mut self) -> Result<()> {
+        if self.stopped {
+            return Err(STATE);
+        }
+        let ok = serde_json::to_vec(&self.store).is_ok_and(|bytes| {
+            bytes.len() <= MAX_STORE_BYTES && fsx::write_private_durable(&self.file, &bytes).is_ok()
+        });
+        if !ok {
+            self.stopped = true;
+            self.api = None;
+            self.typing = None;
+            return Err(STATE);
+        }
+        if let Some(watch) = &self.typing {
+            if !watch.update(&self.store.links) {
+                self.typing = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<A: Messenger> Worker<A> {
+    fn index(&self, s: &Selection) -> Option<usize> {
+        self.store.index(s, self.host.machine(s).ok().as_deref())
+    }
+
+    fn view(&self, s: Option<&Selection>) -> View {
+        let account = self.store.account.as_ref();
+        let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
+        let mut v = View {
+            bindings: Vec::new(),
+            bot: account.map(|a| a.bot.clone()),
+            account: account.map(|a| a.key.clone()),
+            chat: link.map(|l| l.chat.title.clone()),
+            binding: link.map(|l| l.key.clone()),
+            cleanup: self.store.cleanup.is_some(),
+            paused: link.is_some_and(|l| l.paused),
+            missed_notice: link.and_then(|l| l.missed_notice.clone()),
+            problem: self.fault.or(self.poll_error).or_else(|| {
+                if link.is_none() && account.is_some() {
+                    return s.and_then(|selection| self.host.capture(selection).err());
+                }
+                link.and_then(|l| {
+                    if l.paused {
+                        Some("This connection is paused. Disconnect and pair again.")
+                    } else if l.uncertain {
+                        Some("Delivery is uncertain. Check both chats before resending.")
+                    } else if s.is_some_and(|s| s.conversation != l.id.selection.conversation) {
+                        Some("The conversation changed. Disconnect and pair again.")
+                    } else {
+                        l.problem
+                    }
+                })
+            }),
+            pending: None,
+            candidate: None,
+            expires_in_ms: None,
+            group: None,
+        };
+        if let Some(p) = self.pending.as_ref().filter(|p| p.matches(s)) {
+            v.pending = Some(p.ticket.clone());
+            v.expires_in_ms = Some(
+                p.expires
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64,
+            );
+            match &p.pairing {
+                Pairing::Owner { bot, candidate } => {
+                    v.bot = Some(bot.clone());
+                    v.candidate = candidate.clone();
+                }
+                Pairing::Group { candidate, .. } => {
+                    v.group = candidate.as_ref().map(|c| c.title.clone())
+                }
+            }
+        }
+        v
+    }
+}
+
+impl<A, H> Worker<A, H> {
+    fn polling(&self) -> bool {
+        self.api.is_some() && (self.pending.is_some() || self.store.links.iter().any(|l| !l.paused))
+    }
+
+    // An idle worker has no next successful poll to clear a transient
+    // error. Keep credential failures and the adapter's cooldown intact.
+    fn clear_idle_poll_error(&mut self) {
+        if !self.polling() {
+            self.poll_error = None;
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+        if self.store.account.is_none() {
+            self.api = None;
+            self.store = Store {
+                cleanup: self.store.cleanup.take(),
+                ..Store::default()
+            };
+            self.fault = None;
+        }
+        self.clear_idle_poll_error();
+    }
+}
+
+impl<A: Messenger> Worker<A> {
+    fn begin(&mut self, bot: &Person, pairing: Pairing) -> Result<()> {
+        let p = Pending::new(pairing);
+        self.activation.check()?;
+        A::pair(bot, &p.nonce, matches!(p.pairing, Pairing::Group { .. }))?;
+        self.pending = Some(p);
+        Ok(())
+    }
+
+    fn confirm(&mut self) -> Result<()> {
+        self.clean_credentials()?;
+        match &self.pending.as_ref().ok_or(EXPIRED)?.pairing {
+            Pairing::Owner {
+                bot,
+                candidate: Some(owner),
+            } => {
+                if self.store.account.is_some() {
+                    return Err(STALE);
+                }
+                let bot = bot.clone();
+                let owner = owner.clone();
+                let key = Uuid::new_v4().to_string();
+                let vault = entry::<A>(&key)?;
+                self.store.cleanup = Some(key.clone());
+                self.persist()?;
+                let api = self.api.as_ref().ok_or(LOCKED)?;
+                if let Err(e) = vault
+                    .set_password(api.secret())
+                    .map_err(|_| LOCKED)
+                    .and_then(|_| api.allow_groups())
+                {
+                    self.cancel();
+                    self.clean_credentials()?;
+                    return Err(e);
+                }
+                self.store.cleanup = None;
+                self.store.account = Some(Account { key, bot, owner });
+                self.persist()?;
+            }
+            Pairing::Group {
+                id,
+                candidate: Some(chat),
+            } => {
+                self.attach(id.clone(), chat.clone())?;
+            }
+            _ => return Err(A::INCOMPLETE),
+        }
+        self.pending = None;
+        self.clear_idle_poll_error();
+        Ok(())
+    }
+
+    fn handle(&mut self, command: Command, s: Option<Selection>) -> Result<View> {
+        if self.stopped {
+            return Err(STATE);
+        }
+        let s = s.as_ref();
+        let account = self.store.account.as_ref();
+        match command {
+            Command::Bindings => {
+                return Ok(View {
+                    bindings: self.store.links.iter().map(ChatBinding::from).collect(),
+                    ..View::default()
+                });
+            }
+            Command::Status if s.is_none() && self.store.cleanup.is_some() => {
+                self.fault = self.clean_credentials().err();
+            }
+            Command::Status => {}
+            Command::Setup => A::setup()?,
+            Command::Connect { token } => {
+                if account.is_some() || s.is_some() {
+                    return Err(STALE);
+                }
+                self.clean_credentials()?;
+                self.cancel();
+                let api = A::new(token)?;
+                let bot = api.test(false)?;
+                self.begin(
+                    &bot,
+                    Pairing::Owner {
+                        bot: bot.clone(),
+                        candidate: None,
+                    },
+                )?;
+                self.api = Some(api);
+            }
+            Command::Test => {
+                if self.api.is_none() {
+                    self.unlock()?;
+                }
+                let me = self.api.as_ref().ok_or(A::MISSING)?.test(true)?;
+                let a = self.store.account.as_mut().ok_or(A::MISSING)?;
+                if a.bot.id != me.id {
+                    return Err(STALE);
+                }
+                a.bot = me;
+                self.fault = None;
+                // Testing the bot does not establish that polling recovered.
+                self.clear_idle_poll_error();
+                self.persist()?;
+            }
+            Command::Disconnect { key } => {
+                if account.is_none_or(|a| a.key != key) || s.is_some() {
+                    return Err(STALE);
+                }
+                self.store = Store {
+                    cleanup: Some(key),
+                    ..Store::default()
+                };
+                self.cancel();
+                self.persist()?;
+                self.clean_credentials()?;
+            }
+            Command::Select { key } => {
+                let s = s.ok_or(STALE)?;
+                let a = account.ok_or(A::MISSING)?;
+                if a.key != key {
+                    return Err(STALE);
+                }
+                if self.index(s).is_some() {
+                    return Err(LINKED);
+                }
+                if self.store.links.len() >= LIMIT {
+                    return Err("Disconnect an external chat before adding another.");
+                }
+                if self.api.is_none() {
+                    return Err(LOCKED);
+                }
+                let id = self.host.capture(s)?;
+                let bot = a.bot.clone();
+                self.begin(
+                    &bot,
+                    Pairing::Group {
+                        id,
+                        candidate: None,
+                    },
+                )?;
+            }
+            Command::Confirm { ref ticket } | Command::Cancel { ref ticket } => {
+                let p = self
+                    .pending
+                    .as_ref()
+                    .filter(|p| &p.ticket == ticket && p.matches(s))
+                    .ok_or(EXPIRED)?;
+                if matches!(command, Command::Confirm { .. }) {
+                    if p.expires <= Instant::now() {
+                        self.cancel();
+                        return Err(EXPIRED);
+                    }
+                    self.confirm()?;
+                } else {
+                    self.cancel();
+                }
+            }
+            Command::Dismiss {
+                ref key,
+                ref notice,
+            } => {
+                let i = self.index(s.ok_or(STALE)?).ok_or(STALE)?;
+                self.store.links[i].dismiss(key, notice)?;
+                self.persist()?;
+            }
+            Command::Open { ref key } | Command::Unlink { ref key } => {
+                let i = self
+                    .index(s.ok_or(STALE)?)
+                    .filter(|i| &self.store.links[*i].key == key)
+                    .ok_or(STALE)?;
+                if matches!(command, Command::Open { .. }) {
+                    A::open_chat(&self.store.links[i].chat)?;
+                } else {
+                    let link = self.store.links.remove(i);
+                    self.clear_idle_poll_error();
+                    self.persist()?;
+                    if self
+                        .api
+                        .as_ref()
+                        .is_none_or(|api| api.leave(link.chat.id).is_err())
+                    {
+                        return Err(A::LEAVE_FAILED);
+                    }
+                }
+            }
+        }
+        Ok(self.view(s))
+    }
+}
+
+type Request = (
+    Command,
+    Option<Selection>,
+    tokio::sync::oneshot::Sender<Result<View>>,
+);
+
+// The data file is atomically replaced. Lock a stable sibling for the
+// worker lifetime, including startup, credential cleanup and disconnect.
+fn claim(path: &Path) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(|_| STATE)?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(STATE);
+    }
+    file.try_lock()
+        .map_err(|_| "External Chat is active in another Zerus window.")?;
+    Ok(file)
+}
+
+#[tauri::command]
+pub async fn external_chat(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Messaging>,
+    provider: String,
+    command: Command,
+    selection: Option<Selection>,
+) -> std::result::Result<View, &'static str> {
+    if window.label() != crate::MAIN_WINDOW {
+        return Err(UNAVAILABLE);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.request(&provider, (command, selection, tx))?;
+    rx.await.map_err(|_| UNAVAILABLE)?
+}

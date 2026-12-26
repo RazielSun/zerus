@@ -51,12 +51,74 @@ function key(el: HTMLElement, key: string) {
 it("keeps unique routes in contiguous groups and resolves old links", () => {
   const sections = available();
   expect(sections.filter((s, i) => s.group !== sections[i - 1]?.group).map(s => s.group))
-    .toEqual(["Interface", "Workspace", "Agents and models", "Automation", "System"]);
+    .toEqual(["Interface", "Workspace", "Agents and models", "Automation", "Integrations", "System"]);
+  expect(sections.filter(s => s.group === "Integrations").map(s => s.id)).toEqual(["telegram"]);
   expect(new Set(sections.map(s => s.id)).size).toBe(sections.length);
   for (const entry of sections) expect(resolveSection(entry.id)).toBe(entry.id);
   expect(resolveSection("analytics")).toBe("files");
   expect(resolveSection("antigravity")).toBe("agents");
   expect(resolveSection("invalid")).toBe("appearance");
+});
+
+it("highlights the Telegram group on the first search while its form loads", async () => {
+  await settingsReady;
+  mount();
+  type(find(".set-sidebar input"), "Bot token");
+  find(".set-result").click();
+  await vi.waitFor(() => expect(find('[data-setting="telegram"]')).toBeTruthy());
+  expect(find("[data-found]")?.dataset.setting).toBe("telegram");
+  expect(section()).toBe("telegram");
+});
+
+it("retries saving a pause without turning the messenger back on", async () => {
+  await settingsReady;
+  const key = "extensions/messaging.telegram";
+  const [unsaved, setUnsaved] = createSignal(false);
+  vi.spyOn(preferences, "settingNeedsRetry").mockImplementation(k => k === key && unsaved());
+  const set = preferences.setSetting;
+  const save = vi.spyOn(preferences, "setSetting")
+    .mockImplementationOnce(async (k, value) => {
+      await set(k, value, { persist: false });
+      setUnsaved(true);
+      return false;
+    })
+    .mockImplementationOnce(async (k, value) => {
+      const ok = await set(k, value);
+      setUnsaved(false);
+      return ok;
+    });
+  try {
+    setSection("extensions");
+    mount();
+    const row = find('[data-setting="messaging.telegram"]');
+    row.querySelector<HTMLElement>('[role="switch"]')!.click();
+    await vi.waitFor(() => expect(row.textContent).toContain("may resume after a restart"));
+    expect(extensionEnabled("messaging.telegram")).toBe(false);
+    row.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
+    await vi.waitFor(() => expect(row.querySelector('[role="alert"]')).toBeNull());
+    expect(save.mock.calls).toEqual([[key, false], [key, false]]);
+    expect(extensionEnabled("messaging.telegram")).toBe(false);
+  } finally {
+    save.mockRestore();
+    await set(key, true);
+  }
+});
+
+it("routes a hidden messenger to Extensions and restores its own settings on enable", async () => {
+  await settingsReady;
+  const search = (query: string) => settingsIndex(available(), label => label)(query);
+  expect(search("Telegram")[0]?.section.id).toBe("telegram");
+  try {
+    await setExtensionEnabled("messaging.telegram", false);
+    expect(available().some(s => s.id === "telegram")).toBe(false);
+    expect(resolveSection("telegram")).toBe("extensions");
+    expect(search("Telegram")[0]).toMatchObject({ section: { id: "extensions" }, anchor: "messaging.telegram" });
+    expect(search("Bot token")).toEqual([]);
+  } finally {
+    await setExtensionEnabled("messaging.telegram", true);
+  }
+  expect(resolveSection("telegram")).toBe("telegram");
+  expect(search("External Chat")[0]?.section.id).toBe("telegram");
 });
 
 it("ranks labels ahead of related terms, preserving distinct groups and English names in Russian", () => {

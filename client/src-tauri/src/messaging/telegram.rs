@@ -1,0 +1,783 @@
+//! Only this adapter knows Bot API payloads, limits and links. Never surface
+//! a transport error: HTTP diagnostics can contain the token in the URL.
+mod media;
+#[cfg(test)]
+mod transport_tests;
+
+use super::{
+    Adapter, Attachment, Chat, Event, Incoming, Messenger, Part, Person, PostFailure, RemoteFile,
+    Result,
+};
+use serde_json::{json, Value};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+use ureq::tls::{RootCerts, TlsConfig};
+
+const UNAVAILABLE: &str = "Telegram is unavailable. Check your connection.";
+const REJECTED: &str = "Telegram refused the request. Check the bot token and permissions.";
+const RATE_LIMIT: &str = "Telegram rate limit reached. Try again later.";
+const BACKLOG: &str = "Telegram still has pending updates. Try connecting again shortly.";
+// Only an explicit Bot API refusal can switch the representation of a post.
+const UNSUPPORTED: &str = "Telegram rejected this message format.";
+const MAX_UPDATES: usize = 100;
+
+// The registry keeps one thread per messenger across switch changes. Keep
+// only the bot ID and deadline there, so dropping the API releases the token.
+thread_local! {
+    static POLL_RETRY: Cell<Option<(i64, Instant)>> = const { Cell::new(None) };
+}
+
+#[derive(Clone)]
+pub(super) struct Telegram {
+    bot_id: i64,
+    token: std::sync::Arc<str>,
+    agent: ureq::Agent,
+    origin: String,
+}
+
+fn open_url(url: &str) -> Result<()> {
+    crate::settings::open_url(url).map_err(|_| "Could not open Telegram.")
+}
+
+impl Messenger for Telegram {
+    fn typing(&self, chat: i64) -> Duration {
+        let body = json!({"chat_id":chat, "action":"typing"});
+        // A typing action lasts at most five seconds. Never queue or replay it.
+        match self.request_bytes(
+            "sendChatAction",
+            "application/json",
+            body.to_string().as_bytes(),
+            Duration::from_secs(2),
+        ) {
+            Err(PostFailure::Rejected(_, delay)) => Duration::from_secs(delay.max(4) as u64),
+            _ => Duration::from_secs(4),
+        }
+    }
+
+    const ID: &'static str = "messaging.telegram";
+    // Preserve the original pairing store and credential names across upgrades.
+    const FILE: &'static str = "external-chat-v1.json";
+    const KEYRING: &'static str = "dev.zerus.telegram";
+    const MISSING: &'static str = "Connect Telegram in Settings first.";
+    const INCOMPLETE: &'static str = "Complete pairing in Telegram first.";
+    const LEAVE_FAILED: &'static str =
+        "Chat disconnected. Remove the bot from the group in Telegram.";
+
+    fn setup() -> Result<()> {
+        open_url("https://t.me/BotFather")
+    }
+
+    fn pair(bot: &Person, nonce: &str, group: bool) -> Result<()> {
+        open_url(&pick(bot, nonce, group))
+    }
+
+    fn open_chat(chat: &Chat) -> Result<()> {
+        open_url(&open(chat))
+    }
+
+    fn restore(token: String, bot: &Person) -> Result<Self> {
+        let api = Self::new(token)?;
+        if api.bot_id != bot.id {
+            return Err(super::LOCKED);
+        }
+        Ok(api)
+    }
+
+    fn new(token: String) -> Result<Self> {
+        let bot_id = token_bot_id(&token).ok_or("Enter a valid Telegram bot token.")?;
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent();
+        Ok(Self {
+            bot_id,
+            token: token.into(),
+            agent,
+            origin: "https://api.telegram.org".into(),
+        })
+    }
+
+    fn secret(&self) -> &str {
+        &self.token
+    }
+
+    fn test(&self, configured: bool) -> Result<Person> {
+        let me = self.call("getMe", json!({}))?;
+        if configured {
+            group_permissions(&me)?;
+        }
+        let name = me["username"]
+            .as_str()
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 64
+                    && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+            .ok_or(REJECTED)?;
+        self.webhook_info()?;
+        Ok(Person {
+            id: me["id"].as_i64().filter(|i| *i > 0).ok_or(REJECTED)?,
+            name: name.into(),
+        })
+    }
+
+    fn allow_groups(&self) -> Result<()> {
+        let me = self.call("getMe", json!({}))?;
+        if group_permissions(&me).is_err() {
+            self.call(
+                "setMySettings",
+                json!({"can_join_groups":true, "can_read_all_group_messages":true}),
+            )?;
+            group_permissions(&self.call("getMe", json!({}))?)?;
+        }
+        Ok(())
+    }
+}
+
+impl Telegram {
+    fn call(&self, method: &str, body: Value) -> Result<Value> {
+        self.call_with(method, || self.request(method, body))
+    }
+
+    fn call_with(
+        &self,
+        method: &str,
+        request: impl FnOnce() -> std::result::Result<Value, PostFailure>,
+    ) -> Result<Value> {
+        if method == "getUpdates"
+            && POLL_RETRY
+                .get()
+                .is_some_and(|(bot, until)| bot == self.bot_id && until > Instant::now())
+        {
+            return Err(RATE_LIMIT);
+        }
+        request().map_err(|e| match e {
+            PostFailure::Rejected(RATE_LIMIT, delay) if method == "getUpdates" => {
+                let until = Instant::now().checked_add(Duration::from_secs(delay as u64));
+                POLL_RETRY.set(until.map(|deadline| (self.bot_id, deadline)));
+                RATE_LIMIT
+            }
+            PostFailure::Unknown(msg) | PostFailure::Rejected(msg, _) => msg,
+        })
+    }
+
+    fn request(&self, method: &str, body: Value) -> std::result::Result<Value, PostFailure> {
+        self.request_bytes(
+            method,
+            "application/json",
+            body.to_string().as_bytes(),
+            Duration::from_secs(8),
+        )
+    }
+
+    fn request_bytes(
+        &self,
+        method: &str,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> std::result::Result<Value, PostFailure> {
+        let endpoint = format!("{}/bot{}/{method}", self.origin, self.token);
+        let mut response = self
+            .agent
+            .post(&endpoint)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Content-Type", content_type)
+            .send(body)
+            .map_err(|_| PostFailure::Unknown(UNAVAILABLE))?;
+        let status = response.status().as_u16();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(2 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| PostFailure::Unknown(UNAVAILABLE))?;
+        match answer(status, &bytes) {
+            Err(PostFailure::Rejected(UNSUPPORTED, delay))
+                if !matches!(method, "sendPhoto" | "sendAnimation" | "sendRichMessage") =>
+            {
+                Err(PostFailure::Rejected(REJECTED, delay))
+            }
+            result => result,
+        }
+    }
+
+    fn webhook_info(&self) -> Result<Value> {
+        let hook = self.call("getWebhookInfo", json!({}))?;
+        if hook["url"] != "" {
+            return Err("This bot has a webhook. Use a dedicated bot for Zerus.");
+        }
+        Ok(hook)
+    }
+}
+
+// Never replay an ambiguous response, even if it came with an HTTP error.
+fn answer(status: u16, bytes: &[u8]) -> std::result::Result<Value, PostFailure> {
+    use PostFailure::{Rejected, Unknown};
+    let mut body: Value = serde_json::from_slice(bytes).map_err(|_| Unknown(UNAVAILABLE))?;
+    if status == 200 && body["ok"] == true && !body["result"].is_null() {
+        return Ok(body["result"].take());
+    }
+    if body["ok"] != false {
+        return Err(Unknown(UNAVAILABLE));
+    }
+    let code = body["error_code"].as_u64().unwrap_or(status.into());
+    Err(match code {
+        400 | 404 => Rejected(UNSUPPORTED, 60),
+        401 | 403 => Rejected(REJECTED, 60),
+        409 => Rejected("Another service is already using this bot.", 10),
+        429 => Rejected(
+            RATE_LIMIT,
+            body["parameters"]["retry_after"]
+                .as_i64()
+                .unwrap_or(30)
+                .max(1),
+        ),
+        _ => Unknown(UNAVAILABLE),
+    })
+}
+
+fn group_permissions(me: &Value) -> Result<()> {
+    if me["can_read_all_group_messages"] == true && me["can_join_groups"] == true {
+        Ok(())
+    } else {
+        Err("Allow the bot to join groups and read group messages in BotFather.")
+    }
+}
+
+fn token_bot_id(token: &str) -> Option<i64> {
+    let (id, secret) = token.split_once(':')?;
+    if !(1..=20).contains(&id.len())
+        || !id.bytes().all(|c| c.is_ascii_digit())
+        || !(20..=128).contains(&secret.len())
+        || !secret
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return None;
+    }
+    id.parse().ok()
+}
+
+fn decode(update: &Value) -> Option<Event> {
+    let m = &update["message"];
+    let chat = &m["chat"];
+    let id = chat["id"].as_i64()?;
+    let sender = &m["from"];
+    if sender["is_bot"] != false
+        || !m["sender_chat"].is_null()
+        || !m["forward_origin"].is_null()
+        || !m["via_bot"].is_null()
+        || !m["forward_date"].is_null()
+    {
+        return None;
+    }
+    let actor = sender["id"].as_i64().filter(|x| *x > 0)?;
+    let (text, file) = if let Some(text) = m["text"].as_str() {
+        (text, None)
+    } else {
+        (m["caption"].as_str().unwrap_or(""), Some(media::remote(m)?))
+    };
+    let nonce = m["text"]
+        .as_str()
+        .and_then(|s| s.split_once(' '))
+        .filter(|(cmd, t)| {
+            (*cmd == "/start" || cmd.starts_with("/start@"))
+                && t.len() == 32
+                && t.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|(_, t)| t.to_owned());
+    match chat["type"].as_str()? {
+        "private" if id == actor => Some(Event::PairOwner(
+            nonce?,
+            Person {
+                id: actor,
+                name: sender["username"].as_str().unwrap_or("").to_string(),
+            },
+        )),
+        "group" | "supergroup" if id < 0 => {
+            if let Some(key) = nonce {
+                // Use the pairing message only. Group settings can change after linking.
+                if !chat["username"].is_null() || chat["is_forum"] == true {
+                    return None;
+                }
+                return Some(Event::PairChat(
+                    key,
+                    actor,
+                    Chat {
+                        id,
+                        title: chat["title"].as_str()?.to_owned(),
+                        message: m["message_id"].as_i64()?,
+                        large: chat["type"] == "supergroup",
+                    },
+                ));
+            }
+            // Ignore bot commands but keep paths such as /help/capture.png.
+            let command = text.trim_start().starts_with('/')
+                && zerus_client_core::send::is_terminal_command(text);
+            if (file.is_none() && text.trim().is_empty())
+                || command
+                || text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            {
+                return None;
+            }
+            Some(Event::Message {
+                chat: id,
+                message: m["message_id"].as_i64()?,
+                actor,
+                text: text.to_owned(),
+                file,
+            })
+        }
+        _ => None,
+    }
+}
+
+impl Telegram {
+    fn updates(&self, offset: i64, limit: usize, timeout: u8) -> Result<Vec<Incoming>> {
+        let updates = self.call(
+            "getUpdates",
+            json!({"offset":offset,"limit":limit,"timeout":timeout,
+            "allowed_updates":["message"]}),
+        )?;
+        updates
+            .as_array()
+            .ok_or(UNAVAILABLE)?
+            .iter()
+            .map(|u| {
+                Ok(Incoming {
+                    id: u["update_id"]
+                        .as_i64()
+                        .filter(|x| *x >= 0 && *x < i64::MAX)
+                        .ok_or(UNAVAILABLE)?,
+                    event: decode(u),
+                })
+            })
+            .collect()
+    }
+}
+
+fn post_with_fallback(
+    chat: i64,
+    preferred: bool,
+    mut request: impl FnMut(bool) -> std::result::Result<Value, PostFailure>,
+) -> std::result::Result<(), PostFailure> {
+    let sent = match request(preferred) {
+        Err(PostFailure::Rejected(UNSUPPORTED, _)) if preferred => request(false)?,
+        result => result?,
+    };
+    if sent["chat"]["id"] != chat || !sent["message_id"].is_i64() {
+        return Err(PostFailure::Unknown(UNAVAILABLE));
+    }
+    Ok(())
+}
+
+fn markdown(text: &str) -> bool {
+    text.contains(['*', '_', '`', '|', '$'])
+        || ["~~", "](", "=="].iter().any(|token| text.contains(token))
+        || text.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with(['#', '>'])
+                || line.starts_with("- ")
+                || line.starts_with("+ ")
+                || line.starts_with("---")
+                || line
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .starts_with(". ")
+        })
+}
+
+fn heading_entities(part: Part<'_>) -> Option<Value> {
+    if !part.heading {
+        return None;
+    }
+    let first = part.text.lines().next()?;
+    let label = first.strip_prefix("👤 ")?;
+    Some(
+        json!([{"type":"bold", "offset":"👤 ".encode_utf16().count(), "length":label.encode_utf16().count()}]),
+    )
+}
+
+fn send_text(
+    chat: i64,
+    part: Part<'_>,
+    mut request: impl FnMut(&str, Value) -> std::result::Result<Value, PostFailure>,
+) -> std::result::Result<usize, PostFailure> {
+    let text = part.text;
+    let mut consumed = text.len();
+    post_with_fallback(chat, markdown(text), |rich| {
+        if rich {
+            let markdown = if part.heading {
+                let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
+                format!("**{heading}**\n{body}")
+            } else {
+                text.to_owned()
+            };
+            request(
+                "sendRichMessage",
+                json!({"chat_id":chat, "rich_message":{"markdown":markdown}}),
+            )
+        } else {
+            let plain = prefix(text, 4096);
+            consumed = plain.len();
+            let mut body =
+                json!({"chat_id":chat, "text":plain, "link_preview_options":{"is_disabled":true}});
+            if let Some(entities) = heading_entities(part) {
+                body["entities"] = entities;
+            }
+            request("sendMessage", body)
+        }
+    })?;
+    Ok(consumed)
+}
+
+fn prefix(text: &str, limit: usize) -> &str {
+    let mut size = 0;
+    for (i, c) in text.char_indices() {
+        size += c.len_utf16();
+        if size > limit {
+            return &text[..i];
+        }
+    }
+    text
+}
+
+impl Adapter for Telegram {
+    // Update IDs can reset after a week. Expire the offset after retention
+    // (up to 24h from creation) but well before the sequence can restart.
+    const OFFSET_TTL: Option<i64> = Some(2 * 86400);
+
+    fn inbox_key(&self, link: &super::Binding) -> Result<super::inbox::Key> {
+        super::inbox::Key::derive(self.secret().as_bytes(), link)
+    }
+
+    fn poll(&self, offset: i64) -> Result<Vec<Incoming>> {
+        self.updates(offset, 20, 1)
+    }
+
+    fn pending_updates(&self) -> Result<Vec<Incoming>> {
+        // Offset zero reads from the oldest unconfirmed update. Advancing
+        // to another page here would acknowledge other sessions' messages.
+        let count = self.webhook_info()?["pending_update_count"]
+            .as_u64()
+            .ok_or(UNAVAILABLE)?;
+        if count >= MAX_UPDATES as u64 {
+            return Err(BACKLOG);
+        }
+        let batch = self.updates(0, MAX_UPDATES, 0)?;
+        if batch.len() < count as usize || batch.len() >= MAX_UPDATES {
+            return Err(BACKLOG);
+        }
+        Ok(batch)
+    }
+
+    fn post(&self, chat: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
+        send_text(chat, part, |method, body| self.request(method, body))
+    }
+
+    fn download(&self, file: &RemoteFile) -> Result<Attachment> {
+        self.fetch(file)
+    }
+
+    fn caption<'a>(&self, text: &'a str) -> &'a str {
+        prefix(text, 1024)
+    }
+
+    fn post_file(
+        &self,
+        chat: i64,
+        file: &Attachment,
+        caption: Part<'_>,
+    ) -> std::result::Result<(), PostFailure> {
+        self.upload(chat, file, caption)
+    }
+
+    fn leave(&self, chat: i64) -> Result<()> {
+        self.call("leaveChat", json!({"chat_id":chat})).map(|_| ())
+    }
+
+    fn parts<'a>(&self, mut text: &'a str) -> Vec<&'a str> {
+        let mut parts = Vec::new();
+        while !text.is_empty() {
+            // Keep tables and code fences together within the larger rich-message limit.
+            let mut part = prefix(text, 32768);
+            if !markdown(part) {
+                part = prefix(part, 4096);
+            }
+            if part.len() < text.len() {
+                if let Some(end) = part
+                    .rfind("\n\n")
+                    .map(|i| i + 2)
+                    .filter(|&end| end >= part.len() / 2)
+                    .or_else(|| {
+                        part.rfind('\n')
+                            .map(|i| i + 1)
+                            .filter(|&end| end >= part.len() / 2)
+                    })
+                {
+                    part = &part[..end];
+                }
+            }
+            let rest = &text[part.len()..];
+            parts.push(part);
+            text = rest;
+        }
+        parts
+    }
+}
+
+fn pick(bot: &Person, key: &str, group: bool) -> String {
+    format!(
+        "https://t.me/{}?{}={}",
+        bot.name,
+        if group { "startgroup" } else { "start" },
+        key
+    )
+}
+
+fn open(chat: &Chat) -> String {
+    if chat.large {
+        format!(
+            "https://t.me/c/{}/{}",
+            -chat.id - 1_000_000_000_000_i64,
+            chat.message
+        )
+    } else {
+        // Basic groups have no t.me/c post links. Web A accepts their
+        // signed peer ID in the fragment, without a group invitation.
+        format!("https://web.telegram.org/a/#{}", chat.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn polling_limit_survives_reactivation_only_for_the_same_bot() {
+        let token = format!("42:{}", "a".repeat(24));
+        let bot = Person {
+            id: 42,
+            name: "test_bot".into(),
+        };
+        let api = Telegram::restore(token.clone(), &bot).unwrap();
+        assert_eq!(
+            api.call_with("getUpdates", || Err(PostFailure::Rejected(RATE_LIMIT, 33))),
+            Err(RATE_LIMIT)
+        );
+        drop(api);
+        let other = Telegram::new(format!("43:{}", "a".repeat(24))).unwrap();
+        assert!(other.call_with("getUpdates", || Ok(json!([]))).is_ok());
+        let resumed = Telegram::restore(token, &bot).unwrap();
+        assert_eq!(
+            resumed.call_with("getUpdates", || panic!("polled before retry_after")),
+            Err(RATE_LIMIT)
+        );
+        assert!(resumed.call_with("getMe", || Ok(json!(true))).is_ok());
+    }
+
+    #[test]
+    fn poll_rate_limit_does_not_block_other_requests() {
+        let api = Telegram::new(format!("1:{}", "a".repeat(24))).unwrap();
+        let limited = || Err(PostFailure::Rejected(RATE_LIMIT, 33));
+        let skipped = || panic!("request during retry_after");
+        assert_eq!(api.call_with("getUpdates", limited), Err(RATE_LIMIT));
+        assert_eq!(api.call_with("getUpdates", skipped), Err(RATE_LIMIT));
+        assert!(api.call_with("leaveChat", || Ok(json!(true))).is_ok());
+        POLL_RETRY.set(Some((api.bot_id, Instant::now())));
+        assert!(api.call_with("getUpdates", || Ok(json!([]))).is_ok());
+    }
+
+    #[test]
+    fn group_visibility_and_topics_only_affect_pairing() {
+        let mut u = json!({"message":{"message_id":12,"chat":{"type":"supergroup","id":-3,"title":"Project"},
+            "from":{"id":2,"is_bot":false},"text":format!("/start {}", "a".repeat(32))}});
+        assert!(matches!(decode(&u), Some(Event::PairChat(_, 2, _))));
+        for field in ["username", "is_forum"] {
+            let mut changed = u.clone();
+            changed["message"]["chat"][field] = if field == "username" {
+                json!("project")
+            } else {
+                json!(true)
+            };
+            assert!(decode(&changed).is_none());
+            changed["message"]["text"] = json!("hello");
+            assert!(matches!(
+                decode(&changed),
+                Some(Event::Message {
+                    chat: -3,
+                    actor: 2,
+                    ..
+                })
+            ));
+        }
+        u["message"].as_object_mut().unwrap().remove("text");
+        for field in [
+            "new_chat_members",
+            "left_chat_member",
+            "community_chat_joined",
+        ] {
+            u["message"][field] = json!({});
+            assert!(decode(&u).is_none());
+        }
+    }
+
+    #[test]
+    fn bot_needs_permission_to_join_groups_and_receive_messages() {
+        for join in [true, false] {
+            for read in [true, false] {
+                assert_eq!(
+                    group_permissions(
+                        &json!({"can_join_groups":join,"can_read_all_group_messages":read})
+                    )
+                    .is_ok(),
+                    join && read
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ignore_spoofed_messages_and_slash_commands() {
+        let mut u = json!({"message":{"message_id":12,"chat":{"type":"group","id":-3},"from":{"id":2,"is_bot":false},"text":"hello"}});
+        assert!(matches!(
+            decode(&u),
+            Some(Event::Message {
+                actor: 2,
+                chat: -3,
+                ..
+            })
+        ));
+        for field in ["forward_origin", "sender_chat", "via_bot"] {
+            u["message"][field] = json!({});
+            assert!(decode(&u).is_none());
+            u["message"][field] = Value::Null;
+        }
+        for command in [" /quit", "/tmp", "/help arg /tmp/file", "/start@other_bot"] {
+            u["message"]["text"] = json!(command);
+            assert!(decode(&u).is_none());
+        }
+        for path in ["/work/a", "  /help/capture.png please review"] {
+            u["message"]["text"] = json!(path);
+            assert!(matches!(decode(&u), Some(Event::Message { text, .. }) if text == path));
+        }
+        u["message"]["text"] = json!("hello");
+        u["message"]["from"]["is_bot"] = json!(true);
+        assert!(decode(&u).is_none());
+        assert!(token_bot_id("1:abcdefghijklmnopqrst/../../method").is_none());
+    }
+
+    #[test]
+    fn only_a_confirmed_refusal_allows_retry() {
+        assert!(matches!(
+            answer(
+                429,
+                br#"{"ok":false,"error_code":429,"parameters":{"retry_after":33}}"#
+            ),
+            Err(PostFailure::Rejected(_, 33))
+        ));
+        assert!(matches!(answer(502, b""), Err(PostFailure::Unknown(_))));
+        assert!(matches!(
+            answer(200, br#"{"ok":true}"#),
+            Err(PostFailure::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn unicode_parts_keep_every_character() {
+        let text = "a🚀中".repeat(3000);
+        let api = Telegram::new(format!("1:{}", "a".repeat(32))).unwrap();
+        let parts = api.parts(&text);
+        assert_eq!(parts.concat(), text);
+        assert!(parts.iter().all(|p| p.encode_utf16().count() <= 4096));
+    }
+    #[test]
+    fn accept_largest_photo_or_document_with_optional_caption_only_from_direct_messages() {
+        let mut u = json!({"message":{"message_id":12,"chat":{"type":"group","id":-3},"from":{"id":2,"is_bot":false},
+            "photo":[{"file_id":"large","width":120,"height":120},{"file_id":"small","width":10,"height":10}]}});
+        assert!(
+            matches!(decode(&u),Some(Event::Message{text,file:Some(f),..}) if f.id == "large" && f.name == "photo.jpg" && text.is_empty())
+        );
+        u["message"]["caption"] = json!("what is this?");
+        assert!(
+            matches!(decode(&u),Some(Event::Message{text,file:Some(f),..}) if f.id == "large" && text == "what is this?")
+        );
+        u["message"]["photo"] = Value::Null;
+        u["message"]["document"] =
+            json!({"file_id":"doc","file_name":"../../отчёт.md","file_size":42});
+        assert!(
+            matches!(decode(&u),Some(Event::Message{text,file:Some(f),..}) if f.id == "doc" && f.name == "отчёт.md" && f.size == Some(42) && text == "what is this?")
+        );
+        u["message"]["caption"] = json!(format!("/start {}", "a".repeat(32)));
+        assert!(decode(&u).is_none());
+        u["message"]["caption"] = Value::Null;
+        assert!(matches!(decode(&u),Some(Event::Message{text,file:Some(_),..}) if text.is_empty()));
+        u["message"]["forward_origin"] = json!({});
+        assert!(decode(&u).is_none());
+    }
+
+    #[test]
+    fn rich_markdown_passes_through_and_only_a_refusal_allows_plain_fallback() {
+        let ack = || Ok(json!({"chat":{"id":-9},"message_id":123}));
+        for text in [
+            "**strong**",
+            "_em_",
+            "`a_b`",
+            "# Heading",
+            "1. abc",
+            "> quote",
+            "[link](https://example.test)",
+            "| a | b |",
+            "~~done~~",
+        ] {
+            let result = send_text(-9, text.into(), |method, body| {
+                assert_eq!(method, "sendRichMessage");
+                assert_eq!(body, json!({"chat_id":-9,"rich_message":{"markdown":text}}));
+                ack()
+            });
+            assert_eq!(result.ok(), Some(text.len()));
+        }
+        let text = format!("```rust\n{}\n```", "🚀".repeat(3000));
+        let api = Telegram::new(format!("1:{}", "a".repeat(32))).unwrap();
+        assert_eq!(api.parts(&text), vec![text.as_str()]);
+        let mut calls = Vec::new();
+        let result = send_text(-9, text.as_str().into(), |method, body| {
+            calls.push(method.to_owned());
+            if calls.len() == 1 {
+                answer(400, br#"{"ok":false,"error_code":400}"#)
+            } else {
+                assert_eq!(body["text"], prefix(&text, 4096));
+                ack()
+            }
+        });
+        assert_eq!(calls, ["sendRichMessage", "sendMessage"]);
+        assert_eq!(result.ok(), Some(prefix(&text, 4096).len()));
+        for code in [401, 403, 429, 500] {
+            let mut attempts = 0;
+            assert!(send_text(-9, "**test**".into(), |_, _| {
+                attempts += 1;
+                answer(code, br#"{"ok":false}"#)
+            })
+            .is_err());
+            assert_eq!(attempts, 1);
+        }
+        assert!(matches!(
+            send_text(-9, "plain".into(), |method, body| {
+                assert_eq!(method, "sendMessage");
+                assert_eq!(body["text"], "plain");
+                Ok(json!({"chat":{"id":-10},"message_id":123}))
+            }),
+            Err(PostFailure::Unknown(_))
+        ));
+    }
+}

@@ -26,6 +26,7 @@ fn profile_kind(name: &str) -> Option<Kind> {
             Kind::BoundedText(_),
         )
         | ("client/overviewLayout", Kind::Text(_)) => Some(key.kind),
+        (id, _) if id.starts_with("extensions/messaging.") => None,
         (id, Kind::Flag(_))
             if id.starts_with("extensions/") || id.starts_with("client/launcher/") =>
         {
