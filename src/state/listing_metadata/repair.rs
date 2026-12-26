@@ -37,11 +37,23 @@ struct Prepared {
     batch: changes::Batch,
     pass: PointPass,
     inputs: PointInputs,
+    #[cfg(target_os = "macos")]
+    synced: Option<coverage::SyncedCertificate>,
 }
 
-// Only the first settled native drain can speculate. Carry bounded,
-// locally decoded projections across a busy writer open, never a file,
-// route decision or publication proof. A later pass starts empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Prepared {
+    fn new(batch: changes::Batch, pass: PointPass) -> Self {
+        Self {
+            batch, pass, inputs: PointInputs::default(),
+            #[cfg(target_os = "macos")]
+            synced: None,
+        }
+    }
+}
+
+// Carry bounded, locally decoded projections across a busy writer open,
+// never a route decision or publication proof. A later pass starts empty.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct PointInputs {
@@ -1489,7 +1501,11 @@ fn try_point(
         "UPDATE generations SET high_water=?2,dirs=?3 WHERE generation=?1",
         params![cut.generation, next, dirs],
     )?;
-    let published = store.certify(coverage, Some(canonical), Some(&cut), Some(&batch.keys[0]))?;
+    let published = store.certify(
+        coverage, Some(canonical), Some(&cut), Some(&batch.keys[0]),
+        #[cfg(target_os = "macos")]
+        Some(&mut candidate.synced),
+    )?;
     #[cfg(test)]
     if let Some(hook) = before_commit.take() {
         hook()?;
@@ -1563,7 +1579,14 @@ impl Background {
         let batch = self.changes.as_mut().unwrap().point_barrier(STEP_ENTRIES, until).unwrap();
         assert!(batch.caught_up && !batch.restart && batch.keys.len() == count);
         self.next_point_budget = Some(Duration::from_secs(2));
-        &mut self.prepared.insert(Prepared { batch, pass: PointPass::Initial, inputs: PointInputs::default() }).batch.keys
+        &mut self.prepared.insert(Prepared::new(batch, PointPass::Initial)).batch.keys
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn exhaust_marker_page(&mut self) {
+        // The post-stage marker cannot fit in this slice, even if its
+        // callback arrives immediately. Leave it for the real next drain.
+        self.prepared.as_mut().unwrap().batch.entries = STEP_ENTRIES;
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -1677,6 +1700,11 @@ impl Background {
             }) {
                 let until = Instant::now() + Duration::from_millis(40);
                 extend_batch(&mut p.batch, changes.point_barrier(STEP_ENTRIES, until)?);
+                // Reread the union outside the gate, including any late
+                // writers. A busy reopen must not spend this budget twice.
+                if p.batch.entries > 0 && p.pass != PointPass::Initial {
+                    p.inputs = PointInputs::read(&self.root, &p.batch);
+                }
             }
             return Ok(());
         }
@@ -1708,8 +1736,9 @@ impl Background {
                     }
                 }
             }
-            let inputs = PointInputs::read(&self.root, &batch);
-            self.prepared = Some(Prepared { batch, pass: PointPass::Initial, inputs });
+            let mut pending = Prepared::new(batch, PointPass::Initial);
+            pending.inputs = PointInputs::read(&self.root, &pending.batch);
+            self.prepared = Some(pending);
         }
         Ok(())
     }
@@ -1718,9 +1747,7 @@ impl Background {
     fn drain_prepared(&mut self, limit: usize) -> anyhow::Result<Prepared> {
         let changes = self.changes.as_mut().expect("active native feed");
         let Some(mut pending) = self.prepared.take() else {
-            return Ok(Prepared {
-                batch: changes.drain(limit)?, pass: PointPass::Initial, inputs: PointInputs::default(),
-            });
+            return Ok(Prepared::new(changes.drain(limit)?, PointPass::Initial));
         };
         let batch = &mut pending.batch;
         anyhow::ensure!(batch.entries <= limit, "Prepared change batch exceeded the step budget");
@@ -1894,7 +1921,9 @@ impl Background {
         let membership = self.membership.take();
         let idle = if !pending_scan && self.covered_cut.is_some() {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let Prepared { mut batch, pass, inputs } = self.drain_prepared(STEP_ENTRIES)?;
+            let mut candidate = self.drain_prepared(STEP_ENTRIES)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let (mut batch, pass) = (candidate.batch, candidate.pass);
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
             #[cfg(target_os = "macos")]
@@ -1954,7 +1983,7 @@ impl Background {
                 // A late event invalidates the staged certificate. Roll back
                 // and re-read the entire union, sharing one time, raw input
                 // and native event budget across at most three attempts.
-                let mut candidate = Prepared { batch, pass, inputs };
+                candidate.batch = batch;
                 for _ in 0..3 {
                     let entries = candidate.batch.entries;
                     match try_point(
@@ -2011,8 +2040,8 @@ impl Background {
                 return self.control_step(&store, batch, CensusReason::MissingKeys);
             }
             // One burst can exceed a raw event page even for a handful of
-            // bindings. Carry only the candidate keys across a yield.
-            // Neither the earlier proof nor any staged versions survive.
+            // bindings. Carry candidate keys across a yield. A Mac marker
+            // timeout may also retain a synced file, never staged rows.
             // The next slice must reacquire the gate, drain the same feed
             // through its barrier and validate the full union from scratch.
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2040,9 +2069,16 @@ impl Background {
                     // them reserve their bindings before the next drain.
                     // Wait only on this yield, never on a busy reopen.
                     drop(store);
-                    changes.finish_burst();
+                    changes.finish_burst(clone_reason == CloneReason::StageBarrier);
                 }
-                self.prepared = Some(Prepared { batch, pass, inputs: PointInputs::default() });
+                candidate.batch = batch;
+                candidate.pass = pass;
+                candidate.inputs = PointInputs::default();
+                #[cfg(target_os = "macos")]
+                if clone_reason != CloneReason::StageBarrier {
+                    candidate.synced = None;
+                }
+                self.prepared = Some(candidate);
                 return Ok(point_stats);
             }
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
@@ -2064,7 +2100,7 @@ impl Background {
                     point_stats.continuing = true;
                     batch.entries = 0;
                     batch.caught_up = false;
-                    self.prepared = Some(Prepared { batch, pass, inputs: PointInputs::default() });
+                    self.prepared = Some(Prepared::new(batch, pass));
                     return Ok(point_stats);
                 }
                 clone_reason = CloneReason::Membership;
@@ -2424,6 +2460,8 @@ impl Background {
                             // Certified publication stages into a spare slot.
                             stats.published_cut = Some(store.certify(
                                 &coverage, canonical, previous.as_ref(), None,
+                                #[cfg(target_os = "macos")]
+                                None,
                             )?);
                         }
                         store.db.execute("DELETE FROM scan WHERE id=1", [])?;
