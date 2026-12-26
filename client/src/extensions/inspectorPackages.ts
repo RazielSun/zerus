@@ -2,7 +2,7 @@ import { createMemo } from "solid-js";
 import { validActivityRules } from "./activityRules";
 import { isPackagePart, planOrder, savePlanOrder, type PlanPart } from "./layouts";
 import { packageCards, packageParts, type PackagePart } from "./inspectorSlots";
-import { activePackages, usePackages, validPackageId, type PackageManifest } from "./packages";
+import { activePackages, configuredPackages, usePackages, validPackageId, type PackageManifest } from "./packages";
 
 type Sources = Readonly<Record<PackagePart, readonly string[]>>;
 
@@ -33,7 +33,7 @@ export function useInspectorPackages() {
 // editing, keeping their places when other rows move. Activation and the
 // account or session identity are never part of a layout write.
 export function inspectorEditor() {
-  const sources = createMemo(() => inspectorSources(activePackages()));
+  const sources = createMemo(() => inspectorSources(configuredPackages()));
   const available = (id: PlanPart) => !isPackagePart(id) || sources()[id].length > 0;
   const items = createMemo(() => planOrder().filter(available));
   function save(ids?: readonly PlanPart[]) {

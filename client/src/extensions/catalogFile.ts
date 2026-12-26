@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { sourceAttempt } from "./diagnostics";
 import type { ManagedConfig } from "./managedSource";
 import type { CatalogPackage } from "./extensionCatalog";
 import {
@@ -186,8 +187,16 @@ export const validReplacement = (saved: SavedRepository, replacement: string) =>
   validDigest(replacement) && replacement !== saved.source;
 
 async function repositoryCommand<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  try { return await (args ? invoke<T>(command, args) : invoke<T>(command)); }
-  catch (reason) {
+  // Reading local details or forgetting a binding is not a network check.
+  const attempt = command === "extension_source_open" || command === "extension_repository_preview" ||
+    command === "extension_repository_recovery_preview" || command === "extension_repository_recover" ||
+    command === "extension_repository_remember" ? sourceAttempt.begin() : undefined;
+  try {
+    const result = await (args ? invoke<T>(command, args) : invoke<T>(command));
+    attempt?.succeeded();
+    return result;
+  } catch (reason) {
+    attempt?.failed(reason);
     if (typeof reason === "string" &&
         ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired", "changed", "clock", "configuration"]
           .includes(reason)) throw reason;

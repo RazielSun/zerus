@@ -1,8 +1,9 @@
 import { createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import {
   defaultLaunchers, defaultPlan, launcherOrder, planOrder, saveLauncherOrder,
-  isPackagePart, planCards, planCardVisible, type LayoutKind, type PlanPart,
+  isPackagePart, planCards, type LayoutKind, type PlanPart,
 } from "../../../extensions/layouts";
+import { extensionConfigured } from "../../../extensions/registry";
 import { inspectorEditor } from "../../../extensions/inspectorPackages";
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { launcherVisible, type LauncherId } from "../../../extensions/providerVisibility";
@@ -128,7 +129,11 @@ export function ExtensionOrder(props: { kind: LayoutKind; select(kind: LayoutKin
     <Show when={agents()} fallback={
       <OrderList<PlanPart> ids={editor.items()} custom={planOrder() !== defaultPlan} save={editor.save}
         title={tr("Card order in Plan & agents")} label={id => planCards[id].label()}
-        visible={id => isPackagePart(id) || planCardVisible(id)} badge={id => isPackagePart(id) ? tr("Local package") : undefined}
+        visible={id => {
+          if (isPackagePart(id)) return true;
+          const owner = planCards[id].owner;
+          return owner === null || extensionConfigured(owner);
+        }} badge={id => isPackagePart(id) ? tr("Local package") : undefined}
         icon={id => <Icon name={planCards[id].icon} size={17} />} />
     }>
       <OrderList<LauncherId> ids={launcherOrder() ?? defaultLaunchers} custom={!!launcherOrder()} save={saveLauncherOrder}

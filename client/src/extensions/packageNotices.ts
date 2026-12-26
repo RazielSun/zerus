@@ -4,6 +4,7 @@ import { text } from "../store/settings";
 import { openInspector } from "../store/inspector";
 import { setPage } from "../store/ui";
 import { extensionOption } from "./options";
+import { extensionsPaused } from "./diagnostics";
 import { readLayout } from "./overviewLayout";
 import { packages, type PackageChange } from "./packages";
 
@@ -33,7 +34,7 @@ export function packageNotice(action: PackageChange["action"], id: string, revis
     const link = (target: "dashboard" | "sessions" | "inspector", label: string) => {
       const allowed = () => {
         const active = packages.snapshot();
-        return extensionOption("packageNotices") && !packages.saving() && active?.revision === revision &&
+        return !extensionsPaused() && extensionOption("packageNotices") && !packages.saving() && active?.revision === revision &&
           active.packages.some(p => p.enabled && p.digest === digest && p.manifest.id === id) &&
           (target !== "dashboard" || !readLayout(text("client/overviewLayout")).hidden.metrics);
       };

@@ -359,6 +359,11 @@ pub const KEYS: &[Key] = &[
         extension_profiles::WITH_PACKAGES,
         Kind::BoundedText(128 * 1024),
     ),
+    // Display decisions only. Never grants authority or changes installed packages.
+    client(
+        "client/extensionUpdateChoices",
+        Kind::BoundedText(32 * 1024),
+    ),
     // One manually saved, anonymous Activity comparison for this device.
     client("client/activitySnapshot", Kind::BoundedText(256)),
     // Per-device visibility of bundled client extensions. These preferences

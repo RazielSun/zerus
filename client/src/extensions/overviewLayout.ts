@@ -1,7 +1,7 @@
 import { createMemo } from "solid-js";
 import { setSetting, text } from "../store/settings";
 import { overviewBlocks } from "./overview";
-import { extensionEnabled, setExtensionEnabled } from "./registry";
+import { extensionConfigured, setExtensionEnabled } from "./registry";
 
 const key = "client/overviewLayout";
 const order = ["metrics", "machines", "sessions", "limits"] as const;
@@ -41,7 +41,7 @@ export function overviewLayout() {
   const items = () => layout().order;
   const wide = (id: OverviewPart) => layout().wide[id];
   const visible = (id: OverviewPart) => id === "machines" || id === "limits"
-    ? extensionEnabled(overviewBlocks[id]) : !layout().hidden[id];
+    ? extensionConfigured(overviewBlocks[id]) : !layout().hidden[id];
   return {
     items, wide, visible,
     arranged: () => !visible("sessions") || order.some((id, i) => items()[i] !== id || wide(id) !== standard.wide[id]),

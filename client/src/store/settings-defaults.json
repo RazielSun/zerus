@@ -20,6 +20,7 @@
   "client/extensionProfiles": "",
   "client/extensionProfilesWithPackages": "",
   "client/extensionTokenShortcut": true,
+  "client/extensionUpdateChoices": "",
   "client/launcher/agy": true,
   "client/launcher/claude": true,
   "client/launcher/codex": true,

@@ -1,8 +1,9 @@
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { catalogBlockReason, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "../../../extensions/catalogFile";
+import { acceptsOffer, allOffers, offerState } from "../../../extensions/catalogStorefront";
 import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
-import { packages } from "../../../extensions/packages";
+import { MAX_INSTALLED_PACKAGES, packages } from "../../../extensions/packages";
 import { comparePackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { tr } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
@@ -11,7 +12,8 @@ import {
   CatalogFilePicker, EditionDetails, PublisherKey, RepositoryNotice, RepositoryPanel, RepositorySource,
   WithdrawalList, type useCatalogFile,
 } from "./CatalogFile";
-import { CatalogPackageAction, PackageImport } from "./ExtensionPackages";
+import { CatalogStorefront } from "./CatalogStorefront";
+import { capacityHint, CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
@@ -109,6 +111,10 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
       </Show>
     </header>
     <p>{tr(entry.description)}</p>
+    <Show when={offerState(entry, packages.snapshot()).overLimitTotal}>{total =>
+      <p class="ec-warning">{tr("Installing all packages in this kit would bring the total to %1. The limit on this computer is %2.",
+        total(), MAX_INSTALLED_PACKAGES)}</p>
+    }</Show>
     <Show when={packages.supported()}>
       <footer>
         <button ref={trigger} type="button" class="btn small primary" disabled={locked()} onClick={() => void review()}>
@@ -128,7 +134,7 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
 }
 
 function PackageCard(props: {
-  entry: CatalogPackage | CatalogFileEntry; claimReview: ClaimReview; manage(id: string): void; repositoryFailed?(error: string): void;
+  entry: CatalogPackage | CatalogFileEntry; catalog?: CatalogFile; claimReview: ClaimReview; manage(id: string): void; repositoryFailed?(error: string): void;
 }) {
   const entry = props.entry;
   const bundled = "kind" in entry;
@@ -175,9 +181,12 @@ function PackageCard(props: {
     <Show when={!bundled}><span class="chip tabular">{entry.reference.version}</span></Show>
     <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
     <Show when={conflict()}><p class="ec-warning">{warning()}</p></Show>
+    <Show when={!conflict() && comparison().status === "missing" && packages.snapshot()?.packages.length === MAX_INSTALLED_PACKAGES}>
+      <p class="ec-warning">{capacityHint()}</p>
+    </Show>
     <Show when={packages.supported()}>
       <footer>
-        <CatalogPackageAction entry={entry} claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
+        <CatalogPackageAction entry={entry} catalog={props.catalog} claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
         <Show when={comparison().installed}>
           <button type="button" class="btn small" onClick={() => props.manage(id)}>{tr("Manage")}</button>
         </Show>
@@ -188,11 +197,26 @@ function PackageCard(props: {
 }
 
 export function ExtensionCatalog(props: {
+  clearSearch(): void; resetKey?: { anchor?: string };
   entries: readonly CatalogEntry[]; showDeveloper: boolean; manage(id: string): void; claimReview: ClaimReview;
   source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[]; unavailable: readonly UnavailablePackage[];
 }) {
   const [importing, setImporting] = createSignal(false);
   const source = props.source;
+  const [filters, setFilters] = createSignal(allOffers);
+  const filtered = createMemo(() => {
+    const snapshot = packages.snapshot(), facets = filters();
+    const accept = (item: CatalogEntry | CatalogFileEntry | UnavailablePackage) => acceptsOffer(item, facets, snapshot);
+    const entries = props.entries.filter(accept), listings = props.listings.filter(accept);
+    const unavailable = props.unavailable.filter(accept);
+    return { entries, listings, unavailable, offers: [...listings, ...unavailable, ...entries] };
+  });
+  const total = () => props.entries.length + props.listings.length + props.unavailable.length;
+  // The global empty-state action clears the search text. Do not retain
+  // hidden facets after all search hits (including files) have vanished.
+  createEffect(on([source.file, () => props.resetKey], () => setFilters(allOffers)));
+  createEffect(() => { if (!total()) setFilters(allOffers); });
+
   let catalog!: HTMLElement;
   function showFile(file?: CatalogFile) {
     source.open(file);
@@ -211,6 +235,10 @@ export function ExtensionCatalog(props: {
       </div>
     </Show>
     <Show when={source.managedFailure()}>{failure => <p role="alert">{failure()}</p>}</Show>
+    <Show when={total()}>
+      <CatalogStorefront file={source.file()} filters={filters()} set={setFilters}
+        clearSearch={props.clearSearch} offers={filtered().offers} total={total()} />
+    </Show>
     <Show when={source.file()} keyed fallback={
       <Show when={source.repository()} fallback={
         <Show when={packages.supported()}>
@@ -284,7 +312,7 @@ export function ExtensionCatalog(props: {
                 tr("The repository changed or could not be verified. Open it again before installing."));
             }} />
         </Show>
-        <For each={props.unavailable}>{row =>
+        <For each={filtered().unavailable}>{row =>
           <article class="ec-card" tabindex="-1" aria-label={row.id} data-incompatible-package={row.id}>
             <header><h4><bdi dir="ltr">{row.id}</bdi> <span class="chip tabular">{row.version}</span></h4>
               <span class="ec-state">{tr("Newer API required")}</span></header>
@@ -292,25 +320,25 @@ export function ExtensionCatalog(props: {
             <div class="ec-key"><code dir="ltr">{row.slot}</code><code dir="ltr">SHA-256 {row.digest}</code></div>
           </article>
         }</For>
-        <Show when={props.listings.length}>
+        <Show when={filtered().listings.length}>
           <div class="ec-grid">
-            <For each={props.listings}>{entry =>
+            <For each={filtered().listings}>{entry =>
               <article class="ec-card" tabindex="-1" aria-label={entry.reference.id} data-file-package={entry.reference.id}>
-                <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} repositoryFailed={source.showRepository} />
+                <PackageCard entry={entry} catalog={file} manage={props.manage} claimReview={props.claimReview} repositoryFailed={source.showRepository} />
               </article>
             }</For>
           </div>
         </Show>
       </section>
     }</Show>
-    <Show when={props.entries.length}>
+    <Show when={filtered().entries.length}>
       <div class="ec-intro">
         <h3>{tr("Available offline")}</h3>
-        <p>{tr("Review permissions before installing. New packages start disabled.")}</p>
+        <p>{tr("These examples come with Zerus and work offline. Review permissions before installing. New packages start disabled.")}</p>
       </div>
     </Show>
     <div class="ec-grid">
-      <For each={props.entries}>{entry =>
+      <For each={filtered().entries}>{entry =>
         <article class="ec-card" tabindex="-1" aria-label={tr(entry.title)} data-kind={entry.kind} data-setting={"catalog-" + entry.id}>
           {entry.kind === "kit" ? <KitCard entry={entry} claimReview={props.claimReview} />
             : <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} />}

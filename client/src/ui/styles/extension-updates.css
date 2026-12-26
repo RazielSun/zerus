@@ -1,0 +1,23 @@
+@layer components {
+  .eu-panel { display: grid; min-width: 0; gap: 12px; color: var(--z-color-text); overflow-wrap: anywhere; }
+  .eu-panel :is(h3, h4) { font-size: var(--fs-md); font-weight: 600; }
+  .eu-panel p, .eu-access { color: var(--z-color-text-2); line-height: 1.5; }
+  .eu-panel :is(header, footer, .eu-links, .eu-versions) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .eu-panel header { justify-content: space-between; gap: 12px; }
+  .eu-panel header > div:first-child { flex: 1 1 210px; min-width: 0; }
+  .eu-panel .btn.small { white-space: normal; height: auto; min-height: 32px; padding: 6px 11px; }
+  .eu-panel .eu-card {
+    display: grid; gap: 10px; min-width: 0; padding: 14px 16px;
+    border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg);
+  }
+  .eu-versions { font-variant-numeric: tabular-nums; color: var(--z-color-text-2); }
+  .eu-versions strong { color: var(--z-color-accent); }
+  .eu-access { display: grid; gap: 2px; }
+  .eu-panel :is(.eu-warning, [role=alert]) { color: var(--z-color-warn); }
+  .eu-card footer button:first-child { color: var(--z-color-accent); }
+  .eu-empty { display: grid; gap: 8px; text-align: center; justify-items: center; padding: 24px 12px; }
+  .eu-empty > svg { color: var(--z-color-accent); }
+  .eu-panel [aria-live]:empty { display: none; }
+}

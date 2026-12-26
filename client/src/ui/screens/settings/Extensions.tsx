@@ -3,7 +3,7 @@ import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
 import {
-  extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
+  extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
 import { settingsAvailable } from "../../../store/settings";
@@ -26,6 +26,10 @@ import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
 import { ExtensionPublishers } from "./ExtensionPublishers";
 import { ExtensionSources } from "./ExtensionSources";
+import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
+import { extensionsPaused } from "../../../extensions/diagnostics";
+import { ExtensionUpdates, usePackageUpdates } from "./ExtensionUpdates";
+import { storefrontFields } from "../../../extensions/catalogStorefront";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -77,7 +81,7 @@ function saveStatus() {
 function OptionSetting(props: { id: OptionId }) {
   const option = extensionOptions[props.id];
   const status = saveStatus();
-  const disabled = () => status.disabled() || (option.owner !== "local-packages" && !extensionEnabled(option.owner));
+  const disabled = () => status.disabled() || (option.owner !== "local-packages" && !extensionConfigured(option.owner));
   const value = () => extensionOption(props.id);
   return <div class="extension-option" data-setting={props.id}>
     {option.kind === "switch" ?
@@ -104,20 +108,21 @@ function Options(props: { owner: ExtensionId | "local-packages" }) {
 function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id?: string): void }) {
   const status = saveStatus();
   const feature = extensions[props.id];
-  const enabled = () => extensionEnabled(props.id);
+  const enabled = () => extensionConfigured(props.id);
+  const paused = () => enabled() && extensionsPaused();
   const available = () => featureSupported(props.id) && settingsAvailable();
   const details = createMemo(() => featureDetails(props.id));
   const link = relatedSettings[props.id];
   return <ExtensionCard kind="feature" id={props.id} title={tr(feature.label)} location={details().location}
     icon={<Icon name={featureIcons[feature.slot]} size={17} />} summary={tr(feature.hint)}
-    status={!available() ? tr("Unavailable") : enabled() ? tr("Enabled") : tr("Disabled")}
-    tone={!available() ? "neutral" : enabled() ? "active" : "muted"}
+    status={!available() ? tr("Unavailable") : paused() ? tr("Paused for diagnostics") : enabled() ? tr("Enabled") : tr("Disabled")}
+    tone={!available() || paused() ? "neutral" : enabled() ? "active" : "muted"}
     expanded={props.expanded} onExpand={open => props.select(open ? props.id : undefined)}
     control={<Switch label={feature.label} checked={enabled()} disabled={!available() || status.disabled()}
       onChange={on => status.save(() => setExtensionEnabled(props.id, on))} />}
     footer={<>{status.error}<Options owner={props.id} /></>}>
     <p>{details().requirement}</p>
-    <Show when={link?.section !== "modelservers" || enabled() ? link : undefined}>{target =>
+    <Show when={link?.section !== "modelservers" || extensionEnabled(props.id) ? link : undefined}>{target =>
       <div class="set-actions">
         <button type="button" class="btn small" onClick={() => openSettings(target().section)}>
           <Icon name="settings" size={14} />{tr(target().label)}
@@ -141,11 +146,12 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources">("all");
+  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates">("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
   const publishing = () => filter() === "publishers";
   const sources = () => filter() === "sources";
-  const managing = () => !publishing() && !sources() && filter() !== "catalog";
+  const updating = () => filter() === "updates";
+  const managing = () => !updating() && !publishing() && !sources() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
@@ -157,6 +163,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   };
   const source = useCatalogFile(claimReview);
   const { file, expired, repository } = source;
+  const updates = usePackageUpdates(file);
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   // Match a whole registration before splitting punctuation. A personal
   // package and a trusted registration can legitimately share the same ID.
@@ -197,10 +204,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       names(filters.providers), names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
         [key, names(capabilities[key].label), names(capabilities[key].hint)])));
   });
-  const matchPackage = (item: PackagePreview) => {
+  const matchPackage = (item: PackagePreview, extra: string[] = []) => {
     const manifest = item.manifest;
     const registered = catalogPackageFor(item);
-    return matches(manifest.id, manifest.version, ...manifest.requires.features, ...manifest.permissions,
+    return matches(manifest.id, manifest.version, ...extra, ...manifest.requires.features, ...manifest.permissions,
       ...(registered ? catalogFields(registered) : []),
       ...manifest.contributes.flatMap(c => {
         if (c.slot === "overview.metric/1") return [c.id, metricLabel(c.query)];
@@ -226,17 +233,17 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   });
   // Discovery is separate from the inventory. No native previews on search.
   const listings = createMemo(() => file()?.packages.filter(entry =>
-    exactId() ? entry.reference.id === exactId() : matchPackage(entry.item)) ?? []);
+    exactId() ? entry.reference.id === exactId() : matchPackage(entry.item, storefrontFields(entry))) ?? []);
   const unavailable = createMemo(() => file()?.unavailable?.filter(entry =>
-    exactId() ? entry.id === exactId() : matches(entry.id, entry.version, entry.slot)) ?? []);
+    exactId() ? entry.id === exactId() : matches(entry.id, entry.version, entry.slot, ...storefrontFields(entry))) ?? []);
   const catalog = createMemo(() => {
     const id = exactId();
     if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
       ? entry.references.some(ref => ref.id === id) : entry.id === id);
     return !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
-      matches(...catalogFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages)));
+      matches(...catalogFields(entry), ...storefrontFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages)));
   });
-  const disabled = (id: ExtensionId) => settingsAvailable() && !extensionEnabled(id);
+  const disabled = (id: ExtensionId) => settingsAvailable() && !extensionConfigured(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
   const counts = createMemo(() => ({
@@ -255,7 +262,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const noMatches = () => {
     const key = filter();
-    return key !== "publishers" && key !== "sources" && !counts()[key];
+    return key !== "publishers" && key !== "sources" && key !== "updates" && !counts()[key];
   };
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
   // Match local tools without inflating the listing count or opening them.
@@ -283,6 +290,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     reset();
     setPublisherQuery("");
     if (destination.anchor === "extension-publishers") setFilter("publishers");
+    if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-sources") setFilter("sources");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
@@ -330,6 +338,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
             <Icon name="layers" size={14} />{tr("Profiles…")}
           </button>
         </div>
+        <ExtensionDiagnostics />
       </div>
       <Show when={profiles()}><ExtensionProfiles close={() => setProfiles(false)} /></Show>
       <Show when={layout()}>{kind =>
@@ -346,6 +355,11 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               data-setting="extension-catalog" onClick={() => setFilter("catalog")}>
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
             </button>
+            <button type="button" aria-pressed={updating()} data-area="updates"
+              data-setting="extension-updates" onClick={() => { if (!updating()) { claimReview(); setFilter("updates"); } }}>
+              <Icon name="download" size={17} />{tr("Updates")}
+              <Show when={updates.ready().length}>{count => <span>{count()}</span>}</Show>
+            </button>
             <button type="button" aria-pressed={publishing()} data-area="publishers"
               data-setting="extension-publishers" onClick={() => { claimReview(); setFilter("publishers"); }}>
               <Icon name="users" size={17} />{tr("Publishers")}
@@ -355,7 +369,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               <Icon name="hard-drive" size={17} />{tr("Sources")}
             </button>
           </div>
-          <Show when={!sources()}>
+          <Show when={!sources() && !updating()}>
             <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
               value={publishing() ? publisherQuery() : query()}
               onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
@@ -369,6 +383,12 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           }</For>
         </div>
       </div>
+      <Show when={updating()}>
+        <ExtensionUpdates updates={updates} file={file()} claimReview={claimReview} manage={manage}
+          sources={() => { claimReview(); setFilter("sources"); }}
+          repositoryFailed={error => { void source.showRepository(error); setFilter("catalog"); }}
+          browse={() => browse(file() ? "file" : "bundled")} />
+      </Show>
       <Show when={publishing()}>
         <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
       </Show>
@@ -391,7 +411,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       </Show>
       <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
       <Show when={filter() === "catalog"}>
-        <ExtensionCatalog entries={catalog()} manage={manage} claimReview={claimReview}
+        <ExtensionCatalog clearSearch={() => setQuery("")} resetKey={props.reveal} entries={catalog()} manage={manage} claimReview={claimReview}
           showDeveloper={!words().length || developerMatch()} source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
       <Show when={visibleAdapters().length}>

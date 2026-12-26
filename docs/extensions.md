@@ -71,6 +71,21 @@ from opening the details. A local package uses the catalog name and
 description only when its ID, version, permissions and fingerprint match
 the shipped entry. Other copies show their actual ID and contributions.
 
+### Troubleshoot extensions
+
+In **Settings → Extensions**, expand **Troubleshoot extensions**. The panel
+uses the current inventory, compatibility checks, saved withdrawal warnings
+and the latest repository and package change errors in this window. It
+keeps only an error category. Opening the panel does not contact a server.
+
+Choose **Pause in this window** and try the affected view again. Optional
+built-in views, previews and package contributions disappear temporarily.
+The switches and order editor still reflect saved choices. Profiles,
+Activity snapshots, provider accounts and running agents remain intact.
+**Resume extensions** or reload the window to end the pause. Resume uses
+the latest configuration, including changes made during the pause. This
+control does not diagnose a window that cannot start.
+
 ### Browse the offline catalog
 
 Open **Settings → Extensions → Catalog**. The catalog contains five
@@ -83,6 +98,24 @@ results to that ID and any kits containing it. Use spaces instead of dots
 to search for the words separately. From **All**, choose **View catalog matches**
 to keep the current search. Expand **Details** to inspect
 permissions, versions and fingerprints before opening a review.
+
+Search by task in English or the current interface language. Use **Filters**
+to narrow the results by publisher, type, availability or API compatibility.
+The publisher selector separates the bundled source and the open namespace.
+A namespace is a filter, never proof of ownership. Choose **Compare** to
+inspect two matching entries side by side. A kit counts only missing package
+IDs against the 16 installed packages allowed on this computer. At the limit
+you can still update existing packages.
+
+Before confirming, check the source, preview, permission changes and any
+saved profile requirements. A name match alone cannot supply trusted credits
+or a support destination. For a file without verified attribution, ask the
+sender for the license and support contact. Shared counters and views can
+come from several enabled packages. Different grouping rules can share
+one card. Disabling a package retains its installed files. Removing one
+discards its publisher binding and rollback copy. Profiles and saved
+Activity snapshots remain. A profile still requires the exact package
+it originally referenced.
 
 | Listing | Where it appears |
 | --- | --- |
@@ -107,6 +140,31 @@ The [catalog registry](../client/src/extensions/extensionCatalog.ts) binds
 local descriptions to the shipped examples and their expected fingerprints.
 Browsing uses the manager's existing snapshot. Searching or expanding
 details performs no native preview, file scan, provider probe or download.
+
+### Review package updates
+
+**Settings → Extensions → Updates** compares this computer's inventory with
+the bundled examples and the currently open catalog. To check a repository,
+open its catalog in **Sources**. Browsing Updates never polls a mirror.
+Closing or expiring a catalog removes its offers. A saved withdrawal warning
+remains visible even when the catalog offers no replacement.
+
+* Review the installed and proposed versions, source, added and removed
+  permissions and any publisher key change. Incompatible API requirements,
+  conflicting content and publisher restrictions have separate explanations.
+* **Cancel** keeps the current version and enabled state. **Update** uses
+  the existing native review and verification path. The replacement starts
+  disabled. The previous version becomes the single rollback copy. Review
+  any known withdrawal warning before rolling back.
+* **Remind me tomorrow** defers an offer for 24 hours. **Skip this version**
+  moves it to the postponed list while that offer is available. Use **Show
+  update again** to restore it. The catalog remains available throughout.
+  A changed package digest, signing key, handover or repository identity
+  invalidates that choice. Withdrawals of the installed copy override it.
+* The device keeps at most 64 choices in a 32 KiB preference outside
+  exported profiles. These choices never authorize updates. If the list
+  cannot be decoded, all offers remain visible. **Reset update choices…**
+  clears the preference after confirmation without changing any packages.
 
 ### Import a separately released catalog
 

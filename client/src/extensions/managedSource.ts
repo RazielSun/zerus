@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { sourceAttempt } from "./diagnostics";
 import {
   savedRepository, validEditionWindow, type RepositoryDetails, type RepositoryRecovery, type SavedRepository,
 } from "./catalogFile";
@@ -45,8 +46,15 @@ function validAddress(value: unknown) {
 }
 
 async function command<T>(name: string, args?: Record<string, unknown>) {
-  try { return await (args ? invoke<T>(name, args) : invoke<T>(name)); }
-  catch (reason) { throw typeof reason === "string" && reasons.has(reason) ? reason : "unavailable"; }
+  const attempt = name === "extension_source_check" || name === "extension_source_apply" ? sourceAttempt.begin() : undefined;
+  try {
+    const result = await (args ? invoke<T>(name, args) : invoke<T>(name));
+    attempt?.succeeded();
+    return result;
+  } catch (reason) {
+    attempt?.failed(reason);
+    throw typeof reason === "string" && reasons.has(reason) ? reason : "unavailable";
+  }
 }
 
 export async function managedStatus(): Promise<ManagedStatus> {

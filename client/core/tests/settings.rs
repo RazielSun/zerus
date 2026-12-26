@@ -603,6 +603,23 @@ fn extension_orders_are_bounded_device_preferences_independent_of_card_visibilit
 }
 
 #[test]
+fn extension_update_choices_are_bounded_and_local() {
+    let scratch = Scratch::new("update-choices");
+    let path = scratch.0.join("settings.json");
+    let key = "client/extensionUpdateChoices";
+    let settings = Settings::open(path.clone(), None);
+    assert!(!find(key).unwrap().seeded);
+    assert_eq!(settings.get(key), "");
+    let value = "x".repeat(32 * 1024);
+    settings.set(key, json!(value)).unwrap();
+    assert!(settings.set(key, json!(format!("{value}x"))).is_err());
+    assert!(settings.set(key, json!(["other"])).is_err());
+    assert!(settings.flush_within(FLUSH));
+    drop(settings);
+    assert_eq!(Settings::open(path, None).get(key), value);
+}
+
+#[test]
 fn activity_snapshot_is_one_bounded_device_preference() {
     let scratch = Scratch::new("activity-snapshot");
     let path = scratch.0.join("settings.json");

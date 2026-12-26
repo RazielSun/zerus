@@ -3,6 +3,7 @@ import { createComputed, createMemo, createSignal, on, onCleanup } from "solid-j
 import { inTauri } from "../bridge";
 import type { ActivityBreakdown } from "./activityBreakdown";
 import { validActivityRules } from "./activityRules";
+import { extensionsPaused } from "./diagnostics";
 import { packages, validPackageId } from "./packages";
 
 export type RetainedSelection = { name: string; session_id: string; run_id: string; conversation_id: string };
@@ -33,7 +34,7 @@ export type RetainedSource = {
 // Use only the package viewer's existing, native-validated snapshot. The
 // native command independently verifies the selected run and package.
 function source(selection: RetainedSelection, id: string): RetainedSource | undefined {
-  if (!validPackageId(id) || packages.saving()) return;
+  if (extensionsPaused() || !validPackageId(id) || packages.saving()) return;
   const snapshot = packages.snapshot();
   const item = snapshot?.packages.find(p => p.manifest.id === id);
   if (!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1 ||
