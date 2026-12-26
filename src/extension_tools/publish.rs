@@ -48,7 +48,7 @@ fn linked(entry: &fs::Metadata) -> bool {
 
 // Neither the signed file nor the target selects a publisher, a destination
 // or a command. Refuse paths that redirect a local file operation.
-fn local(path: &OsStr, directory: bool) -> Result<PathBuf, Value> {
+pub(super) fn local(path: &OsStr, directory: bool) -> Result<PathBuf, Value> {
     let raw = path.as_encoded_bytes();
     if raw.is_empty()
         || raw.len() > 4096
@@ -98,7 +98,7 @@ fn local(path: &OsStr, directory: bool) -> Result<PathBuf, Value> {
     Ok(resolved)
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     let file = platform::no_follow(OpenOptions::new().read(true))
         .open(path)
         .ok()?;

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 mod delivery;
 mod desktop;
+mod index;
 mod publish;
 
 #[path = "../crates/extension-contract/src/tools/author.rs"]
@@ -37,6 +38,7 @@ Use a package ID like ember.shift-watch. Redirect stdout to save JSON.
 Use - for one draft or manifest input from stdin. Authoring commands do not change installed packages.
 
 hgs guide extension-delivery                         delegate signing, publishing and installation
+hgs extension index --help                          sign or read a paged catalog snapshot
 hgs extension digest FILE                            SHA-256 of exact catalog file bytes
 hgs extension sign CATALOG ...                       sign via an authorized external signer
 hgs extension publish SIGNED ...                     release to a directory or trusted publisher
@@ -48,6 +50,9 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     let [cmd, rest @ ..] = args else {
         return Err(delivery::usage());
     };
+    if cmd == "index" {
+        return index::run(rest);
+    }
     if matches!(rest, [flag] if flag=="--help" || flag=="-h") {
         return Ok(include_str!("agent_guide/extension-delivery.md")
             .trim_end()
@@ -72,6 +77,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         args.first().and_then(|cmd| cmd.to_str()),
         Some(
             "digest"
+                | "index"
                 | "sign"
                 | "publish"
                 | "installed"

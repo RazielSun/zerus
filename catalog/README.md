@@ -6,6 +6,10 @@ Wait for the grant to land in main before proposing package files. Prepare a
 Follow the [review process](#review-a-submission) below. Independent
 distribution with an author's own key needs no entry in this registry.
 
+Once the data PR is approved and merged, follow [reviewed publication](PUBLISH.md)
+to sign its exact release. Repository operators can [combine independent releases
+into a paged offline index](INDEX.md). Start with `hgs guide extension-index`.
+
 [Kiln 1.0.0](kiln/releases/1.0.0/kiln.json) is a standalone, unsigned
 catalog. Download the raw JSON file from a reviewed commit. In **Settings →
 Extensions → Catalog → Import…**, choose **Open catalog file…**. Search

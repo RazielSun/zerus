@@ -351,6 +351,10 @@ to check the protected history or correct a returned proposal.
 For an update, attach the output
 of `hgs extension diff OLD NEW` and explain why each new permission is needed.
 
+After a reviewed merge, `hgs guide extension-index` covers delegated
+[release publication](../catalog/PUBLISH.md) and [offline indexes](../catalog/INDEX.md).
+Discover their commands and bounds with `hgs extension describe` under `index`.
+
 For an API request, describe a result the current queries cannot express.
 For example, to compare two periods, specify the time windows, which events
 to count and what to show when a window is empty or incomplete.

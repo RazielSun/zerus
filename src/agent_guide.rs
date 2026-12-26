@@ -13,7 +13,14 @@ const TOPICS: &[(&str, &str)] = &[
     ("delegate", include_str!("agent_guide/delegate.md")),
     ("stop", include_str!("agent_guide/stop.md")),
     ("extension", include_str!("agent_guide/extension.md")),
-    ("extension-submit", include_str!("agent_guide/extension-submit.md")),
+    (
+        "extension-submit",
+        include_str!("agent_guide/extension-submit.md"),
+    ),
+    (
+        "extension-index",
+        include_str!("agent_guide/extension-index.md"),
+    ),
     (
         "extension-delivery",
         include_str!("agent_guide/extension-delivery.md"),
@@ -29,7 +36,7 @@ const TOPICS: &[(&str, &str)] = &[
     ),
 ];
 const USAGE: &str =
-    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-submit|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
+    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
 
 pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     let text = match args {
@@ -60,19 +67,31 @@ mod tests {
             assert!(text.len() <= 2400, "{name} has {} bytes", text.len());
             assert!(text.is_ascii(), "{name} is not ASCII");
             assert!(text.ends_with('\n') && !text.contains('\t'), "{name}");
-            assert!(text.lines().all(|line| line.len() <= 100), "{name} has a long line");
+            assert!(
+                text.lines().all(|line| line.len() <= 100),
+                "{name} has a long line"
+            );
             // Spelled in parts: the source privacy guard rejects the literal.
             for root in ["w", "home", "Users"] {
-                assert!(!text.contains(&format!("/{root}/")), "{name} names a local path");
+                assert!(
+                    !text.contains(&format!("/{root}/")),
+                    "{name} names a local path"
+                );
             }
-            assert!(!text.contains("~/") && !text.contains(":\\"), "{name} names a local path");
+            assert!(
+                !text.contains("~/") && !text.contains(":\\"),
+                "{name} names a local path"
+            );
         }
     }
 
     #[test]
     fn index_lists_every_topic_and_usage_names_them() {
         for (name, _) in TOPICS {
-            assert!(INDEX.contains(&format!("hgs guide {name} ")), "index omits {name}");
+            assert!(
+                INDEX.contains(&format!("hgs guide {name} ")),
+                "index omits {name}"
+            );
             assert!(USAGE.contains(name), "usage omits {name}");
         }
     }
@@ -91,7 +110,10 @@ mod tests {
                         .unwrap_or_default()
                         .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
                     // `hgs [@h] AGENT DIRECTORY` launches an agent; -h is help.
-                    if command.is_empty() || command == "-h" || command.chars().all(|c| c.is_ascii_uppercase()) {
+                    if command.is_empty()
+                        || command == "-h"
+                        || command.chars().all(|c| c.is_ascii_uppercase())
+                    {
                         continue;
                     }
                     assert!(

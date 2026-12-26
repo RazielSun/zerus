@@ -34,3 +34,4 @@ permission changes and digest. Never replace a released file to correct a propos
 A reviewed result is a snapshot. Recheck before merging. It does not merge, sign,
 upload, change the desktop or approve a new commit. If blocked, send the reason
 to the assigned reviewer. Follow catalog/PUBLISHERS.md for disputes and transfers.
+After acceptance and merge, see hgs guide extension-index for authorized publication.
