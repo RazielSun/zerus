@@ -8,9 +8,10 @@ machine connection settings local. `AGENTS.md` describes the Beads workflow.
 Start with the [author guide](docs/extension-author.md). Open a PR using the
 [extension template](docs/PULL_REQUEST_TEMPLATE/extension.md) by adding
 `?template=extension.md` to the PR creation URL or copying the template.
-For a catalog listing, include the manifests and the two reproducible files
-for each [release](catalog/README.md). Keep changes to validation, CI and
-signing infrastructure in separate reviews.
+For a repository listing, [register the namespace](catalog/PUBLISHERS.md)
+first. Include the manifests, [listing cards](catalog/LISTINGS.md) and
+the two reproducible files for each [release](catalog/README.md).
+Keep changes to validation, CI and signing infrastructure in separate reviews.
 
 The triaging maintainer records the reviewer and next action on the PR,
 uses `extensions` and applies the [existing queue rules](#pull-request-queue).
@@ -19,6 +20,8 @@ Reply with the corrected commit and a fresh diff. The reviewer removes the
 hold on resumption, rechecks the exact revision against current main and
 records the decision. Verify the publisher separately, compare the grants,
 review changes to old files and reproduce each release using trusted tools.
+Run the [protected-base and independent review checks](catalog/README.md#review-a-submission)
+before merging, including after any correction or appeal.
 External workflow approval remains a separate maintainer action. Acceptance
 records a reviewed snapshot only. It grants no publisher key, automatic
 download or installation.

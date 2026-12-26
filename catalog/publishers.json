@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "events": [
+    {
+      "action": "bootstrap",
+      "namespace": "kiln",
+      "owner": "ufna",
+      "ownerId": 271578,
+      "source": "243afbd61f78711f283f1f4997f46d0693edbe40"
+    }
+  ]
+}

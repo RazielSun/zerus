@@ -169,6 +169,12 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     let dir = temp.path();
     let api = run(dir, &["describe"], 0);
     assert_eq!(api["apiVersion"], 1);
+    assert_eq!(api["submission"]["apiVersion"], 1);
+    assert_eq!(
+        api["submission"]["guide"],
+        json!(["hgs", "guide", "extension-submit"])
+    );
+    assert_eq!(api["submission"]["independentReview"], true);
     let schema = run(dir, &["schema", "--draft"], 0);
     assert_eq!(schema["required"], json!(["id", "version", "contributes"]));
     let variants = schema["properties"]["contributes"]["items"]["oneOf"]

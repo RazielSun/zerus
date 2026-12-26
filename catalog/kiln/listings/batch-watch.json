@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "kiln.batch-watch",
+  "version": "1.1.0",
+  "defaultLocale": "en",
+  "locales": {
+    "en": {
+      "name": "Batch Watch",
+      "description": "Check whether a batch job is advancing. See plan progress beside counts of successful and failed tool calls in the session side panel.",
+      "dataUse": "Zerus displays plan progress and counts recent tool outcomes for the selected session."
+    }
+  },
+  "license": "MIT",
+  "support": "https://github.com/ufna/zerus/issues",
+  "history": [
+    { "version": "1.1.0", "summary": "Added plan progress alongside the tool counts." },
+    { "version": "1.0.0", "summary": "Counted successful and failed tool calls. This version has been withdrawn." }
+  ]
+}

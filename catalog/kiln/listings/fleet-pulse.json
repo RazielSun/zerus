@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "kiln.fleet-pulse",
+  "version": "1.0.0",
+  "defaultLocale": "en",
+  "locales": {
+    "en": {
+      "name": "Fleet Pulse",
+      "description": "Compare the number of active sessions with the total across selected computers in Overview.",
+      "dataUse": "Zerus displays two aggregate session counts for the current selection."
+    }
+  },
+  "license": "MIT",
+  "support": "https://github.com/ufna/zerus/issues",
+  "history": [
+    { "version": "1.0.0", "summary": "Added active and total session counts." }
+  ]
+}
