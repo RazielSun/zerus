@@ -272,6 +272,12 @@ pub struct Startup {
     native_recovery: Option<desktop_ownership::NativeRecovery>,
 }
 
+// Each expansion embeds the same Info.plist symbol in macOS development
+// builds. Keep a single expansion and create the context only when needed.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 /// Parses Qt's command line and answers `--help`, `--version` and
 /// `--build-info`. It then takes the single-instance socket, or hands the
 /// activation to the running instance and returns, and runs the app.
@@ -282,7 +288,7 @@ pub fn run() {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--extension-operation-v1"))
     {
-        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let context = app_context();
         let identity = identity::current(&context.config().identifier);
         std::process::exit(settings::extension_packages::operation(&identity));
     }
@@ -305,7 +311,7 @@ pub fn run() {
         }
         Ok(cli::Command::BuildInfo) => {
             #[cfg(any(target_os = "linux", windows))]
-            let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+            let context = app_context();
             #[cfg(any(target_os = "linux", windows))]
             let info = cli::build_info_for(&cli::BUILD, &context.config().identifier);
             #[cfg(not(any(target_os = "linux", windows)))]
@@ -316,7 +322,7 @@ pub fn run() {
         Ok(cli::Command::LoginItem { enabled }) => {
             #[cfg(all(windows, feature = "live"))]
             {
-                let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+                let context = app_context();
                 let identity = identity::current(&context.config().identifier);
                 if !identity.is_switch() {
                     eprintln!("Login registration requires the installed Zerus identity");
@@ -354,7 +360,7 @@ pub fn run() {
     linux_accessibility::prepare();
     startup_log::record("entered", "gui_entry", None);
     startup_log::install_panic_hook();
-    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    let context = app_context();
     #[cfg(all(feature = "live", any(target_os = "linux", windows)))]
     let options = {
         let mut options = options;
