@@ -421,12 +421,12 @@ impl Changes {
         // FSEvents orders this entire stream. A fence in the private
         // index directory leaves every source membership stamp untouched.
         for directory in self.existing_namespaces.values() {
-            checked(directory.verify())?;
+            checked(directory.verify_listing())?;
         }
         let root = &self.existing_namespaces[&self.root];
         let index = checked(root.ensure_listing_metadata_child("listing-metadata"))?;
         checked(index.signal_listing_barrier())?;
-        checked(index.verify())?;
+        checked(index.verify_listing())?;
         self.pending.insert(self.marker.clone());
         self.barrier_started = Some(Instant::now());
         Ok(())

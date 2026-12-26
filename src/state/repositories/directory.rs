@@ -190,7 +190,7 @@ impl Directory {
         if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
             return Err("Invalid directory entry name".into());
         }
-        self.verify()?;
+        self.verify_listing()?;
         let (child, created) = match std::fs::symlink_metadata(self.path.join(name)) {
             Ok(metadata) => {
                 if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -211,8 +211,8 @@ impl Directory {
             ),
             Err(error) => return Err(error.to_string()),
         };
-        self.verify()?;
-        child.verify()?;
+        self.verify_listing()?;
+        child.verify_listing()?;
         if created {
             #[cfg(all(test, unix))]
             if SYNC_FAILURE.with(|slot| slot.borrow().as_ref() == Some(&self.path)) {
@@ -406,7 +406,7 @@ impl Directory {
         }
     }
 
-    /// Listing scans pin and recheck the parent of the bindings they read.
+    /// Listing scans and index publication pin and recheck their directories.
     /// Let the kernel walk the entire absolute path without following *any*
     /// symlink in one syscall. Keep the original component walk for other
     /// platforms, unsupported kernels and any unsuccessful fast lookup.
@@ -835,7 +835,7 @@ impl Directory {
             return Err(format!("Cannot publish {}: {error}", to.to_string_lossy()));
         }
         if !durable {
-            self.verify()?;
+            self.verify_listing()?;
             return Ok(file);
         }
         let synced = self.file.sync_all();

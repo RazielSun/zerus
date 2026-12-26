@@ -576,7 +576,7 @@ pub(super) fn directories_match_without_rename(
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
     let mut stamps = Vec::new();
     for folder in storage::BINDING_DIRS.into_iter().chain(CONTROL_DIRS) {
-        let mut parent = checked(Directory::open(&root.path))?;
+        let mut parent = checked(Directory::open_listing(&root.path))?;
         let mut missing = false;
         for part in Path::new(folder).components() {
             let name = part
@@ -600,7 +600,7 @@ fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Resu
             stamps.push(Value::Null)
         } else {
             let (id, m) = crate::platform::FileIdentity::at(&parent.path)?;
-            checked(parent.verify())?;
+            checked(parent.verify_listing())?;
             let mut stamp = vec![
                 json!(id.device),
                 json!(id.inode),
@@ -621,7 +621,7 @@ fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Resu
             stamps.push(Value::Array(stamp));
         }
     }
-    checked(root.verify())?;
+    checked(root.verify_listing())?;
     Ok(serde_json::to_string(&stamps)?)
 }
 pub(super) fn gap_stamp(store: &Store) -> anyhow::Result<String> {
