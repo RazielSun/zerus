@@ -225,6 +225,9 @@
   .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: 120px minmax(0, 1fr) auto minmax(112px, 23%); }
   .ns-model-pair > label:nth-of-type(2) { margin-left: 6px; }
   .ns-inherited { color: var(--z-color-muted); }
+  /* Keep the model on the first line. Only show the account hint beside it
+     when both fit, including with a long translated Effort label. */
+  #ns-codex-model > .dropdown-label:has(.ns-inherited) { flex-wrap: wrap; max-height: 1lh; }
   .ns-advanced span { display: inline-flex; align-items: center; gap: 3px; color: var(--z-color-accent); }
   .ns-advanced { margin-left: -8px; }
   #ns-advanced-panel { width: min(402px, calc(100% - 12px)); padding: 10px 14px; }
@@ -239,20 +242,18 @@
   .agent-options + .ns-terminal { border-top: 1px solid var(--z-color-divider); padding-top: 10px; }
   @container launch (max-width: 612px) {
     .ns-quick button .ell { display: none; }
-    .ns-model-pair .dropdown-trigger .ns-inherited { display: none; }
+    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: minmax(0, 1fr) minmax(94px, 35%); gap: 4px 7px; }
+    .ns-model-pair > label:nth-of-type(2) { grid-row: 1; grid-column: 2; margin: 0; }
     .ns-form .ns-start { min-width: 120px; }
   }
   @container launch (max-width: 552px) {
     .ns-grid .ns-accounts { grid-template-columns: minmax(0, 1fr); }
     .ns-body .form-row { grid-template-columns: 96px minmax(0, 1fr); }
-    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: 96px minmax(0, 1fr) auto minmax(92px, 24%); }
   }
   @container launch (max-width: 465px) {
     .ns-target .ns-computer { flex-grow: 1.4; }
     .ns-body .form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .ns-body .form-row > span:empty { display: none; }
-    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: minmax(0, 1fr) minmax(94px, 35%); column-gap: 7px; }
-    .ns-model-pair > label:nth-of-type(2) { grid-row: 1; grid-column: 2; margin: 0; }
     .ns-filters { flex-wrap: wrap; }
     .ns-filters > label, .ns-quick { flex-basis: 100%; }
     .ns-selection { flex-wrap: wrap; }
