@@ -12592,15 +12592,18 @@ private transition, approval, missing pin or mixed batch requires the normal
 reconciliation path. Watch still re-reads live rows with terminal checks.
 Only saved prompts can use the direct saved-row projection.
 
-On Linux and macOS a running Codex parent with only finished, ungrouped
-children can also publish tool and progress updates in place. The private
-index compares a digest of the complete bounded child roster, including
-fields omitted from display. Both versions must have the same roster,
-launch pins and other metadata. Only the parent's activity, phase,
-active tools and progress timestamps can change. If a child is active,
-needs attention, changes identity or exceeds the comparison budget, the
-publisher falls back to reconciliation. A listing still reads the parent's
-canonical binding and checks the terminal before displaying the row.
+On Linux and macOS a running Codex parent with ungrouped children can
+publish its activity, phase, active tools and progress timestamps in place.
+The private index compares a digest covering the entire bounded roster,
+including fields omitted from display. Finished children must match
+exactly. Every working child must be an announced local child with
+verified `PreToolUse` or `PostToolUse` hook evidence in both versions.
+Only its [tool progress](benchmarks/2026-12-26-child-progress.md) can vary.
+The tool name, detail and matching hook evidence must advance together
+with a newer timestamp whenever any of them changes. A different roster,
+reply identity, pending request, unknown state, incomplete evidence or
+exceeded comparison budget requires reconciliation. A listing still reads
+the parent's canonical binding and checks the terminal before display.
 
 The certificate also records the shared index revision alongside its
 canonical write count. For multiple canonical writes the publisher checks

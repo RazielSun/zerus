@@ -335,6 +335,46 @@ fn late_native_keys_get_one_more_delivery_cut_without_publishing_a_subset() {
 }
 
 #[test]
+fn working_child_progress_uses_the_barrier_and_a_reply_rebuilds() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let file = path(&root);
+    let mut row = live_record();
+    let write = |row: &Value| {
+        write_at(&root, &file, row, |publication| {
+            storage::atomic_observed(&file, &row.to_string(), publication)
+        })
+        .unwrap();
+    };
+    row["phase"] = json!("working");
+    row["activity"] = json!("busy");
+    row["subagents"] = json!({
+        "a":{"state":"working","announced":true,"started":1,"updated":2,"current_tool":"Read",
+             "tracking_evidence":{"source":"hook","kind":"PreToolUse","at":2}},
+        "b":{"state":"finished","reply_id":"prior"}
+    });
+    write(&row);
+    let mut work = None;
+    let original = publish(&root, &mut work);
+    let seen = WatchCut::observe(&root).unwrap();
+    let child = &mut row["subagents"]["a"];
+    child["current_tool"] = json!("");
+    child["updated"] = json!(3);
+    child["tracking_evidence"] = json!({"source":"hook","kind":"PostToolUse","at":3});
+    write(&row);
+    work.as_mut().unwrap().await_points(1);
+    let current = publish(&root, &mut work);
+    assert_eq!(current.generation, original.generation);
+    assert_eq!(current.high_water, original.high_water + 1);
+    assert!(matches!(seen.saved_change(&root).unwrap(), watch::SavedChange::Regular));
+
+    row["subagents"]["a"]["reply_id"] = json!("new");
+    write(&row);
+    work.as_mut().unwrap().await_points(1);
+    assert!(publish(&root, &mut work).generation > current.generation);
+}
+
+#[test]
 fn finished_children_allow_only_unchanged_roster_parent_progress() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();

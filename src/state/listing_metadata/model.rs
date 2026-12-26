@@ -108,6 +108,7 @@ impl Seed {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if public["_listing"]["live_public"] == true
             || public["_listing"]["finished_children_digest"].is_string()
+            || public["_listing"]["working_children_digest"].is_string()
         {
             use process_index::pins::{FIELD, Pin};
             if let Some(pin) = Pin::display_seed(record) {
@@ -124,6 +125,7 @@ impl Seed {
             let classification = public["_listing"].as_object_mut().unwrap();
             classification.remove("process_pin_checked");
             classification.remove("finished_children_digest");
+            classification.remove("working_children_digest");
         }
         let encoded = Self::envelope(&public)?;
         if encoded.len() > SEED_BYTES {
@@ -436,8 +438,8 @@ impl Seed {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if live && !child_detail_needs_canonical && record["agent"] == "codex" {
-            if let Some(digest) = finished_children_digest(record) {
-                out.get_mut("_listing").unwrap()["finished_children_digest"] = json!(digest);
+            if let Some((field, digest)) = children_digest(record) {
+                out.get_mut("_listing").unwrap()[field] = json!(digest);
             }
         }
         let mut public = Value::Object(out);
@@ -534,25 +536,73 @@ const ROSTERS: [&str; 3] = ["active_tools", "subagents", "subagent_groups"];
 /// check. The compact roster count was checked before reaching this point.
 /// Failure to fit this optional evidence leaves the usual canonical seed.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn finished_children_digest(record: &Value) -> Option<String> {
+fn children_digest(record: &Value) -> Option<(&'static str, String)> {
     let children = record["subagents"].as_object()?;
     let groups = &record["subagent_groups"];
     if children.is_empty() || !(groups.is_null() || groups.as_object().is_some_and(|v| v.is_empty())) {
         return None;
     }
+    let mut working = false;
     let mut remaining = SEED_BYTES;
     for (id, child) in children {
-        if id.is_empty() || child["state"] != "finished"
+        if id.is_empty()
             || !child["display_state"].is_null() || !child["attention_id"].is_null()
             || !child["pending_approval"].is_null() || !child["pending_questions"].is_null()
         {
             return None;
         }
+        match string(child, "state") {
+            "finished" => (),
+            "working" if tool_progress(child) => working = true,
+            _ => return None,
+        }
         remaining = remaining.checked_sub(id.len())?;
         charge(child, &mut remaining)?;
     }
+    if working {
+        // Cover every field, including private identities and the entire
+        // finished roster. Only a verified working hook has volatile fields.
+        // Borrow values after charging the full roster, before filtering.
+        use std::collections::BTreeMap;
+        let mut finished = BTreeMap::new();
+        let mut active = BTreeMap::new();
+        for (id, child) in children {
+            if child["state"] == "finished" {
+                finished.insert(id, child);
+                continue;
+            }
+            let stable = child.as_object()?.iter().filter(|(field, _)| {
+                !matches!(field.as_str(), "current_tool" | "detail" | "tracking_evidence" | "updated")
+            }).collect::<BTreeMap<_, _>>();
+            active.insert(id, stable);
+        }
+        let bytes = serde_json::to_string(&(finished, active)).ok()?;
+        return (bytes.len() <= SEED_BYTES).then(|| ("working_children_digest", storage::label_key(&bytes)));
+    }
     let bytes = serde_json::to_string(children).ok()?;
-    (bytes.len() <= SEED_BYTES).then(|| storage::label_key(&bytes))
+    (bytes.len() <= SEED_BYTES).then(|| ("finished_children_digest", storage::label_key(&bytes)))
+}
+
+// Keep this shape aligned with the PreToolUse/PostToolUse writer in journal.
+// Other evidence may describe an exit, revival or a change of native identity.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn tool_progress(child: &Value) -> bool {
+    let evidence = &child["tracking_evidence"];
+    let Some(tool) = child["current_tool"].as_str() else { return false };
+    let Some(started) = child["started"].as_f64() else { return false };
+    child["state"] == "working" && child["announced"] == true
+        && (child["external"].is_null() || child["external"] == false)
+        && ["completion_source", "ended", "process_state", "process_unknown", "process_display_state"]
+            .iter().all(|key| child[*key].is_null())
+        && child.get("detail").is_none_or(Value::is_string)
+        && evidence.as_object().is_some_and(|fields| fields.len() == 3)
+        && evidence["source"] == "hook" && evidence["at"] == child["updated"]
+        && started > 0.0 && evidence["at"].as_f64().is_some_and(|at| at >= started)
+        && match string(evidence, "kind") {
+            "PreToolUse" => !tool.is_empty(),
+            "PostToolUse" => tool.is_empty(),
+            _ => false,
+        }
 }
 
 pub(super) fn deferred(record: &Value) -> bool {
