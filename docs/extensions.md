@@ -14,8 +14,7 @@ packages that select existing Overview metrics and session views. Zerus never ex
 package code.
 
 For safety decisions and private reporting see [Extension incidents](extension-incidents.md).
-For operator checks see [Fleet comparison](extension-fleet.md) and
-[Public launch qualification](../catalog/QUALIFICATION.md).
+For release checks see [Public launch qualification](../catalog/QUALIFICATION.md).
 
 ## What a person can change
 
@@ -29,11 +28,12 @@ and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
-Open **Settings → Extensions → Devices** to compare a saved or exported
-profile with this computer or a set of desktop snapshots. Review the
-[device comparison guide](extension-fleet.md#compare-in-settings)
-for pilot groups, stale observations and publisher checks. Authors and
-reviewers can use the [closed pilot brief](../catalog/PILOT.md).
+Extension settings and packages belong to the desktop profile on this
+computer. Connecting a remote session leaves its host unchanged. To
+compare an imported profile with your installed packages, choose
+**Profiles → Review changes**. See [Save and share an extension profile](#save-and-share-an-extension-profile).
+
+Authors and reviewers can use the [closed pilot brief](../catalog/PILOT.md).
 
 ### Find a publisher and review access
 

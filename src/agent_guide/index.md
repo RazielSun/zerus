@@ -16,7 +16,6 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs guide extension         author extensions
   hgs guide extension-submit   submit a listing
   hgs guide extension-index    catalog releases
-  hgs guide extension-fleet    check a group
   hgs guide extension-delivery   sign, publish and install
   hgs guide tasks             file, report or send a project task
   hgs guide team              your role on a team

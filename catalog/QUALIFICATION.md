@@ -79,9 +79,12 @@ identities, provenance and owner approval.
    handoff with an author whose use case exceeds the current contracts.
    Check the permission diff, refusal, installation, enablement, rollback
    and support request. An internal simulation cannot replace this trial.
-2. Record [fleet observations](../docs/extension-fleet.md) for physical
-   desktops. The proposed pilot uses 20–99 devices first, then at least
-   100. Repeat the larger trial while disconnecting a strict subset.
+2. Measure the impact of extensions on one developer desktop under
+   real session load. Record the physical session hosts in the workload
+   as `physicalDevices`. Start with 20–99 hosts, then at least 100.
+   Repeat the larger trial while disconnecting a strict subset.
+   Keep the extensions and measurements on the developer desktop.
+   Session hosts need no desktop installation or package inventory.
    Include existing and current supported versions, Arch, Mac and Windows.
    Exercise keyboard navigation, screen reader, contrast, zoom and long
    translations. Report inaccessible controls and unresolved failures.

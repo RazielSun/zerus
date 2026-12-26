@@ -1,14 +1,14 @@
-//! Offline desktop inventory. The desktop and CLI share all comparison rules.
+//! Compatibility for scripts that already compare offline package snapshots.
+//! Desktop extension settings operate only on the current computer.
+mod compare;
 use super::{
     delivery::{hex, issue, number, string, Result},
     desktop, publish,
 };
+use compare::{label, MAX_FLEET_BYTES, MAX_PROFILE_BYTES};
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 use std::time::{SystemTime, UNIX_EPOCH};
-use zerus_client_core::extension_fleet::{
-    self as fleet, label, MAX_FLEET_BYTES, MAX_PROFILE_BYTES,
-};
 use zerus_extension_contract::{incidents::verified_at, valid_publisher_key};
 
 const HELP: &str = include_str!("../agent_guide/extension-fleet.md");
@@ -42,7 +42,7 @@ fn read(path: &OsStr, limit: usize) -> Result<String> {
 }
 
 pub(super) fn valid_incident_reply(reply: &Value) -> bool {
-    fleet::valid_incident_reply(reply, valid_publisher_key, verified_at)
+    compare::valid_incident_reply(reply, valid_publisher_key, verified_at)
 }
 
 fn snapshot(device: &str, now: u64) -> Result<Value> {
@@ -50,7 +50,7 @@ fn snapshot(device: &str, now: u64) -> Result<Value> {
         return Err(usage());
     }
     let reply = desktop::dispatch(json!({"action":"incidentstatus"}))?;
-    fleet::snapshot(reply, device, now, valid_publisher_key, verified_at).map_err(error)
+    compare::snapshot(reply, device, now, valid_publisher_key, verified_at).map_err(error)
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<String> {
@@ -75,7 +75,7 @@ pub(super) fn run(args: &[OsString]) -> Result<String> {
         }
         _ => return Err(usage()),
     };
-    fleet::report(
+    compare::report(
         &read(profile, MAX_PROFILE_BYTES)?,
         &read(fleet, MAX_FLEET_BYTES)?,
         pilot,

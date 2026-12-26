@@ -90,7 +90,6 @@ export const SECTIONS: readonly Section[] = [
       topic(trNoop("Troubleshoot extensions"), "extension-diagnostics", trNoop("Pause in this window")),
       topic(trNoop("Publishers"), "extension-publishers", trNoop("Publisher registry")),
       topic(trNoop("Sources"), "extension-sources", trNoop("Local test repository")),
-      topic(trNoop("Devices"), "extension-fleet", trNoop("Compare packages across devices")),
       topic(trNoop("Extension catalog"), "extension-catalog", trNoop("Offline packages and kits")),
       { ...topic(trNoop("For developers"), "catalog-versions", trNoop("API versions")), visible: () => packages.supported() },
       { ...topic(trNoop("Features and versions"), "catalog-versions"), visible: () => packages.supported() },

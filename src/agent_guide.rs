@@ -14,10 +14,6 @@ const TOPICS: &[(&str, &str)] = &[
     ("stop", include_str!("agent_guide/stop.md")),
     ("extension", include_str!("agent_guide/extension.md")),
     (
-        "extension-fleet",
-        include_str!("agent_guide/extension-fleet.md"),
-    ),
-    (
         "extension-submit",
         include_str!("agent_guide/extension-submit.md"),
     ),
@@ -40,11 +36,13 @@ const TOPICS: &[(&str, &str)] = &[
     ),
 ];
 const USAGE: &str =
-    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-submit|extension-index|extension-delivery|extension-fleet|tasks|team|team-lead|team-choices|team-planning|team-rework]";
+    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
 
 pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     let text = match args {
         [] => INDEX,
+        // Existing scripts may still request this page explicitly.
+        [topic] if topic == "extension-fleet" => include_str!("agent_guide/extension-fleet.md"),
         [topic] => TOPICS
             .iter()
             .find(|(name, _)| name == topic)

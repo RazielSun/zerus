@@ -282,7 +282,7 @@
   }
   .extension-navigation, .extension-areas, .extension-areas button { display: flex; align-items: center; }
   .extension-navigation { justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--z-color-border); }
-  .extension-areas { gap: 14px; flex-wrap: wrap; }
+  .extension-areas { gap: 16px; }
   .extension-areas button {
     justify-content: center; gap: 8px; min-height: 48px; margin-bottom: -1px; border-bottom: 2px solid transparent;
     color: var(--z-color-text-2); padding: 7px 3px; font-size: var(--fs-md); font-weight: 600;
@@ -299,19 +299,20 @@
   .extension-tools .extension-filters[hidden] { display: none; }
   .extension-tools .extension-filters button { min-height: 32px; color: var(--z-color-text-2); border-radius: 18px; }
   .extension-tools .extension-filters [aria-pressed=true] { color: var(--z-color-accent); }
-  @container (width < 1190px) {
+  @container (width < 1080px) {
     .extension-navigation { flex-direction: column; align-items: stretch; border: 0; }
     .extension-areas { border-bottom: 1px solid var(--z-color-border); gap: 10px; }
     .extension-areas button { flex: 1 1 auto; }
     .extension-tools .catalog-search { width: 100%; }
   }
-  @container (width < 855px) {
+  @container (width < 745px) {
     .extension-areas button { gap: 4px; font-size: var(--fs-sm); }
     .extension-areas button svg { display: none; }
     .extension-areas { gap: 5px; }
   }
-  @container (width < 675px) {
+  @container (width < 580px) {
     .extension-areas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; }
+    .extension-areas button:first-child { grid-column: 1 / -1; }
     .extension-areas button:not([data-area="updates"]) span { display: none; }
     .extension-areas button { min-width: 0; min-height: 36px; overflow-wrap: anywhere; }
   }

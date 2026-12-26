@@ -1,39 +1,14 @@
-# Compare desktop extension packages
+# Legacy offline package reports
 
-Use `hgs guide extension-fleet` for the installed workflow and
-`hgs extension describe` for the command shapes under `fleet`. This offline
-report compares the package requirements of one exported
-[extension profile](extensions.md#save-and-share-an-extension-profile).
-It grants no authority to install, enable, disable, roll back or remove
-packages on another device.
+Existing scripts can still use `hgs extension fleet` and
+`hgs guide extension-fleet`. The author API marks these commands
+`compatibilityOnly`. They compare files locally. They cannot enroll
+computers or change installed packages. The desktop has no device
+administration panel.
 
-## Compare in Settings
-
-Open **Settings → Extensions → Devices**. Choose a saved profile that
-includes packages or open an exported profile. **Compare packages**
-reads this computer's package inventory. Expand a device to compare
-the requested and installed versions, permissions, fingerprints,
-publisher pins and rollback information. A change to the selected
-profile or the local package revision requires a new comparison.
-
-To compare several desktops, use **Export this device** on each one.
-Enter a unique alias and choose a private location. The native picker
-rechecks the package revision before saving. Transfer the files through
-a trusted channel. On the reviewing computer choose **Open snapshots**
-and select one of the following inputs.
-
-- Individual JSON snapshots from the last hour. Zerus groups them under
-  `imported`. Only the selected devices appear in this comparison.
-- One [roster file](#collect-one-snapshot-per-desktop) with an explicit
-  age limit, groups and optional publisher pins. Include expected devices
-  without snapshots to see missing observations.
-
-Choose a group of up to 16 devices for a pilot preview. Counts apply
-to the visible page. The panel retains the selected file contents only
-while open. Reopen files to read newer contents. **Clear files** returns
-to the saved profile and this computer. The desktop and CLI use the
-same native comparison. Neither authenticates device aliases, contacts
-other computers or applies a change.
+For everyday use, open **Settings → Extensions → Profiles** and choose
+**Review changes** to check [package requirements on this computer](extensions.md#save-and-share-an-extension-profile).
+Use **Updates** for local safety decisions.
 
 ## Collect one snapshot per desktop
 

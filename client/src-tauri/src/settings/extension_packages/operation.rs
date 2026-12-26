@@ -217,7 +217,7 @@ fn summary(snapshot: Snapshot) -> Result<Value> {
     Ok(json!({"apiVersion":1, "revision":snapshot.revision, "packages":packages}))
 }
 
-pub(super) fn incident_reply(snapshot: Snapshot, mode: &str) -> Result<Value> {
+fn incident_reply(snapshot: Snapshot, mode: &str) -> Result<Value> {
     let policy = snapshot.incidents.clone();
     let mut result = summary(snapshot)?;
     result["mode"] = json!(mode);
