@@ -441,6 +441,7 @@ fn legacy_authority_is_checkpointed_and_rollback_cannot_restore_a_retired_key() 
     latest.publisher_sequence = Some(41);
     let rollback = json!({"action":"rollback","id":id,"revision":2,"current":latest.digest});
     let legacy = Snapshot {
+        incidents: None,
         revision: 2,
         packages: vec![latest],
     }

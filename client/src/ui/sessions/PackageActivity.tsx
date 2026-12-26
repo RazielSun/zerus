@@ -85,7 +85,7 @@ export function PackageActivity(props: CardInput<ActivityBreakdown> & HistoryInp
   const counts = counters(props);
   const choices = createMemo(() => props.sources.map(id => ({ value: id, label: id })));
   const { current, choose, history } = activitySource(props, choices, "breakdown");
-  return <Show when={(counts() || history()) && current()}>{source =>
+  return <Show when={(counts() || history() || props.remote) && current()}>{source =>
     <InspectorCard class="ipkg-activity" id="plan-package-activity" title={planCards["package-activity"].label()}
       aside={<Sources ids={history() ? [source().value] : props.sources} />}>
       <Show when={history() && choices().length > 1}>

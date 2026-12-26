@@ -23,6 +23,15 @@ fn key<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Option<String
 #[serde(tag = "action", deny_unknown_fields, rename_all = "lowercase")]
 enum Request {
     List {},
+    IncidentStatus {},
+    Incidents {
+        apply: bool,
+        revision: u64,
+        text: String,
+        sha256: String,
+        operator: String,
+        reviewer: String,
+    },
     Install {
         revision: u64,
         id: String,
@@ -61,6 +70,7 @@ fn pin(s: &str) -> bool {
 fn change(request: Request) -> Result<Option<Change>> {
     let (revision, id, action, digest, current, input) = match request {
         Request::List {} => return Ok(None),
+        Request::IncidentStatus {} | Request::Incidents { .. } => return Err(Error::Invalid),
         Request::Install {
             revision,
             id,
@@ -168,7 +178,7 @@ fn change(request: Request) -> Result<Option<Change>> {
 
 fn summary(snapshot: Snapshot) -> Result<Value> {
     let mut packages = Vec::with_capacity(snapshot.packages.len());
-    for item in snapshot.packages {
+    for item in &snapshot.packages {
         let [major, minor, patch] = item.manifest.version()?;
         let compatible = item
             .manifest
@@ -181,10 +191,17 @@ fn summary(snapshot: Snapshot) -> Result<Value> {
             "digest": item.digest,
             "enabled": item.enabled && compatible,
             "compatible": compatible,
+            "blocked": snapshot.blocked(&item.manifest,&item.digest),
+            "rollbackBlocked": item.previous.as_ref().is_some_and(|p|snapshot.blocked(&p.manifest,&p.digest)),
             "withdrawn": item.withdrawn(),
             "permissions": requirements(item.manifest.contributions())?.permissions,
         });
-        if let Some(key) = item.publisher_key {
+        if let Some(previous) = &item.previous {
+            let [a, b, c] = previous.manifest.version()?;
+            row["rollbackVersion"] = json!(format!("{a}.{b}.{c}"));
+            row["rollbackDigest"] = json!(previous.digest);
+        }
+        if let Some(key) = &item.publisher_key {
             row["publisherKey"] = json!(key);
         }
         if let Some(sequence) = item.publisher_sequence {
@@ -193,6 +210,29 @@ fn summary(snapshot: Snapshot) -> Result<Value> {
         packages.push(row);
     }
     Ok(json!({"apiVersion":1, "revision":snapshot.revision, "packages":packages}))
+}
+
+fn incident_reply(snapshot: Snapshot, mode: &str) -> Result<Value> {
+    let policy = snapshot.incidents.clone();
+    let mut result = summary(snapshot)?;
+    result["mode"] = json!(mode);
+    result["incidents"] = json!(policy);
+    Ok(result)
+}
+
+fn create_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| Error::Storage)?;
+    }
+    #[cfg(not(unix))]
+    zerus_client_core::fsx::ensure_private_dir(dir).map_err(|_| Error::Storage)?;
+    Ok(())
 }
 
 pub(super) fn execute(input: impl Read, dir: &Path) -> Result<Value> {
@@ -209,27 +249,50 @@ pub(super) fn execute(input: impl Read, dir: &Path) -> Result<Value> {
         return Err(Error::Invalid);
     }
     let request = serde_json::from_slice::<Request>(&bytes).map_err(|_| Error::Invalid)?;
-    let change = change(request)?;
     if !dir.is_absolute() {
         return Err(Error::Storage);
     }
     let store = Packages::new(dir, false);
-    if matches!(dir.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+    let absent = matches!(dir.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let read = || {
+        if absent {
+            Ok(Snapshot::default())
+        } else {
+            store.read()
+        }
+    };
+    let change = match request {
+        Request::IncidentStatus {} => return incident_reply(read()?, "status"),
+        Request::Incidents {
+            apply,
+            revision,
+            text,
+            sha256,
+            operator,
+            reviewer,
+        } => {
+            let policy = super::incidents::Policy::parse(&text, &sha256, operator, reviewer)?;
+            if !apply {
+                let mut preview = read()?;
+                preview.admit(revision, policy)?;
+                preview.revision = revision;
+                return incident_reply(preview, "review");
+            }
+            if absent {
+                if revision != 0 {
+                    return Err(Error::Stale);
+                }
+                policy.check_time()?;
+                create_dir(dir)?;
+            }
+            return incident_reply(store.apply_policy(revision, policy)?, "applied");
+        }
+        other => change(other)?,
+    };
+    if absent {
         match change.as_ref().map(|c| &c.action) {
             None => return summary(Snapshot::default()),
-            Some(Action::Install) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(dir)
-                        .map_err(|_| Error::Storage)?;
-                }
-                #[cfg(not(unix))]
-                zerus_client_core::fsx::ensure_private_dir(dir).map_err(|_| Error::Storage)?;
-            }
+            Some(Action::Install) => create_dir(dir)?,
             _ => return Err(Error::Stale),
         }
     }

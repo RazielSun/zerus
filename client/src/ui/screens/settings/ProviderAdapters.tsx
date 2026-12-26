@@ -11,6 +11,7 @@ import { AgentTile } from "../../components/AgentTile";
 import { Icon } from "../../lib/icons";
 import { BuiltinVersions } from "./PackageCompatibility";
 import { ExtensionCard } from "./ExtensionCard";
+import { ProviderHosts } from "./ProviderHosts";
 import { openSettings } from "./sections";
 import { Group, Switch } from "./ui";
 
@@ -68,6 +69,7 @@ export function ProviderAdapters(props: {
           </span>
         }</Show>}
         expanded={props.selected === entry.id} onExpand={value => props.select(value ? entry.id : undefined)}>
+        <ProviderHosts entry={entry} />
         <div class="adapter-info">
           <dl>
             <Show when={accountGroup(entry)}>{group => <><dt>{tr("Accounts")}</dt><dd>{group()}</dd></>}</Show>

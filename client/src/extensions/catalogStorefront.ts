@@ -1,3 +1,4 @@
+import { safetyBlock } from "./incidentDecisions";
 import { tr, trNoop } from "../i18n";
 import { catalogBlockReason, type CatalogFileEntry, type UnavailablePackage } from "./catalogFile";
 import type { CatalogEntry } from "./extensionCatalog";
@@ -62,7 +63,7 @@ export function offerState(offer: Offer, snapshot: PackageSnapshot | undefined):
   const conflict = "references" in offer
     ? states.some(s => s.status === "older" && s.installed?.publisherKey)
     : catalogBlockReason(offer, states[0].installed);
-  const blocked = !compatible || conflict || states.some(s =>
+  const blocked = !compatible || conflict || references(offer).some(ref => safetyBlock(snapshot.incidents, ref)) || states.some(s =>
     s.status === "different" || s.status === "permissions" || s.status === "newer");
   const availability = blocked ? "blocked" : missing ? "install"
     : states.some(s => s.status === "older") ? "update" : "installed";

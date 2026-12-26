@@ -162,8 +162,8 @@ pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
     }
     let mut result = if profile.provider == "cursor" {
         crate::state::cursor_account_models(&config.state, id)
-    } else if profile.provider == "agy" {
-        super::agy_catalog::models(config)
+    } else if let Some(store) = crate::state::machine_catalog(&profile.provider) {
+        (store.refresh)(config)
     } else {
         models(&profile.provider, &home)
     };
@@ -229,8 +229,8 @@ pub(super) fn set(config: &Config, args: &[String], dry: bool) -> Result<Value> 
         let entries = catalog.model_defaults.editable()?;
         let mut models = if profile.provider == "cursor" {
             crate::state::cursor_account_models(&config.state, id)
-        } else if profile.provider == "agy" {
-            super::agy_catalog::models(config)
+        } else if let Some(store) = crate::state::machine_catalog(&profile.provider) {
+            (store.refresh)(config)
         } else {
             models(&profile.provider, &home)
         };
@@ -336,10 +336,17 @@ pub(super) fn apply(
     if provider_for(&catalog, &id) != Some(provider) {
         return Err(Error::new(1, "The account belongs to another provider."));
     }
+    // Resolve the launch ID from the same machine snapshot used to validate
+    // this selection, even if a concurrent refresh replaces the cache.
+    let machine = crate::state::machine_catalog(provider);
+    let mut snapshot = None;
     if launch.is_some_and(|v| !v.model.is_empty()) || !choice.defaults.speed.is_empty() {
         let (_, home, _) = lookup(config, &id)?;
-        let models = models(provider, &home);
-        let selected = selected_model(&models, &choice.defaults.model)
+        let models = snapshot.insert(match machine {
+            Some(store) => (store.cached)(config).unwrap_or_default(),
+            None => models(provider, &home),
+        });
+        let selected = selected_model(models, &choice.defaults.model)
             .ok_or_else(|| Error::new(1, "Refresh the account and choose an available model."))?;
         check_speed(selected, &choice.defaults.speed)?;
         if !choice.defaults.effort.is_empty() && !selected["effort_options"].as_array()
@@ -347,12 +354,12 @@ pub(super) fn apply(
             return Err(Error::new(1, "Effort is unavailable for the selected model."));
         }
     }
-    if provider == "agy" {
-        let agy_models = super::agy_catalog::models(config);
-        let resolved = super::agy_catalog::resolve_cli_model(
+    if let Some(store) = machine {
+        let models = snapshot.get_or_insert_with(|| (store.refresh)(config));
+        let resolved = (store.resolve)(
             &choice.defaults.model,
             &choice.defaults.effort,
-            Some(&agy_models),
+            Some(models),
         );
         let resolved_defaults = Defaults {
             model: resolved,

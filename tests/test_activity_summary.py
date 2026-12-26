@@ -17,6 +17,7 @@ ARGS = ["analytics", "--json", "--activity-summary"]
 EXAMPLES = REPO / "client/src/extensions/examples"
 GROUPS = (EXAMPLES / "activity-groups.json").read_text(encoding="utf-8")
 BREAKDOWN = (EXAMPLES / "activity.json").read_text(encoding="utf-8")
+OUTCOMES = (REPO / "crates/extension-contract/examples/tool-outcomes.json").read_text(encoding="utf-8")
 # Canonical manifest fingerprints from the offline extension-contract fixtures.
 GROUPS_DIGEST = "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6"
 BREAKDOWN_DIGEST = "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c"
@@ -514,8 +515,11 @@ class ActivitySummary(unittest.TestCase):
         return dict(schema=2, name=record["name"], session_id=record["session_id"],
                     package_json=package, view=view)
 
-    def view(self, record, verb="inspect", *, package=GROUPS, expected=None, code=0):
-        reply = self.invoke_job(verb, self.view_request(record, package, expected))
+    def view(self, record, verb="inspect", *, package=GROUPS, expected=None, code=0, independent=False):
+        request = self.view_request(record, package, expected)
+        if independent:
+            request["view"]["independent"] = True
+        reply = self.invoke_job(verb, request)
         for secret in (record["name"], record["session_id"], record["run_id"], record["conversation_id"],
                        "private text", "PostToolUse", "studio.groups", "studio.activity"):
             self.assertNotIn(secret, reply.stdout + reply.stderr)
@@ -645,6 +649,115 @@ class ActivitySummary(unittest.TestCase):
         self.assertEqual((done["status"], done["rows"]), ("complete", 4101))
         self.view(record, "start", expected=replacement["token"], code=76)
         self.assertEqual(self.view(record), done)
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_outcome_report_exposes_only_eligible_counts_and_coverage_across_pages(self):
+        record, _, journal = self.fixture(128)
+        with closing(sqlite3.connect(journal)) as db:
+            db.executemany("INSERT INTO events(name,conversation,payload) VALUES(?,?,?)", [
+                (record["name"], record["conversation_id"], payload)
+                for payload in [
+                    '{"type":"PostToolUseFailure","detail":"private text"}',
+                    '{"type":"PostToolUseFailure","inherited_from":"parent"}',
+                    '{"type":"PreToolUse"}',
+                    'malformed',
+                ]
+            ])
+            db.commit()
+        request = self.view_request(record, package=OUTCOMES, expected="idle")
+        request["view"]["independent"] = True
+        reply = self.invoke_job("start", request)
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertNotIn("private", reply.stdout)
+        result = json.loads(reply.stdout)
+        self.assertEqual((result["status"], result["pages"], result["rows"]), ("complete", 2, 132))
+        self.assertEqual(result["groups"], {"successes": 128, "failures": 1})
+        self.assertEqual((result["ungrouped"], result["excluded"], result["malformed"]), (1, 1, 1))
+        self.assertTrue(result["partial"])
+        del request["view"]["expected"]
+        self.assertEqual(json.loads(self.invoke_job("inspect", request).stdout), result)
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_independent_desktop_reports_resume_exact_packages_across_processes(self):
+        record, _, _ = self.fixture(4100)
+        for package in (GROUPS, BREAKDOWN):
+            self.assertEqual(self.view(record, package=package, independent=True)["status"], "idle")
+        groups = self.view(record, "start", expected="idle", independent=True)
+        activity = self.view(record, "start", package=BREAKDOWN, expected="idle", independent=True)
+        self.assertEqual((groups["status"], activity["status"]), ("paused", "paused"))
+        self.assertEqual(self.view(record, independent=True), groups)
+        self.assertEqual(self.view(record)["status"], "idle")
+        self.view(record, "resume", expected=activity["token"], independent=True, code=76)
+        self.view(record, "start", expected="idle", independent=True, code=76)
+        self.assertEqual(self.view(record, "resume", expected=groups["token"], independent=True)["rows"], 4100)
+        self.assertEqual(self.view(record, package=BREAKDOWN, independent=True), activity)
+        finished = self.view(record, "resume", package=BREAKDOWN, expected=activity["token"], independent=True)
+        self.assertEqual((finished["status"], finished["breakdown"]["tools"]), ("complete", 4100))
+        self.assertEqual(self.view(record, independent=True)["groups"]["tools"], 4100)
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_independent_desktop_preserves_matching_legacy_reports_and_never_chooses_a_path(self):
+        record, _, _ = self.fixture(1)
+        old = self.view(record, "start", expected="idle")
+        self.assertEqual(self.view(record, independent=True), old)
+        self.assertEqual(self.view(record, package=BREAKDOWN, independent=True)["status"], "idle")
+        self.view(record, "start", package=BREAKDOWN, expected="idle", independent=True)
+        for key, value in (("slot", 0), ("independent", "../other"), ("independent", None)):
+            request = self.view_request(record)
+            request["view"][key] = value
+            reply = self.invoke_job("inspect", request)
+            self.assertEqual((reply.returncode, reply.stdout), (1, ""))
+        self.assertEqual(self.view(record), old)
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_full_desktop_store_needs_a_current_replacement_review(self):
+        record, _, _ = self.fixture(1)
+        directory = self.state / "activity-summary-v1"
+
+        def custom(index, verb, expected=None):
+            package = GROUPS.replace("studio.groups", f"studio.sample-{index}")
+            request = self.view_request(record, package=package, expected=expected)
+            request["view"]["independent"] = True
+            return self.invoke_job(verb, request)
+
+        for index in range(16):
+            self.assertEqual(custom(index, "start", "idle").returncode, 0)
+        self.assertEqual(len(list(directory.glob("report-*.json"))), 16)
+        other = self.view(record, independent=True)
+        self.assertEqual((other["status"], other["active"]), ("other", False))
+        self.view(record, "start", expected="idle", independent=True, code=76)
+        self.view(record, "start", package=BREAKDOWN, expected=other["token"], independent=True, code=76)
+        self.view(record, "start", expected=other["token"], independent=True)
+        self.assertEqual(len(list(directory.glob("report-*.json"))), 16)
+        self.assertEqual(self.view(record, independent=True)["status"], "complete")
+        self.assertEqual(json.loads(custom(15, "inspect").stdout)["status"], "complete")
+
+    @unittest.skipIf(os.name == "nt", "A control console has no local session journal")
+    def test_interrupted_desktop_report_cannot_borrow_a_second_reports_lease(self):
+        import fcntl
+        from contextlib import ExitStack
+
+        record, _, _ = self.fixture(4100)
+        directory = self.state / "activity-summary-v1"
+        self.view(record, "start", expected="idle", independent=True)
+        second = self.view(record, "start", expected="idle", package=BREAKDOWN, independent=True)
+        # Simulate the last committed page before a worker exit. The other
+        # slot owns the worker lease while the interrupted job is inspected.
+        path = directory / "report-0.json"
+        saved = json.loads(path.read_text())
+        saved["phase"] = {"status": "running"}
+        saved["attempt"] = str(uuid.uuid4())
+        path.write_text(json.dumps(saved))
+        with ExitStack() as stack:
+            for name in ("worker.lock", "package.lock", "report-1.lock"):
+                lease = stack.enter_context((directory / name).open("r+b"))
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            paused = self.view(record, independent=True)
+            self.assertEqual((paused["status"], paused["reason"]), ("paused", "interrupted"))
+            self.view(record, "resume", independent=True, expected=paused["token"], code=75)
+        done = self.view(record, "resume", independent=True, expected=paused["token"])
+        self.assertEqual((done["status"], done["rows"]), ("complete", 4100))
+        self.assertEqual(self.view(record, independent=True, package=BREAKDOWN), second)
 
     def running_view(self, worker, record, after=0):
         end = time.monotonic() + 5

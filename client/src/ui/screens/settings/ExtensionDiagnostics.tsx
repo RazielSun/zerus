@@ -1,3 +1,4 @@
+import { blockedMessage } from "./ExtensionSafety";
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   extensionsPaused, packageAttempt, setExtensionsPaused, sourceAttempt, type ExtensionIssue,
@@ -18,6 +19,7 @@ export function diagnosticAdvice(issue: ExtensionIssue | undefined) {
     case "storage": return tr("Keep your files. Ask your administrator to check the profile and its latest backup.");
     case "permissions": return tr("The permissions do not match the features. Ask the author to correct the manifest.");
     case "changed": return tr("The versions or source changed. Review the current offer again.");
+    case "blocked": return blockedMessage();
     case "withdrawn": return tr("This version was withdrawn. Ask the publisher for a replacement.");
     case "clock": return tr("Check the computer clock and request a current edition from the publisher.");
     case "limit": return tr("A size or capacity limit was reached. Check the package and catalog limits with the author.");

@@ -224,8 +224,7 @@ pub(crate) use labels::prove as prove_label_index;
 pub(crate) use storage::is_id_layout_record;
 mod provider_messages;
 mod provider_binding;
-#[cfg(test)]
-mod provider_inventory;
+pub(crate) mod provider_inventory;
 mod processes;
 mod prompt_suggestion;
 mod listing_fields;
@@ -376,7 +375,7 @@ mod worktree_maintenance;
 pub(crate) fn account_models(provider: &str, home: &std::path::Path) -> serde_json::Value {
     effort::account_models(provider, home)
 }
-pub(crate) use effort::{codex_cache_info, CodexCacheInfo};
+pub(crate) use effort::{codex_cache_info, machine_catalog, CodexCacheInfo};
 /// The DeepSeek account's model catalog from its resident host, read only.
 pub(crate) fn dsh_account_models(home: &std::path::Path) -> serde_json::Value {
     dsh::account_models(home)

@@ -13,6 +13,7 @@ const FOLDER: &str = "activity-summary-v1";
 const FILE: &str = "current.json";
 const PACKAGE_FILE: &str = "package.json";
 const PACKAGE_LEASE: &str = "package.lock";
+const DESKTOP_SLOTS: u8 = 16;
 const CAPACITY: u64 = 4096;
 const MAX_PAGES: u32 = 64;
 const BUDGET: Duration = Duration::from_secs(5);
@@ -162,9 +163,13 @@ impl Job {
     }
 }
 
-// The two reports share the worker lease, never their checkpoint or totals.
-// Older clients still read only the original schema-1 file.
-struct Store(Directory, u32);
+// The owner, never the caller, chooses a numbered file under control.lock.
+// Both legacy CLI files and all desktop slots share a single worker budget.
+struct Store {
+    directory: Directory,
+    schema: u32,
+    slot: Option<u8>,
+}
 
 impl Store {
     fn open(create: bool, schema: u32) -> Result<Self> {
@@ -183,19 +188,86 @@ impl Store {
         if !directory.private().map_err(|_| STORE)? {
             return Err(STORE.into());
         }
-        Ok(Self(directory, schema))
+        Ok(Self {
+            directory,
+            schema,
+            slot: None,
+        })
     }
 
-    fn file(&self) -> &str {
-        if self.1 == 2 {
-            PACKAGE_FILE
-        } else {
-            FILE
+    fn file(&self) -> String {
+        match self.slot {
+            Some(slot) => format!("report-{slot}.json"),
+            None if self.schema == 2 => PACKAGE_FILE.into(),
+            None => FILE.into(),
         }
     }
 
+    // At most 16 private 4 KiB records plus the legacy file. Preserve an
+    // original pinned report in place, but never offer an unrelated legacy
+    // file for replacement. No timestamps, directory listings or job IDs
+    // supplied by the renderer determine which report it may resume.
+    fn select_report(&mut self, request: &Request) -> Result<Option<Job>> {
+        let mut free = None;
+        let mut replacement = (u8::MAX, 0);
+        for slot in 0..DESKTOP_SLOTS {
+            self.slot = Some(slot);
+            match self.load()? {
+                Some(job) if view::owns(request, &job) => return Ok(Some(job)),
+                None => {
+                    free.get_or_insert(slot);
+                }
+                Some(job) => {
+                    // Prefer a settled copy when all slots are in use. The
+                    // normal "other" review token and explicit replacement
+                    // still apply. A live worker is never displaced.
+                    let priority = match job.phase {
+                        Phase::Invalid(_) | Phase::Complete => 0,
+                        Phase::Paused(_) => 1,
+                        _ => 2,
+                    };
+                    replacement = replacement.min((priority, slot));
+                }
+            }
+        }
+        self.slot = None;
+        if let Some(job) = self.load()?.filter(|job| view::owns(request, job)) {
+            return Ok(Some(job));
+        }
+        if let Some(slot) = free {
+            self.slot = Some(slot);
+            return Ok(None);
+        }
+        self.slot = Some(replacement.1);
+        self.load()
+    }
+
+    // An interrupted record must not look live while an unrelated worker
+    // is advancing a different slot. Only inspect this bounded set when
+    // worker.lock is busy and the saved record still says it is running.
+    fn running(&self) -> Result<bool> {
+        let held = |name: &str| -> Result<bool> {
+            Ok(exists(&root().join(FOLDER).join(name))? && self.lock(name)?.is_none())
+        };
+        if !held(PACKAGE_LEASE)? {
+            return Ok(self.schema == 1);
+        }
+        if self.schema != 2 {
+            return Ok(false);
+        }
+        if let Some(slot) = self.slot {
+            return held(&format!("report-{slot}.lock"));
+        }
+        for slot in 0..DESKTOP_SLOTS {
+            if held(&format!("report-{slot}.lock"))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn lock(&self, name: &str) -> Result<Option<File>> {
-        let file = self.0.open_private_lock(name).map_err(|_| STORE)?;
+        let file = self.directory.open_private_lock(name).map_err(|_| STORE)?;
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(file)),
             Err(e) if crate::platform::lock_contended(&e) => Ok(None),
@@ -218,8 +290,8 @@ impl Store {
 
     fn load(&self) -> Result<Option<Job>> {
         let Some(file) = self
-            .0
-            .read_private_optional(self.file())
+            .directory
+            .read_private_optional(&self.file())
             .map_err(|_| STORE)?
         else {
             return Ok(None);
@@ -232,7 +304,7 @@ impl Store {
             return Err(STORE.into());
         }
         let job: Job = serde_json::from_slice(&bytes).map_err(|_| STORE)?;
-        if job.schema != self.1 || !job.valid() {
+        if job.schema != self.schema || !job.valid() {
             return Err(STORE.into());
         }
         Ok(Some(job))
@@ -241,14 +313,14 @@ impl Store {
     fn save(&self, job: &Job) -> Result<()> {
         let bytes = serde_json::to_vec(job).map_err(|_| STORE)?;
         if bytes.len() as u64 > CAPACITY
-            || job.schema != self.1
+            || job.schema != self.schema
             || !job.valid()
-            || !self.0.private().map_err(|_| STORE)?
+            || !self.directory.private().map_err(|_| STORE)?
         {
             return Err(STORE.into());
         }
-        self.0
-            .replace_file(self.file(), &bytes)
+        self.directory
+            .replace_file(&self.file(), &bytes)
             .map_err(|_| STORE.into())
     }
 
@@ -354,10 +426,14 @@ fn execute(verb: &str, input: Input) -> Result<Value> {
     if view.is_some() {
         binding(&request)?;
     }
-    let store = Store::open(verb == "start", input.schema)?;
+    let mut store = Store::open(verb == "start", input.schema)?;
     let control = store.control()?;
     let owner = store.lock("worker.lock")?;
-    let mut current = store.load()?;
+    let mut current = if view.as_ref().is_some_and(|v| v.independent) {
+        store.select_report(&request)?
+    } else {
+        store.load()?
+    };
     let package = request.package.as_ref();
     let digest = package.map(Projection::digest);
     if let Some(job) = current.as_mut() {
@@ -369,16 +445,7 @@ fn execute(verb: &str, input: Input) -> Result<Value> {
             return Err(STALE.into());
         }
         if matches!(job.phase, Phase::Running | Phase::Pausing) {
-            // Both workers hold worker.lock. Only the package worker also
-            // holds package.lock. An unrelated lease cannot revive a job
-            // left running on disk when its worker exited.
-            let running = if owner.is_some() {
-                false
-            } else {
-                let package_running = exists(&root().join(FOLDER).join(PACKAGE_LEASE))?
-                    && store.lock(PACKAGE_LEASE)?.is_none();
-                package_running == (input.schema == 2)
-            };
+            let running = owner.is_none() && store.running()?;
             if !running {
                 job.phase = Phase::Paused(Reason::Interrupted);
                 job.attempt = None;
@@ -419,12 +486,16 @@ fn execute(verb: &str, input: Input) -> Result<Value> {
         };
     }
 
+    let worker = owner.ok_or(BUSY)?;
     let package_worker = if input.schema == 2 {
         Some(store.lock(PACKAGE_LEASE)?.ok_or(BUSY)?)
     } else {
         None
     };
-    let worker = owner.ok_or(BUSY)?;
+    let slot_worker = match store.slot {
+        Some(slot) => Some(store.lock(&format!("report-{slot}.lock"))?.ok_or(BUSY)?),
+        None => None,
+    };
     let selection = view::selection(&request);
     let attempt = view.is_some().then(Uuid::new_v4);
     let job = if verb == "resume" {
@@ -458,6 +529,7 @@ fn execute(verb: &str, input: Input) -> Result<Value> {
     drop(control);
     let mut request = request;
     let job = run(&store, &mut request, job, limit)?;
+    drop(slot_worker);
     drop(package_worker);
     drop(worker);
     if view.is_some() {

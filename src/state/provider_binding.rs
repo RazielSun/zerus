@@ -27,7 +27,6 @@ const ROUTES: &[(Adapter, Provider)] = &[
     (Adapter::OPENCODE, Provider::OpenCode),
 ];
 
-#[cfg(test)]
 pub(super) fn registered() -> impl Iterator<Item = Adapter> {
     ROUTES.iter().map(|&(adapter, route)| {
         assert!(adapter.matches(route.backend()));

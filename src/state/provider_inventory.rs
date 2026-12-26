@@ -1,5 +1,6 @@
-//! Build-time documentation of the native adapter tables. The desktop imports
-//! the checked-in JSON. No running CLI, account or session is inspected.
+//! Built-in adapter tables for this CLI. The desktop inventory describes its
+//! own build. A full account listing also advertises the owning CLI's actual
+//! registrations without probing any executable, profile or service.
 use super::{effort, provider_binding, search};
 use crate::providers::{self, ApiVersion, Provider};
 use serde::Serialize;
@@ -59,6 +60,24 @@ fn registered() -> Inventory {
     }
 }
 
+/// Pure, additive metadata. Missing on older CLIs and intentionally absent
+/// from scoped account listings. Callers must still check launch policy and
+/// runtime availability on the selected machine.
+pub(crate) fn report() -> serde_json::Value {
+    let inventory = registered();
+    let mut adapters = BTreeMap::new();
+    for entry in inventory.adapters {
+        if entry
+            .requires
+            .iter()
+            .all(|(slot, required)| supports(&inventory.available, slot, *required))
+        {
+            adapters.insert(entry.id, entry.requires);
+        }
+    }
+    serde_json::json!({"schema":1,"adapters":adapters})
+}
+
 fn supports(available: &Versions, slot: &str, required: ApiVersion) -> bool {
     available.get(slot).is_some_and(|host| {
         host.major > 0 && host.major == required.major && host.minor >= required.minor
@@ -76,6 +95,17 @@ fn desktop_matches_registrations() {
                 entry.id
             );
         }
+    }
+    let advertised = report();
+    assert_eq!(
+        advertised["adapters"].as_object().unwrap().len(),
+        actual.adapters.len()
+    );
+    for entry in &actual.adapters {
+        assert_eq!(
+            advertised["adapters"][entry.id],
+            serde_json::json!(entry.requires)
+        );
     }
     // Run this test with --nocapture to regenerate the complete inventory.
     let expected = serde_json::to_string_pretty(&actual).unwrap();

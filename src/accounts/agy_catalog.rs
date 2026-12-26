@@ -1,13 +1,15 @@
 //! Google Antigravity (`agy`) executable discovery, quota inspection (`agy usage --json`),
 //! and model catalog (`agy models`).
 use super::*;
+#[cfg(test)]
+use crate::providers::agy::resolve_cli_model;
+use crate::providers::agy::{clean_text, parse_models_output};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
 const CACHE_MAX_BYTES: u64 = 1024 * 1024;
 const MODELS_CACHE_TTL_SECS: u64 = 10 * 60;
 const COMMAND_TIMEOUT_SECS: u64 = 15;
-const EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// Locate the `agy` executable on PATH or in standard per-user install locations.
 pub(crate) fn executable() -> Option<PathBuf> {
@@ -77,16 +79,6 @@ fn capture_agy(
     )
     .map_err(|_| "Antigravity CLI request failed or exceeded its limits.".to_owned())?;
     Ok((status.success(), out, err))
-}
-
-fn clean_text(value: &str, max_chars: usize) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_owned()
 }
 
 fn is_epoch_sentinel(reset_time: &str) -> bool {
@@ -286,115 +278,6 @@ pub(crate) fn inspect_usage(config: &Config) -> Value {
     result
 }
 
-fn split_effort_suffix(id: &str, label: &str) -> Option<(String, String, String)> {
-    for &effort in EFFORT_ORDER {
-        let suffix = format!("-{effort}");
-        if let Some(base_id) = id.strip_suffix(&suffix) {
-            if base_id.is_empty() {
-                continue;
-            }
-            let base_label = strip_label_effort(label, effort);
-            return Some((base_id.to_owned(), base_label, effort.to_owned()));
-        }
-    }
-    None
-}
-
-fn strip_label_effort(label: &str, effort: &str) -> String {
-    let trimmed = label.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once(" (") {
-        if let Some(inside) = tail.strip_suffix(')') {
-            if inside.eq_ignore_ascii_case(effort) {
-                return head.trim().to_owned();
-            }
-        }
-    }
-    trimmed.to_owned()
-}
-
-/// Parse `agy models` tab-separated output into Zerus's grouped model catalog shape.
-pub(crate) fn parse_models_output(text: &str) -> Value {
-    struct Entry {
-        id: String,
-        label: String,
-        efforts: Vec<String>,
-        default_effort: String,
-        raw_ids: BTreeMap<String, String>,
-    }
-
-    let mut order: Vec<String> = Vec::new();
-    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
-
-    for line in text.lines() {
-        let Some((raw_id, raw_label)) = line.split_once('\t') else {
-            continue;
-        };
-        let id = clean_text(raw_id, 120);
-        let label = clean_text(raw_label, 160);
-        if id.is_empty() || id.starts_with('-') || label.is_empty() {
-            continue;
-        }
-        if let Some((base_id, base_label, effort)) = split_effort_suffix(&id, &label) {
-            if !entries.contains_key(&base_id) {
-                order.push(base_id.clone());
-                entries.insert(
-                    base_id.clone(),
-                    Entry {
-                        id: base_id.clone(),
-                        label: base_label,
-                        efforts: Vec::new(),
-                        default_effort: effort.clone(),
-                        raw_ids: BTreeMap::new(),
-                    },
-                );
-            }
-            let entry = entries.get_mut(&base_id).unwrap();
-            if !entry.efforts.contains(&effort) {
-                entry.efforts.push(effort.clone());
-            }
-            entry.raw_ids.insert(effort, id);
-        } else {
-            if !entries.contains_key(&id) {
-                order.push(id.clone());
-                entries.insert(
-                    id.clone(),
-                    Entry {
-                        id: id.clone(),
-                        label,
-                        efforts: Vec::new(),
-                        default_effort: String::new(),
-                        raw_ids: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-    }
-
-    let mut models = Vec::new();
-    for key in order.iter().take(64) {
-        if let Some(mut entry) = entries.remove(key) {
-            entry.efforts.sort_by_key(|e| {
-                EFFORT_ORDER
-                    .iter()
-                    .position(|&known| known == e.as_str())
-                    .unwrap_or(EFFORT_ORDER.len())
-            });
-            models.push(json!({
-                "id": entry.id,
-                "label": entry.label,
-                "effort_options": entry.efforts,
-                "default_effort": entry.default_effort,
-                "raw_ids": entry.raw_ids,
-            }));
-        }
-    }
-
-    json!({
-        "models": models,
-        "truncated": order.len() > 64,
-    })
-}
-
 fn models_cache_path(config: &Config) -> PathBuf {
     config.dir.join("account-status").join("agy-models.json")
 }
@@ -419,50 +302,66 @@ pub(crate) fn has_models_cache(config: &Config) -> bool {
     cached_models_json(config).is_some()
 }
 
-/// Read the cached `agy models` catalog from disk without spawning `agy`.
-pub(crate) fn cached_models_json(config: &Config) -> Option<Value> {
-    let mut cached = read_models_cache(&models_cache_path(config))?;
-    cached["catalog"]["models"]
-        .as_array()
-        .filter(|arr| !arr.is_empty())?;
-    Some(cached["catalog"].take())
+// A file timestamp is presentation evidence only. Full account listings
+// must not parse a model cache or invoke the binary to draw an adapter card.
+pub(super) fn cache_modified(config: &Config) -> Option<u64> {
+    let meta = fs::symlink_metadata(models_cache_path(config)).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > CACHE_MAX_BYTES {
+        return None;
+    }
+    let at = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    (at > 0 && at <= inspection::now()).then_some(at)
 }
 
-/// Read the cached `agy models` catalog, refreshing via `<agy> models` if missing or stale (>10m).
+fn cached_projection(mut cached: Value, now: u64) -> Option<Value> {
+    let at = cached["cached_at"].as_u64().filter(|&t| t > 0 && t <= now);
+    let mut catalog = cached.get_mut("catalog")?.take();
+    let models = catalog.get_mut("models")?.as_array_mut()?;
+    if models.is_empty() {
+        return None;
+    }
+    if models.len() > 64 {
+        models.truncate(64);
+        catalog["truncated"] = json!(true);
+    }
+    catalog["model_catalog_source"] = json!("cache");
+    catalog["catalog_at"] = json!(at);
+    catalog["catalog_stale"] = json!(at.is_none_or(|t| now - t >= MODELS_CACHE_TTL_SECS));
+    Some(catalog)
+}
+
+/// Read the cached `agy models` catalog from disk without spawning `agy`.
+pub(crate) fn cached_models_json(config: &Config) -> Option<Value> {
+    cached_projection(
+        read_models_cache(&models_cache_path(config))?,
+        inspection::now(),
+    )
+}
+
+/// Refresh the machine catalog on demand. A stale copy can answer an
+/// unsuccessful refresh but must retain its age and source.
 pub(crate) fn models(config: &Config) -> Value {
     let cache_path = models_cache_path(config);
-    let cached = read_models_cache(&cache_path).unwrap_or(Value::Null);
     let now = inspection::now();
-    if cached["cached_at"]
-        .as_u64()
-        .is_some_and(|at| now.saturating_sub(at) < MODELS_CACHE_TTL_SECS)
-        && cached["catalog"]["models"].is_array()
-    {
-        return cached["catalog"].clone();
+    let cached = read_models_cache(&cache_path).and_then(|v| cached_projection(v, now));
+    if let Some(catalog) = cached.as_ref().filter(|v| v["catalog_stale"] == false) {
+        return catalog.clone();
     }
-    let Some(program) = executable() else {
-        return if cached["catalog"]["models"].is_array() {
-            cached["catalog"].clone()
-        } else {
-            json!({"models": [], "truncated": false})
-        };
+    let refresh = executable()
+        .and_then(|program| capture_agy(&program, &["models"], COMMAND_TIMEOUT_SECS).ok());
+    let Some((true, stdout, _)) = refresh else {
+        return cached.unwrap_or_else(|| {
+            json!({"models": [], "truncated": false,
+            "model_catalog_source":"unavailable","catalog_at":null,"catalog_stale":true})
+        });
     };
-    let Ok((exit_ok, stdout, _)) = capture_agy(&program, &["models"], COMMAND_TIMEOUT_SECS) else {
-        return if cached["catalog"]["models"].is_array() {
-            cached["catalog"].clone()
-        } else {
-            json!({"models": [], "truncated": false})
-        };
-    };
-    if !exit_ok {
-        return if cached["catalog"]["models"].is_array() {
-            cached["catalog"].clone()
-        } else {
-            json!({"models": [], "truncated": false})
-        };
-    }
     let text = String::from_utf8_lossy(&stdout);
-    let catalog = parse_models_output(&text);
+    let mut catalog = parse_models_output(&text);
     if catalog["models"]
         .as_array()
         .is_some_and(|arr| !arr.is_empty())
@@ -478,38 +377,40 @@ pub(crate) fn models(config: &Config) -> Value {
             }
         }
     }
+    catalog["model_catalog_source"] = json!("agy");
+    catalog["catalog_at"] = json!(now);
+    catalog["catalog_stale"] = json!(false);
     catalog
-}
-
-/// Resolve a saved model/effort pair to an exact CLI `--model` identifier accepted by `agy`.
-pub(crate) fn resolve_cli_model(model: &str, effort: &str, catalog: Option<&Value>) -> String {
-    if let Some(entries) = catalog.and_then(|c| c["models"].as_array()) {
-        if let Some(entry) = entries.iter().find(|e| e["id"].as_str() == Some(model)) {
-            let chosen_effort = if !effort.is_empty() {
-                effort
-            } else {
-                entry["default_effort"].as_str().unwrap_or("")
-            };
-            if let Some(raw) = entry["raw_ids"][chosen_effort].as_str() {
-                if !raw.is_empty() {
-                    return raw.to_owned();
-                }
-            }
-        }
-    }
-    if !effort.is_empty()
-        && !EFFORT_ORDER
-            .iter()
-            .any(|known| model.ends_with(&format!("-{known}")))
-    {
-        return format!("{model}-{effort}");
-    }
-    model.to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_recent_machine_snapshot_can_avoid_refresh() {
+        let cache = |at| {
+            cached_projection(
+                json!({"cached_at":at, "catalog":{"models":[{"id":"local"}]}}),
+                1_000,
+            )
+            .unwrap()
+        };
+        assert_eq!(cache(401)["catalog_stale"], false);
+        assert_eq!(cache(400)["catalog_stale"], true);
+        assert_eq!(cache(400)["catalog_at"], 400);
+        assert_eq!(cache(400)["model_catalog_source"], "cache");
+        for at in [0, 1001] {
+            assert_eq!(cache(at)["catalog_stale"], true);
+            assert!(cache(at)["catalog_at"].is_null());
+        }
+        let rows = vec![json!({"id":"fixture"}); 65];
+        let legacy = cached_projection(json!({"catalog":{"models":rows}}), 1_000).unwrap();
+        assert_eq!(legacy["models"].as_array().unwrap().len(), 64);
+        assert_eq!(legacy["truncated"], true);
+        assert_eq!(legacy["catalog_stale"], true);
+        assert!(cached_projection(json!({"catalog":{"models":[]}}), 1000).is_none());
+    }
 
     #[test]
     fn a_valid_prefix_cannot_hide_oversized_machine_catalogs() {

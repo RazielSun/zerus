@@ -4,6 +4,7 @@
 //! (tray/src/AccountsPage.cpp) and the Overview's hidden-card rule
 //! (tray/src/DashboardPage.cpp:348-350). When the reads run is decided in
 //! [`super::schedule`].
+mod adapters;
 use super::usage::{self, Identity, Usage};
 use super::{flag, items, number, text, FleetEntry};
 use crate::paths::{self, Style};
@@ -115,6 +116,9 @@ pub enum MemberState {
 /// A machine that keeps agent accounts.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Host {
+    /// Last catalog evidence, scoped to this computer and display only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_status: Option<adapters::Inventory>,
     pub computer: ComputerId,
     pub name: String,
     /// `"<host> (this machine)"` for this computer (machineChoice, AccountsPage.cpp:178).
@@ -355,6 +359,7 @@ fn account_fleet(fleet: &[FleetEntry]) -> impl Iterator<Item = &FleetEntry> {
 pub fn hosts(fleet: &[FleetEntry]) -> Vec<Host> {
     account_fleet(fleet)
         .map(|entry| Host {
+            provider_status: None,
             computer: entry.computer.clone(),
             name: entry.name(),
             label: if entry.computer.is_local() {
@@ -1399,12 +1404,12 @@ fn listed_profiles<'a>(
     data: &'a Value,
     field: &'a str,
     state: &'a AccountsState,
-) -> impl Iterator<Item = Profile> + 'a {
+) -> impl Iterator<Item = (&'a Value, Profile)> + 'a {
     items(data, field)
         .iter()
         .take(PROFILES_PER_HOST)
         .filter(move |raw| launchable(entry, &text(raw, "provider")))
-        .map(move |raw| profile(entry, raw, state))
+        .map(move |raw| (raw, profile(entry, raw, state)))
 }
 
 /// Token facts already identify a profile. Its catalog label is useful even
@@ -1424,7 +1429,7 @@ pub fn token_accounts(
         if let Some(slot) = state.catalogs.get(&entry.computer) {
             catalog_loading |= slot.pending;
             if let Some(data) = &slot.data {
-                all.extend(listed_profiles(entry, data, "profiles", state));
+                all.extend(listed_profiles(entry, data, "profiles", state).map(|(_, p)| p));
             }
         }
     }
@@ -1443,27 +1448,31 @@ pub fn project(
     state: &AccountsState,
     display: &mut AccountsDisplay,
 ) -> AccountsView {
-    let hosts = hosts(fleet);
+    let mut hosts = hosts(fleet);
     let mut all = Vec::new();
     let mut evidence = Vec::new();
     let mut evidence_complete = true;
-    for entry in account_fleet(fleet) {
-        let Some(data) = state
-            .catalogs
-            .get(&entry.computer)
-            .and_then(|slot| slot.data.as_ref())
-        else {
+    for (entry, host) in account_fleet(fleet).zip(&mut hosts) {
+        let Some(slot) = state.catalogs.get(&entry.computer) else {
             continue;
         };
+        let Some(data) = slot.data.as_ref() else {
+            continue;
+        };
+        let mut inventory = adapters::Inventory::project(entry, data, slot.error.is_some());
         evidence_complete &= data.get("removed_profiles").is_some_and(Value::is_array)
             && ["profiles", "removed_profiles"]
                 .iter()
                 .all(|field| items(data, field).len() <= PROFILES_PER_HOST);
-        for p in listed_profiles(entry, data, "profiles", state) {
+        for (raw, p) in listed_profiles(entry, data, "profiles", state) {
+            inventory.observe(&p, raw);
             evidence.push(p.clone());
             all.push(p);
         }
-        evidence.extend(listed_profiles(entry, data, "removed_profiles", state));
+        if inventory.reported || !inventory.providers.is_empty() {
+            host.provider_status = Some(inventory);
+        }
+        evidence.extend(listed_profiles(entry, data, "removed_profiles", state).map(|(_, p)| p));
     }
     // pendingAccounts (AccountsPage.cpp:419-433).
     let mut pending = hosts
@@ -1602,6 +1611,48 @@ mod tests {
             );
         }
         state
+    }
+
+    #[test]
+    fn host_adapters_only_use_their_own_current_bounded_catalog() {
+        let mut state = loaded();
+        let data = |major| {
+            json!({
+                "provider_adapters":{"schema":1,"adapters":{"provider.grok":{"acp":{"major":major,"minor":1}}}},
+                "agent_setup":{"cursor":{"installed":true},"qwen":{"installed":true,"enabled":false}},
+                "profiles":[
+                    {"id":"native-grok","provider":"cursor","installed":false,"home":"private-canary"},
+                    {"id":"native-cursor","provider":"cursor","installed":true},
+                    {"id":"native-agy","provider":"agy","installed":true},
+                    {"id":"native-opencode","provider":"opencode","installed":true,
+                     "model_catalog_source":"cache","catalog_at":1700000000.0}
+                ]
+            })
+        };
+        state.catalogs.get_mut(&ComputerId::from("")).unwrap().data = Some(data(1));
+        let peer = state.catalogs.get_mut(&ComputerId::from("studio")).unwrap();
+        peer.data = Some(data(0));
+        peer.error = Some("private-canary".into());
+        let view = project(
+            &[entry("", "live", 0), entry("studio", "live", 0)],
+            &state,
+            &mut AccountsDisplay::default(),
+        );
+        let local = json!(view.hosts[0].provider_status);
+        assert_eq!(local["reported"], true);
+        let rows = &local["providers"];
+        assert_eq!(rows["grok"]["contracts"]["acp"]["minor"], 1);
+        assert_eq!(rows["grok"]["installed"], false);
+        assert_eq!(rows["cursor"]["installed"], true);
+        assert_eq!(rows["qwen"]["enabled"], false);
+        assert_eq!(rows["agy"]["blocked"], true);
+        assert_eq!(rows["opencode"]["catalog"][0], "cache");
+        assert!(!local.to_string().contains("private-canary"));
+        let peer = json!(view.hosts[1].provider_status);
+        assert_eq!(peer["reported"], false);
+        assert_eq!(peer["stale"], true);
+        assert!(peer["providers"]["grok"]["contracts"].is_null());
+        assert!(!peer.to_string().contains("private-canary"));
     }
 
     #[test]

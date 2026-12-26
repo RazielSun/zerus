@@ -52,6 +52,7 @@ it("starts from an explicit idle inspection and resumes an interrupted report", 
     .mockResolvedValueOnce({ ...paused, status: "complete", reason: null, token: "c".repeat(64) });
   click("Check saved report");
   await wait("Start report");
+  expect(host.textContent).not.toContain("All 16 report slots");
   click("Start report");
   await wait("Interrupted");
   expect(host.textContent).toContain("Entries read: 256, pages: 2");
@@ -76,6 +77,7 @@ it("requires a fresh confirmation for each replacement and keeps foreign results
   expect(button("Pause report")).toBeUndefined();
   click("Refresh report");
   await wait("A different report");
+  expect(host.textContent).toContain("All 16 report slots are in use");
   expect(host.querySelector("dd")).toBeNull();
   expect(host.textContent).not.toContain(token);
   click("New report…");

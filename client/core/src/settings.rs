@@ -12,6 +12,7 @@ mod extension_profiles;
 pub mod geometry;
 mod upgrade;
 pub use capture::{CapturedQt, CapturedSettings};
+pub use extension_profiles::ExtensionPackageRef;
 mod imports;
 mod legacy_projects;
 pub use legacy_projects::Record as LegacyProjectImport;

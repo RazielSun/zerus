@@ -5,6 +5,7 @@ use super::super::*;
 use super::providers;
 use super::service::{connect, ensure_started, version_at_least, Service, Unavailable, MINIMUM};
 use super::shortlist;
+use crate::providers::service_catalog::{self, Candidates};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::process::Command;
@@ -109,23 +110,23 @@ fn entry(model: &Value, labels: &HashMap<String, String>) -> Option<Value> {
     ))
 }
 
-/// Every enabled model with a valid identity, allowlisted, in service order.
+fn model_list(
+    models: &Value,
+    default: &Value,
+    labels: &HashMap<String, String>,
+) -> (Vec<Value>, bool) {
+    let mut rows = models["data"].as_array().into_iter().flatten().filter_map(|m| entry(m, labels));
+    let options = (service_catalog::OPENCODE.list)(Candidates {
+        rows: &mut rows,
+        selected: entry(&default["data"], labels),
+        limit: MAX_FULL,
+    });
+    (options.rows, options.truncated)
+}
+
+#[cfg(test)]
 pub(super) fn project_all(models: &Value, labels: &HashMap<String, String>) -> (Vec<Value>, bool) {
-    let mut rows = Vec::new();
-    let mut seen = HashSet::new();
-    for model in models["data"].as_array().into_iter().flatten() {
-        let Some(row) = entry(model, labels) else {
-            continue;
-        };
-        if !seen.insert(row["value"].as_str().unwrap_or_default().to_owned()) {
-            continue;
-        }
-        if rows.len() == MAX_FULL {
-            return (rows, true);
-        }
-        rows.push(row);
-    }
-    (rows, false)
+    model_list(models, &Value::Null, labels)
 }
 
 pub(super) struct Snapshot {
@@ -138,29 +139,6 @@ pub(super) struct Snapshot {
     pub loaded: bool,
 }
 
-/// The default model is always offered: past the bound its allowlisted row,
-/// built from the default response, replaces the last row. Returns whether a
-/// listed row was dropped for it.
-fn include_selected(
-    rows: &mut Vec<Value>,
-    default: &Value,
-    selected: &str,
-    labels: &HashMap<String, String>,
-) -> bool {
-    if selected.is_empty() || rows.iter().any(|row| row["value"] == selected) {
-        return false;
-    }
-    let Some(row) = entry(&default["data"], labels) else {
-        return false;
-    };
-    let dropped = rows.len() >= MAX_FULL;
-    if dropped {
-        rows.pop();
-    }
-    rows.push(row);
-    dropped
-}
-
 pub(super) fn snapshot_from(
     providers: &Value,
     models: &Value,
@@ -168,7 +146,7 @@ pub(super) fn snapshot_from(
     integrations: Option<&Value>,
 ) -> Snapshot {
     let labels = providers::labels(providers);
-    let (mut rows, mut models_truncated) = project_all(models, &labels);
+    let (rows, models_truncated) = model_list(models, default, &labels);
     let selected = match (
         default["data"]["providerID"].as_str(),
         default["data"]["id"].as_str(),
@@ -176,7 +154,6 @@ pub(super) fn snapshot_from(
         (Some(p), Some(m)) => model_value(p, m).unwrap_or_default(),
         _ => String::new(),
     };
-    models_truncated |= include_selected(&mut rows, default, &selected, &labels);
     let (provider_rows, providers_truncated) = providers::project(providers, integrations, &rows);
     Snapshot {
         models: rows,

@@ -135,7 +135,7 @@ it("computes a localized rate only from observed outcomes regardless of group na
   expect(read).toHaveBeenCalledOnce();
   for (const [successes, failures, expected] of [
     [2, 1, "33.3%"], [7, 2, "22.2%"], [3, 0, "0.0%"], [0, 2, "100.0%"], [15, 1, "6.3%"],
-    [0, 0, "Unavailable"],
+    [0, 0, "No data"],
   ] as const) {
     update(activityHistogram(successes + failures + 7, i =>
       i < successes ? "PostToolUse" : i < successes + failures ? "PostToolUseFailure" : "PreToolUse"));
@@ -145,11 +145,11 @@ it("computes a localized rate only from observed outcomes regardless of group na
   expect(outcomes()).toEqual(["0.0%", "256", "0"]);
   expect(host.textContent).toContain("Last 256 entries only");
   update({ byKind: new Map(), total: 0, truncated: false });
-  expect(outcomes()).toEqual(["Unavailable", "0", "0"]);
+  expect(outcomes()).toEqual(["No data", "0", "0"]);
   chooseDropdown(picker()!, bars.id);
   expect(values()).toEqual([]);
   chooseDropdown(picker()!, rate.id);
-  expect(outcomes()).toEqual(["Unavailable", "0", "0"]);
+  expect(outcomes()).toEqual(["No data", "0", "0"]);
   update(undefined);
   expect(host.querySelector(".icard")).toBeNull();
 });

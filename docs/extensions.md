@@ -13,6 +13,10 @@ permissions and operations. Separately, people can install local JSON
 packages that select existing Overview metrics and session views. Zerus never executes
 package code.
 
+For safety decisions and private reporting see [Extension incidents](extension-incidents.md).
+For operator checks see [Fleet comparison](extension-fleet.md) and
+[Public launch qualification](../catalog/QUALIFICATION.md).
+
 ## What a person can change
 
 Open **Settings → Extensions**, or choose **Manage extensions** in
@@ -351,7 +355,9 @@ When you accept an update from a signed, numbered edition that withdraws
 your current copy, Zerus saves its warning with the rollback copy. This
 also applies to a confirmed key transition. A saved warning follows the
 exact copy through rollback, closure, expiry and restart. It is shown
-before rollback and before enabling the copy. You can still proceed.
+before rollback and before enabling the copy. You can still proceed
+unless an independent [safety decision](extension-incidents.md) blocks
+that exact copy.
 No notice silently enables, disables, restores or removes anything.
 
 The package store retains only the digest and withdrawal edition for
@@ -1084,10 +1090,10 @@ before applying to keep your original groups.
 The live card shows the successful and failed outcome counts alongside
 the percentage of failures among those outcomes. Seven successes and
 two failures give 22.2%, regardless of how many starts or other events
-appear in the window. The card reports **Unavailable** when there are
+appear in the window. The card reports **No data** when there are
 no outcomes, including in an empty verified window. The same 256-position
-limit and coverage warning apply. Retained reports still provide counts
-separately. There is no automatic history read.
+limit and coverage warning apply. Retained counts and saved jobs also show this
+rate for the counted outcomes. There is no automatic history read.
 
 For an installed unsigned package, use **Edit groups…** on its row. Zerus suggests
 the next patch version when possible and keeps the package ID. Changing
@@ -1129,16 +1135,15 @@ Open **Saved history report** on either local Activity card and choose
 4. Choose **New report…** and review the replacement before starting
    over. A changed history or a retention gap can require a new report.
 
-One extension report is shared across both cards and all sessions on
-this computer. A different package, run or unpinned CLI report occupies
-the same slot. The card shows only whether that slot is occupied and
-active. A running report cannot be replaced. A stale confirmation requires
-another check. The earlier saved snapshot and the general CLI summary
-have their own storage.
-
-Closing the panel stops progress updates. An admitted batch can still
-finish on the computer. Changing the package or session clears the view
-and ignores late results. For command details see
+The desktop uses `activity-package-jobs-v2` for 16 bounded local report
+slots. Each saved job is bound to the exact session, run, conversation
+and package fingerprint. Both cards can use that package's report.
+A matching older pinned report can resume in place. The general CLI
+summary and earlier manual snapshots have separate storage.
+Closing a panel stops UI progress. Revoking the grant cancels an active
+reader. Already committed pages can survive cancellation. On a remote
+selection use the owning computer, even if the current window is empty.
+See [Activity extensions](activity-extensions.md) and
 [desktop report controls](analytics.md#desktop-report-controls).
 
 ### Notices and diagnostics
@@ -1542,6 +1547,9 @@ creates no permanent live subscription. Untrusted processors, a general
 background event feed and automated actions remain out of scope.
 
 ## Provider contracts on the owning computer
+
+See the [adapter inventory and host matrix](provider-extensions.md) for
+catalog routing, cache provenance and per-computer capabilities.
 
 The [desktop inventory](../client/src/extensions/provider-adapters.json)
 describes the adapter capabilities shipped with the source build.

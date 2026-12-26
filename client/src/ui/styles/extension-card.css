@@ -115,9 +115,19 @@
   .extension-identity { margin-bottom: 9px; color: var(--z-color-muted); }
   .extension-identity code { color: var(--z-color-text-2); user-select: text; }
   .extension-location { color: var(--extension-ink); }
-  .adapter-info dl { display: grid; grid-template-columns: minmax(0, 28%) 1fr; gap: 8px 14px; margin: 0; }
-  .adapter-info dt { color: var(--z-color-text); font-weight: 500; }
-  .adapter-info dd { margin: 0; }
+  .adapter-hosts {
+    background: var(--z-color-surface);
+    border: 1px solid var(--z-color-border);
+    border-radius: var(--z-radius-md);
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .adapter-hosts .adapter-location { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+  .adapter-location .set-select { flex: 1; min-width: min(100%, 140px); max-width: 100%; }
+  .adapter-hosts p { margin: 0; }
+  .adapter-info dl, .adapter-hosts dl { display: grid; grid-template-columns: minmax(0, 28%) 1fr; gap: 8px 14px; margin: 0; }
+  .adapter-info dt, .adapter-hosts dt { color: var(--z-color-text); font-weight: 500; }
+  .adapter-info dd, .adapter-hosts dd { margin: 0; }
   .extension-panel .set-actions { padding: 12px 0 0; }
   .extension-card .pkg-details summary {
     display: flex;
@@ -155,7 +165,7 @@
     .extension-summary { grid-area: 2 / 1 / 3 / -1; }
     .extension-control { justify-content: space-between; padding: 0 12px 8px; }
     .extension-panel, .extension-card > .extension-option, .extension-card > .set-actions { margin-inline: 12px; }
-    .adapter-info dl { grid-template-columns: 1fr; gap: 3px; }
-    .adapter-info dd { margin-bottom: 5px; }
+    .adapter-info dl, .adapter-hosts dl { grid-template-columns: 1fr; gap: 3px; }
+    .adapter-info dd, .adapter-hosts dd { margin-bottom: 5px; }
   }
 }
