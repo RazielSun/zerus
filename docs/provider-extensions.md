@@ -87,6 +87,45 @@ identity, account and permission integration in the host.
 
 ## Acceptance
 
+### Offline upgrade
+
+Use Python 3.11 or later, tmux and two trusted, standalone Unix `hgs`
+executables. Choose a legacy build with account model defaults and session
+IDs from before the host inventory was added. Choose a candidate whose
+registrations match the desktop inventory in this checkout. Supply absolute
+paths. Neither executable needs to be installed.
+
+```sh
+python3 -B tests/qualify_provider_upgrade.py \
+  --legacy /path/to/legacy/hgs --candidate /path/to/candidate/hgs
+```
+
+The [fixture](../tests/qualify_provider_upgrade.py) uses a temporary home,
+private account directories, an isolated tmux socket and synthetic providers.
+It replaces only the copied CLI inside the fixture. The legacy and current
+executables use the same test state. The workflow checks the following.
+
+1. List two accounts with disjoint model catalogs. Confirm that the legacy
+   listing lacks the adapter inventory. Start a synthetic Codex session with
+   a selected account, model and reasoning effort. Send a unique first turn.
+2. Replace the CLI while the child is active. Verify every reported adapter
+   and version against the checked-in inventory. A scoped account listing
+   must still omit the host inventory. Check the OpenCode home cache and
+   refusal of a foreign location with the service stopped. Check a fresh
+   Antigravity catalog, cache reuse and stale fallback after a failed refresh.
+   The Antigravity launch preview remains off.
+3. Send another turn to the running agent. Check its PID, supervisor and run.
+   Change both defaults, pause and explicitly resume the same session.
+   The new run must keep the original account directory, model, effort,
+   session and conversation. Compare all three turns in the agent transcript
+   and in the host's public event history.
+
+Exit zero emits a JSON report with both CLI versions and executable SHA-256
+digests. Keep it with the platform and candidate source identity. A failed
+check produces no success report.
+
+### Additional release checks
+
 1. Compare a current CLI, one without inventory and one with an older slot
    minor. Check missing and malformed replies, an offline computer and a
    removed selection. Opening cards or switching computers must cause zero
@@ -98,5 +137,6 @@ identity, account and permission integration in the host.
    process identity. Update the desktop and CLI with the session active.
    Verify continuity without restarting its native process. Separately
    resume a stopped fixture and compare its account, model and history.
-   Keep authenticated runs opt-in. Snapshot tests alone cannot establish
-   native continuity across releases.
+   Keep authenticated runs opt-in. The offline exercise covers the CLI
+   handoff and synthetic agents. Real provider behavior, a live OpenCode
+   service, GUI replacement and mixed physical hosts need separate evidence.

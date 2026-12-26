@@ -7,6 +7,34 @@ report compares the package requirements of one exported
 It grants no authority to install, enable, disable, roll back or remove
 packages on another device.
 
+## Compare in Settings
+
+Open **Settings → Extensions → Devices**. Choose a saved profile that
+includes packages or open an exported profile. **Compare packages**
+reads this computer's package inventory. Expand a device to compare
+the requested and installed versions, permissions, fingerprints,
+publisher pins and rollback information. A change to the selected
+profile or the local package revision requires a new comparison.
+
+To compare several desktops, use **Export this device** on each one.
+Enter a unique alias and choose a private location. The native picker
+rechecks the package revision before saving. Transfer the files through
+a trusted channel. On the reviewing computer choose **Open snapshots**
+and select one of the following inputs.
+
+- Individual JSON snapshots from the last hour. Zerus groups them under
+  `imported`. Only the selected devices appear in this comparison.
+- One [roster file](#collect-one-snapshot-per-desktop) with an explicit
+  age limit, groups and optional publisher pins. Include expected devices
+  without snapshots to see missing observations.
+
+Choose a group of up to 16 devices for a pilot preview. Counts apply
+to the visible page. The panel retains the selected file contents only
+while open. Reopen files to read newer contents. **Clear files** returns
+to the saved profile and this computer. The desktop and CLI use the
+same native comparison. Neither authenticates device aliases, contacts
+other computers or applies a change.
+
 ## Collect one snapshot per desktop
 
 In **Settings → Extensions → Profiles**, export one schema 2 profile
@@ -123,6 +151,12 @@ rollback state. `incidentCheckedAt` is the latest local admission time,
 not evidence that a remote feed is current. No incident policy is reported
 as null. A withdrawal places the device on hold for manual review.
 A mandatory block must be resolved through the incident process.
+When the publisher has withdrawn the exact rollback copy, current
+exporters include `rollbackWithdrawn: true`. The installed copy can
+still match. Absence of the field means no such advice was reported.
+Older exporters did not check this condition. Recollect with a current
+exporter before reviewing a rollback. A strict older reader may put a
+snapshot with this field on hold as unsupported.
 
 Personal preferences and extra packages remain untouched. This comparison
 cannot certify layout support, source URLs, change permissions, or the

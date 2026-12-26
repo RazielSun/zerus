@@ -157,16 +157,40 @@ class Delivery(unittest.TestCase):
         record.update(main=self.main, catalogSha256=self.args.expect_sha256,
                       publisherKey=self.args.key, sequence=self.args.sequence,
                       issuedAt=self.args.issued_at, expiresAt=self.args.expires_at)
-        path = self.args.evidence.parent / "review.json"
-        path.write_text(json.dumps(record))
+        path = self.args.evidence.parent.resolve() / "review.json"
         self.args.public_qualification = path
-        self.args.expect_qualification_sha256 = publish.digest(path.read_bytes())
+        self.args.expect_qualification_sha256 = test_qualification.bundle(path, record)
         return path
 
     def test_public_release_pins_pilot_evidence(self):
         self.qualify()
         outcome = publish.run(self.repo, self.args)
         self.assertEqual(outcome["qualificationSha256"], self.args.expect_qualification_sha256)
+
+    def test_artifact_missing_before_signing_leaves_no_reservation(self):
+        path = self.qualify()
+        pin = review.document(path)["evidence"]["independentReviewer"]
+        (path.parent / "artifacts" / pin).unlink()
+        with self.assertRaisesRegex(ValueError, "independentReviewer"):
+            publish.run(self.repo, self.args)
+        self.assertFalse(self.args.evidence.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_artifact_changed_after_intent_withholds_delivery(self):
+        path = self.qualify()
+        pin = review.document(path)["trials"]["partition"]["evidence"]
+        original = publish.store
+
+        def mutate(target, content):
+            original(target, content)
+            if target.name == "publishing.json":
+                (path.parent / "artifacts" / pin).write_bytes(b"edited")
+
+        with patch.object(publish, "store", mutate), patch.object(publish, "send") as send:
+            with self.assertRaisesRegex(ValueError, "partition.evidence"):
+                publish.run(self.repo, self.args)
+            send.assert_not_called()
+        self.assertTrue((self.args.evidence / "signed.json").exists())
 
     def test_qualification_lost_after_signing_withholds_delivery(self):
         path = self.qualify()

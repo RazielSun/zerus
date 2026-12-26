@@ -26,23 +26,52 @@ version, replacement and any outstanding blocks.
 
 ## Collect evidence
 
-Run from a trusted checkout. Keep evidence outside the checkout in a
-private directory. Generate a template with no pre-approved controls.
+Run from a trusted checkout on Linux or macOS. Give the
+[participant brief](PILOT.md) to the external authors and independent
+reviewer. The independent pilot and owner approval remain pending.
+Keep the evidence bundle separate from the checkout, the distributor
+and the publication run directory. Choose a new absolute `PRIVATE`
+directory under an existing trusted parent. Use its physical path,
+including on macOS where `/tmp` can be a symbolic link.
 
 ```sh
-python3 -B catalog/qualification.py --template > "$PRIVATE/trial.json"
-python3 -B catalog/qualification.py --check "$PRIVATE/trial.json"
+(
+  set -eu
+  umask 077
+  mkdir -m 700 "$PRIVATE"
+  mkdir -m 700 "$PRIVATE/artifacts"
+  python3 -B catalog/qualification.py --template > "$PRIVATE/trial.json"
+  python3 -B catalog/qualification.py --check "$PRIVATE/trial.json"
+)
 ```
+
+The empty template intentionally exits 1. Stop if directory creation
+fails. Keep the report and all artifacts owner-only (0600) and both
+directories private (0700). The report limit is 64 KiB. No path
+component may be a symlink. Multiple hard links, nonregular files and
+parent traversal are refused. Machines without the required POSIX
+descriptor operations cannot admit a public run. Windows remains part
+of the device trial.
 
 Record the exact upstream main commit, unsigned catalog SHA-256, trusted
 publisher public key, edition number, edition validity (`issuedAt`,
 `expiresAt`), independent approval window (`reviewedAt`,
 `approvalExpiresAt`) in Unix seconds and the
-agreed support response time in minutes. Enter the SHA-256 of each reviewed
-artifact under its corresponding evidence key. A single report can cover
-several controls. The checker validates the shape, pin format, limits and
-consistency. The operator must independently verify artifact contents,
-participant independence, device identities, provenance and owner approval.
+agreed support response time in minutes. For each of the 27 controls and
+three trial entries, store the exact reviewed bytes in
+`$PRIVATE/artifacts/<sha256>` with no filename extension. Put that
+lowercase 64-character SHA-256 in `evidence.<control>` or
+`trials.<trial>.evidence`. Hash the whole file, including line endings.
+One reviewed report may cover multiple fields. Keep source captures in
+the restricted case system and use concise redacted evidence here.
+
+Each check reads up to 8 MiB per distinct artifact in 64 KiB chunks.
+Empty files fail. The checker opens only the referenced digests, verifies
+the bytes and checks the file identities again. Freeze the bundle during
+review and release. A local check can detect changes during or between
+reads but cannot lock out another writer after it returns. The operator
+must independently verify contents, participant independence, device
+identities, provenance and owner approval.
 
 1. Recruit a new external author, a separate reviewer and a user. On clean
    profiles, create a package and an update requiring an additional grant.
@@ -85,6 +114,22 @@ unknown delivery automatically. Resume the restricted cohort first.
 
 The operator selects `decision` equal to `open` only after explicit approval.
 A report exits 0 when complete, 1 for a hold or 2 for invalid evidence.
+Read `ready`, `holds` and `artifacts` in the JSON reply. `required` and
+`verified` count fields, including fields sharing one file.
+`artifacts.failures` maps exact fields such as `evidence.externalAuthor`
+to a reason. The reply never includes supporting files, paths or their
+individual fingerprints. Keep the report digest and performance results
+in the restricted review system.
+
+| Reason | Next step |
+|---|---|
+| `invalidPin` | Obtain the reviewed whole-file fingerprint. |
+| `missing` | Restore the reviewed file under its exact digest. |
+| `notPrivate`, `unsafePath`, `unsafeFile`, `unreadableOrLinked` | Check ownership, modes, physical directories and file types. Use a private, standalone copy. |
+| `empty`, `oversize` | Obtain a complete bounded report and review the new bytes. |
+| `changed`, `digestMismatch` | Stop and investigate. Require fresh review for any changed bytes. |
+| `invalidRecord`, `unsupportedFilesystem` | Use the exact template and a supported evidence host. |
+
 The launch approver conveys the exact evidence file SHA-256 separately.
 For public delivery invoke `python3 -B catalog/public_publish.py` from trusted
 main with the [publication arguments](PUBLISH.md) and these two mandatory
@@ -94,9 +139,11 @@ options.
 --public-qualification "$PRIVATE/trial.json" --expect-qualification-sha256 APPROVED_REPORT_SHA
 ```
 
-The check runs before reserving a run, before signing and again before
-delivery including after syncing the delivery intent. Removing or changing the report stops a pending publication
-at the next check. A signed but withheld file remains in private evidence.
+The check rereads the report and supporting files before reserving a run,
+before signing and again before delivery, including after syncing the
+delivery intent. Removing or changing any required evidence stops a
+pending publication at the next check. A signed but withheld file remains
+in private evidence.
 This local check cannot recall a published edition. The service must
 control audience and stop in-flight releases independently. Keep public
 upload credentials restricted to the supervised invocation that requires

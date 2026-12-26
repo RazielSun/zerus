@@ -177,6 +177,13 @@ fn reserve_a_correction_for_every_open_case() {
     journal.validate().unwrap();
 }
 
+/// Validate a saved decision at admission time. An expired journal still
+/// governs installed packages until an authorized successor replaces it.
+pub fn verified_at(text: &str, operator: &str, reviewer: &str, checked_at: u64) -> bool {
+    SignedBulletin::parse(text, operator, reviewer)
+        .is_ok_and(|doc| doc.bulletin.is_current(checked_at))
+}
+
 impl SignedBulletin {
     pub fn parse(text: &str, operator: &str, reviewer: &str) -> Result<Self> {
         let item: Self = object(text)?;
