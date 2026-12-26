@@ -53,6 +53,35 @@ class SavedClientTests(unittest.TestCase):
         self.assertEqual(self.call("status"), identity)
         return identity
 
+    def test_details_read_the_saved_check_without_contact_or_authority(self):
+        identity = self.enroll()
+        details = self.call("details")
+        proof = details["checked"]
+        envelope = json.loads(self.first)
+        self.assertEqual(proof["digest"], sha256(self.first).hexdigest())
+        self.assertEqual(proof["issuedAt"], envelope["issuedAt"])
+        self.assertEqual(proof["expiresAt"], envelope["expiresAt"])
+        self.assertLessEqual(proof["issuedAt"], proof["verifiedAt"])
+        self.assertLess(proof["verifiedAt"], proof["expiresAt"])
+        self.assertEqual(details, dict(saved=identity, port=None, matches=None, publisherKey=None, checked=proof))
+
+        with Mirror(self.initial) as server:
+            config = server.connection(self.repo.bootstrap, self.author.key)
+            with rendezvous(self.home, config):
+                self.assertEqual(self.call("details"), dict(
+                    details, port=config["port"], matches=True, publisherKey=self.author.key,
+                ))
+                self.assertEqual(server.requests, [])
+                receipt = self.home / "test-repository" / "last-check.json"
+                receipt.unlink()
+                receipt.symlink_to(self.home / "untouched")
+                self.assertIsNone(self.call("details")["checked"])
+                self.assertEqual(self.call("preview")["revision"], identity["revision"])
+                self.assertIsNone(self.call("details")["checked"])
+                self.assertIsNone(self.call("forget", current=identity))
+                self.assertTrue(receipt.is_symlink())
+                self.assertFalse(receipt.exists())
+
     def test_restart_rotation_history_rollback_revocation_and_offline_forget(self):
         self.enroll()
         second = self.author.issue(tool_path(), 41)
@@ -64,6 +93,7 @@ class SavedClientTests(unittest.TestCase):
             view = self.call("recheck", source=self.source, saved=True)
             self.assertTrue(view["saved"])
             self.assertEqual(view["text"].encode(), second)
+            self.assertEqual(self.call("details")["checked"]["digest"], sha256(second).hexdigest())
             state = self.home / "test-repository" / "state.json"
             before = state.stat()
             self.assertEqual(self.call("preview"), view)
@@ -83,6 +113,7 @@ class SavedClientTests(unittest.TestCase):
         revoked = self.call("status")
         self.assertEqual(revoked["lastAccepted"], checkpoint["lastAccepted"])
         self.assertNotEqual(revoked["revision"], checkpoint["revision"])
+        self.assertIsNone(self.call("details")["checked"])
         self.assertEqual(self.call("forget", current=checkpoint), {"error": "changed"})
         self.assertEqual(self.call("status"), revoked)
         self.assertIsNone(self.call("forget", current=revoked))
@@ -118,6 +149,7 @@ class SavedClientTests(unittest.TestCase):
             offer = self.call("candidate", **args)
             updated = self.call("recover", **args, edition=43, digest=offer["digest"])
             self.assertEqual((updated["source"], updated["lastAccepted"]), (source, 43))
+            self.assertEqual(self.call("details")["checked"]["digest"], offer["digest"])
             self.assertEqual(self.call("preview")["revision"], updated["revision"])
         self.assertEqual(self.call("status"), updated)
         self.assertEqual(self.call("forget", current=current), {"error": "changed"})
@@ -126,6 +158,9 @@ class SavedClientTests(unittest.TestCase):
         current = self.enroll()
         for root, key in [(Repository().bootstrap, self.author.key), (self.repo.bootstrap, Publisher().key)]:
             with Mirror(self.initial) as server, rendezvous(self.home, server.connection(root, key)):
+                details = self.call("details")
+                self.assertIs(details["matches"], False)
+                self.assertIsNone(details["publisherKey"])
                 self.assertEqual(self.call("preview"), {"error": "changed"})
                 self.assertEqual(server.requests, [])
         self.assertEqual(self.call("status"), current)

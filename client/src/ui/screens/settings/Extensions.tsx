@@ -25,6 +25,7 @@ import { ExtensionCatalog } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
 import { ExtensionPublishers } from "./ExtensionPublishers";
+import { ExtensionSources } from "./ExtensionSources";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -140,10 +141,11 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter | "publishers">("all");
+  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources">("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
   const publishing = () => filter() === "publishers";
-  const managing = () => !publishing() && filter() !== "catalog";
+  const sources = () => filter() === "sources";
+  const managing = () => !publishing() && !sources() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
@@ -253,7 +255,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const noMatches = () => {
     const key = filter();
-    return key !== "publishers" && !counts()[key];
+    return key !== "publishers" && key !== "sources" && !counts()[key];
   };
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
   // Match local tools without inflating the listing count or opening them.
@@ -281,6 +283,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     reset();
     setPublisherQuery("");
     if (destination.anchor === "extension-publishers") setFilter("publishers");
+    if (destination.anchor === "extension-sources") setFilter("sources");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
@@ -288,6 +291,19 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     setExpanded(option ? extensionOptions[option].owner : destination.anchor);
   }));
   let tools!: HTMLDivElement;
+  function browse(view: "bundled" | "file" | "import") {
+    claimReview();
+    batch(() => { setQuery(""); setFilter("catalog"); });
+    queueMicrotask(() => {
+      if (!tools.isConnected || filter() !== "catalog") return;
+      const root = tools.parentElement;
+      const picker = root?.querySelector<HTMLDetailsElement>(".ec-import");
+      if (view === "import" && picker) picker.open = true;
+      const target = view === "import" ? picker?.querySelector("summary") :
+        root?.querySelector<HTMLElement>(view === "bundled" ? ".ec-card[data-kind]" : ".ec-file");
+      target?.focus();
+    });
+  }
   const focusFirst = () => {
     const root = tools.parentElement;
     if (publishing()) {
@@ -334,10 +350,16 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               data-setting="extension-publishers" onClick={() => { claimReview(); setFilter("publishers"); }}>
               <Icon name="users" size={17} />{tr("Publishers")}
             </button>
+            <button type="button" aria-pressed={sources()} data-area="sources"
+              data-setting="extension-sources" onClick={() => { if (!sources()) { claimReview(); setFilter("sources"); } }}>
+              <Icon name="hard-drive" size={17} />{tr("Sources")}
+            </button>
           </div>
-          <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
-            value={publishing() ? publisherQuery() : query()}
-            onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
+          <Show when={!sources()}>
+            <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
+              value={publishing() ? publisherQuery() : query()}
+              onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
+          </Show>
         </div>
         <div class="extension-filters" hidden={!managing()} role="group" aria-label={tr("Filter extensions")}>
           <For each={(Object.keys(filters) as Filter[]).filter(key => key !== "catalog")}>{key =>
@@ -349,6 +371,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       </div>
       <Show when={publishing()}>
         <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
+      </Show>
+      <Show when={sources()}>
+        <ExtensionSources source={source} browse={browse} />
       </Show>
       <Show when={expired() && !publishing()}>
         <p class="set-foot" role="status">{tr("Zerus closed the catalog because its validity period ended or the clock changed. Open a current edition.")}</p>

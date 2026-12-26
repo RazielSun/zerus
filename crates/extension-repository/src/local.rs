@@ -1,10 +1,25 @@
 //! The local descriptor supplies the live port. A saved binding identifies
 //! only the bootstrap and publisher key, independent of the test process.
-use crate::{storage, Client, Error, Replacement, Result, Review, Saved, State, MAX_CONNECTION};
+use crate::{
+    storage, Checked, Client, Error, Replacement, Result, Review, Saved, State, MAX_CONNECTION,
+};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
 use zerus_extension_contract::MAX_CATALOG_BYTES;
+
+/// A point-in-time comparison with the local descriptor. No reachability
+/// check, trusted key selection or update decision is implied.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Details {
+    pub saved: Option<Saved>,
+    pub port: Option<u16>,
+    pub matches: Option<bool>,
+    pub publisher_key: Option<String>,
+    pub checked: Option<Checked>,
+}
 
 impl State {
     fn saved(&self) -> Result<Saved> {
@@ -13,6 +28,13 @@ impl State {
             revision: self.revision()?,
             last_accepted: self.checkpoint().ok_or(Error::Storage)?.sequence,
         })
+    }
+
+    fn enroll_checked(&mut self, store: &Path, checked: Checked) -> Result<Saved> {
+        self.enroll(store)?;
+        let saved = self.saved()?;
+        checked.record(store, &saved);
+        Ok(saved)
     }
 }
 
@@ -59,15 +81,16 @@ impl Client {
 
     fn refresh_bound(home: &Path, store: &Path, expected: Option<(&str, bool)>) -> Result<Review> {
         let (client, writer, saved) = Self::begin(home, store, expected)?;
-        let review = if let Some(mut state) = saved {
-            let text = client.verify(&mut state, store)?;
-            client.review(text, true, state.revision()?, writer)
-        } else {
-            storage::private_directory(&client.cache).map_err(|_| Error::Unavailable)?;
-            let mut review = client.refresh()?;
-            review._store = Some(writer);
-            review
-        };
+        if let Some(mut state) = saved {
+            let (text, checked) = client.verify(&mut state, store)?;
+            let saved = state.saved()?;
+            client.check_live(home)?;
+            checked.record(store, &saved);
+            return Ok(client.review(text, true, saved.revision, writer));
+        }
+        storage::private_directory(&client.cache).map_err(|_| Error::Unavailable)?;
+        let mut review = client.refresh()?;
+        review._store = Some(writer);
         client.check_live(home)?;
         Ok(review)
     }
@@ -95,6 +118,29 @@ impl Client {
         state.as_ref().map(State::saved).transpose()
     }
 
+    /// Read local files only. Keep the writer guard until the receipt and
+    /// descriptor have been compared with the same saved checkpoint.
+    pub fn details(home: Option<&Path>, store: &Path) -> Result<Details> {
+        let binding = storage::binding(store, false)?;
+        let state = binding.as_ref().and_then(|(_, state)| state.as_ref());
+        let saved = state.map(State::saved).transpose()?;
+        let local = home.and_then(|home| Self::local(home).ok());
+        let matches = state.zip(local.as_ref()).map(|(s, c)| s.source == c.source);
+        let checked = saved
+            .as_ref()
+            .zip(state)
+            .and_then(|(saved, state)| Checked::read(store, saved, state.checkpoint()?.sha256));
+        Ok(Details {
+            saved,
+            port: local.as_ref().map(|client| client.port),
+            matches,
+            publisher_key: local
+                .filter(|_| matches == Some(true))
+                .map(|client| client.publisher_key),
+            checked,
+        })
+    }
+
     /// Require both the prior successful review and the same live target.
     /// Persist the complete verified history, never a renderer-supplied key.
     pub fn remember(home: &Path, store: &Path, source: &str, text: &str) -> Result<Saved> {
@@ -107,12 +153,12 @@ impl Client {
         if previous.sha256 != <[u8; 32]>::from(Sha256::digest(text.as_bytes())) {
             return Err(Error::Changed);
         }
-        if client.verify(&mut state, &client.cache)? != text {
+        let (verified, checked) = client.verify(&mut state, &client.cache)?;
+        if verified != text {
             return Err(Error::Changed);
         }
         client.check_live(home)?;
-        state.enroll(store)?;
-        state.saved()
+        state.enroll_checked(store, checked)
     }
 
     fn reviewed(store: &Path, expected: &Saved) -> Result<File> {
@@ -128,7 +174,9 @@ impl Client {
     /// Forget the exact binding the person reviewed, without opening a mirror.
     pub fn forget(store: &Path, expected: &Saved) -> Result<()> {
         let _writer = Self::reviewed(store, expected)?;
-        storage::clear(store)
+        storage::clear(store)?;
+        Checked::discard(store);
+        Ok(())
     }
 
     /// An independent, manually supplied fingerprint is mandatory. The
@@ -139,7 +187,7 @@ impl Client {
         expected: &Saved,
         replacement: &str,
         reviewed: Option<(u32, &str)>,
-    ) -> Result<(File, State, Replacement)> {
+    ) -> Result<(File, State, Replacement, Checked)> {
         let client = Self::local(home)?;
         if replacement == expected.source || hex::encode(client.source) != replacement {
             return Err(Error::Changed);
@@ -151,7 +199,7 @@ impl Client {
                 return Err(Error::Changed);
             }
         }
-        client.verify(&mut state, &client.cache)?;
+        let (_, checked) = client.verify(&mut state, &client.cache)?;
         client.check_live(home)?;
         let checkpoint = state.checkpoint().ok_or(Error::Changed)?;
         if checkpoint.sequence <= expected.last_accepted {
@@ -166,6 +214,7 @@ impl Client {
                 digest: hex::encode(checkpoint.sha256),
                 public_key: client.publisher_key,
             },
+            checked,
         ))
     }
 
@@ -176,7 +225,7 @@ impl Client {
         replacement: &str,
     ) -> Result<Replacement> {
         let _writer = Self::reviewed(store, expected)?;
-        let (_, _, offer) = Self::candidate(home, expected, replacement, None)?;
+        let (_, _, offer, _) = Self::candidate(home, expected, replacement, None)?;
         Ok(offer)
     }
 
@@ -191,12 +240,11 @@ impl Client {
         digest: &str,
     ) -> Result<Saved> {
         let _writer = Self::reviewed(store, expected)?;
-        let (_fixture, mut state, offer) =
+        let (_fixture, mut state, offer, checked) =
             Self::candidate(home, expected, replacement, Some((edition, digest)))?;
         if offer.last_accepted != edition || offer.digest != digest {
             return Err(Error::Changed);
         }
-        state.enroll(store)?;
-        state.saved()
+        state.enroll_checked(store, checked)
     }
 }

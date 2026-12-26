@@ -11,6 +11,7 @@ use zerus_extension_repository::{Client, Result, Saved};
 enum Request {
     Preview,
     Status,
+    Details,
     Remember {
         source: String,
         text: String,
@@ -40,6 +41,7 @@ fn perform(request: Request) -> Result<Value> {
     Ok(match request {
         Request::Preview => json!(Client::refresh_local(&home, &store)?),
         Request::Status => json!(Client::status(&store)?),
+        Request::Details => json!(Client::details(Some(&home), &store)?),
         Request::Remember { source, text } => {
             json!(Client::remember(&home, &store, &source, &text)?)
         }

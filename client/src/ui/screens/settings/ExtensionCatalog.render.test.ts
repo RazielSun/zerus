@@ -1607,3 +1607,190 @@ it("pages registered publishers and identifies a suspended publisher without a r
   expect(external).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/issues/42");
   expect(writes).toEqual([]);
 });
+
+const sourcesTab = () => host.querySelector<HTMLButtonElement>("[data-area=sources]")!;
+const summary = () => host.querySelector<HTMLElement>(".es-repository")!;
+const savedOrbit = { source: fingerprint, lastAccepted: 8, revision };
+const offline = { port: null, saved: savedOrbit, publisherKey: null, matches: null, checked: null };
+
+it("reads source details only on demand and preserves open files and personal search across inspection", async () => {
+  const writes = await mount();
+  filter("catalog").click();
+  ipc.invoke.mockResolvedValueOnce(catalog);
+  paste(JSON.stringify(catalog));
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  type("hidden-result");
+  expect(listing()).toBeNull();
+  expect(ipc.invoke.mock.calls.some(([cmd]) => cmd.startsWith("extension_repository"))).toBe(false);
+  ipc.invoke.mockResolvedValueOnce(offline);
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain("Last accepted edition 8"));
+  expect(summary().textContent).toContain("No local address available");
+  expect(summary().textContent).toContain("No check time");
+  expect(summary().textContent).toContain(fingerprint);
+  expect(host.querySelector(".es-sources")?.textContent).toContain("Unsigned catalog");
+  expect(host.querySelector(".catalog-empty")).toBeNull();
+  expect(search()).toBeNull();
+  filter("catalog").click();
+  expect(search().value).toBe("hidden-result");
+  expect(host.querySelector(".ec-file")).toBeTruthy();
+  ipc.invoke.mockResolvedValueOnce(offline);
+  sourcesTab().click();
+  click(host, "Review catalog");
+  expect(listing()).toBeTruthy();
+  expect(search().value).toBe("");
+  expect(ipc.invoke.mock.calls.slice(-2)).toStrictEqual([["extension_repository_details"], ["extension_repository_details"]]);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(host.querySelector(".ec-file"));
+  ipc.invoke.mockResolvedValueOnce(offline);
+  sourcesTab().click();
+  click(host, "Browse catalog");
+  await Promise.resolve();
+  expect(document.activeElement).toBe(host.querySelector(".ec-card[data-kind]"));
+  expect(listing()).toBeTruthy();
+  expect(writes).toEqual([]);
+});
+
+it("distinguishes a local address from availability and rechecks receipt expiry on wake", async () => {
+  await mount();
+  const now = Math.floor(Date.now() / 1000);
+  const checked = { issuedAt: now - 60, expiresAt: now + 60, verifiedAt: now - 10, digest: "ab".repeat(32) };
+  ipc.invoke.mockResolvedValueOnce({ ...offline, checked, port: 18080, matches: true, publisherKey });
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain("127.0.0.1:18080"));
+  expect(summary().textContent).toContain("Last successful check");
+  expect(summary().textContent).toContain(checked.digest);
+  expect(summary().textContent).toContain(publisherKey);
+  expect(summary().textContent).not.toContain("expired");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(checked.expiresAt * 1000);
+  window.dispatchEvent(new Event("focus"));
+  expect(summary().textContent).toContain("edition has expired");
+  clock.mockReturnValue((checked.verifiedAt - 1) * 1000);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(summary().textContent).toContain("computer clock");
+  clock.mockRestore();
+  ipc.invoke.mockResolvedValueOnce({ ...offline, port: 15432, matches: false });
+  click(summary(), "Reload local details");
+  await vi.waitFor(() => expect(summary().textContent).toContain("different source"));
+  expect(summary().textContent).not.toContain(publisherKey);
+  expect(summary().textContent).not.toContain(checked.digest);
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_repository_details"], ["extension_repository_details"]]);
+});
+
+it("does not mistake storage failure for first use or open a repository before a deliberate request", async () => {
+  const writes = await mount();
+  type("no matches");
+  ipc.invoke.mockRejectedValueOnce("storage");
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().querySelector("[role=alert]")).toBeTruthy());
+  expect(summary().textContent).not.toContain("No saved source");
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: null });
+  click(summary(), "Reload local details");
+  await vi.waitFor(() => expect(summary().textContent).toContain("No saved source"));
+  click(summary(), "Set up test repository…");
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
+  expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "extension_packages_list", "extension_repository_details", "extension_repository_details", "extension_repository_status",
+  ]);
+  repositoryResponse(8);
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  expect(filter("catalog").getAttribute("aria-pressed")).toBe("true");
+  expect(search().value).toBe("");
+  expect(host.querySelector(".ec-file")?.textContent).toContain("Remember source…");
+  expect(writes).toEqual([]);
+});
+
+it("keeps a refusal only for the matching checkpoint and never retries the network check", async () => {
+  await mount();
+  ipc.invoke.mockResolvedValueOnce(offline).mockResolvedValueOnce(savedOrbit);
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain(fingerprint));
+  click(summary(), "Manage source…");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository")?.textContent).toContain(fingerprint));
+  const revoked = { ...savedOrbit, revision: "af".repeat(32) };
+  expect(document.activeElement).toBe(host.querySelector(".ec-repository h4"));
+  ipc.invoke.mockRejectedValueOnce("delegation").mockResolvedValueOnce(revoked);
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")?.textContent).toContain("no longer authorizes"));
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: revoked });
+  click(host, "Back to sources");
+  await vi.waitFor(() => expect(summary().textContent).toContain("no longer authorizes"));
+  expect(document.activeElement).toBe(host.querySelector(".es-sources h3"));
+  ipc.invoke.mockResolvedValueOnce(offline);
+  click(summary(), "Reload local details");
+  await vi.waitFor(() => expect(summary().textContent).toContain(fingerprint));
+  expect(summary().textContent).not.toContain("no longer authorizes");
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_repository_preview")).toHaveLength(1);
+});
+
+it("does not reopen a pending repository after leaving Sources", async () => {
+  await mount();
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: null });
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain("No saved source"));
+  click(summary(), "Set up test repository…");
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
+  let finish!: (value: object) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  click(host, "Open repository");
+  manageTab().click();
+  finish({ text: numbered(8).text, publicKey: publisherKey, source: fingerprint, revision, saved: false });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(manageTab().getAttribute("aria-pressed")).toBe("true");
+  expect(ipc.invoke.mock.calls.at(-1)).toEqual(["extension_repository_preview"]);
+  filter("catalog").click();
+  expect(host.querySelector(".ec-file, .ec-repository")).toBeNull();
+});
+
+it("opens the file picker from Sources on Windows without offering a local test server", async () => {
+  ipc.platform = "windows";
+  await mount();
+  sourcesTab().click();
+  expect(summary()).toBeNull();
+  click(host, "Import…");
+  await Promise.resolve();
+  expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(true);
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+});
+
+it("does not attribute a failed refresh or its Forget action to a replacement source", async () => {
+  await mount();
+  ipc.invoke.mockResolvedValueOnce(savedOrbit);
+  await enterRepository();
+  const replacement = { ...savedOrbit, source: "fc".repeat(32), revision: "fd".repeat(32) };
+  ipc.invoke.mockRejectedValueOnce("publisher").mockResolvedValueOnce(replacement);
+  click(host, "Open repository");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository [role=alert]")?.textContent).toContain("source changed"));
+  expect(host.querySelector(".ec-repository")?.textContent).not.toContain("Forget source");
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: replacement });
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain(replacement.source));
+  expect(summary().textContent).not.toContain("Last attempt failed");
+});
+
+it("allows a confirmed Forget to settle across tabs without replay or stale details", async () => {
+  const writes = await mount([installed("orbit.sample")]);
+  ipc.invoke.mockResolvedValueOnce(offline).mockResolvedValueOnce(savedOrbit);
+  sourcesTab().click();
+  await vi.waitFor(() => expect(summary().textContent).toContain(fingerprint));
+  click(summary(), "Manage source…");
+  await vi.waitFor(() => expect(host.querySelector(".ec-repository")?.textContent).toContain(fingerprint));
+  click(host, "Forget source…");
+  let finish!: () => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  click(host, "Forget source");
+  manageTab().click();
+  sourcesTab().click();
+  expect(host.querySelector(".ec-repository")?.textContent).toContain("Saving…");
+  expect(summary()).toBeNull();
+  finish();
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: null });
+  click(host, "Back to sources");
+  await vi.waitFor(() => expect(summary().textContent).toContain("No saved source"));
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_repository_forget")).toEqual([
+    ["extension_repository_forget", savedOrbit],
+  ]);
+  expect(writes).toEqual([]);
+});
