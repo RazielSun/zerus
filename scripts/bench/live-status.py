@@ -250,6 +250,40 @@ def verify_tools(paths, activity, i):
 
 
 @contextlib.contextmanager
+def unrelated_writes(path, interval_ms):
+    """Write one byte in place without touching a binding or directory stamp."""
+    stopped = threading.Event()
+    errors = []
+    stats = dict(interval_ms=interval_ms, writes=0)
+
+    def drive():
+        try:
+            while not stopped.is_set():
+                with path.open("r+b", buffering=0) as stream:
+                    stream.write(b"x")
+                stats["writes"] += 1
+                stopped.wait(interval_ms / 1000)
+        except Exception as error:
+            errors.append(error)
+
+    start = time.monotonic()
+    writer = threading.Thread(target=drive, daemon=True)
+    writer.start()
+    try:
+        yield stats
+    finally:
+        stopped.set()
+        writer.join(timeout=5)
+        if writer.is_alive():
+            raise RuntimeError("Unrelated writer did not stop")
+    if errors:
+        raise errors[0]
+    stats["seconds"] = round(time.monotonic() - start, 3)
+    if not stats["writes"]:
+        raise RuntimeError("No unrelated writes observed")
+
+
+@contextlib.contextmanager
 def background_load(fixture, runs, journal, interval_ms):
     """Schedule round-robin tool cycles independently of the foreground display."""
     peers = [(name, binding["run_id"]) for name, binding in runs.items()]
@@ -667,7 +701,10 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             previous = report
 
         trace = publisher_trace(fixture) if args.trace_publishers else contextlib.nullcontext()
-        with trace as publishers:
+        noise = contextlib.nullcontext()
+        if args.unrelated_write_ms:
+            noise = unrelated_writes(fixture.root / "state/bench-noise", args.unrelated_write_ms)
+        with trace as publishers, noise as writes:
             times = {}
             callback = after_group if args.verbose or args.stages or args.tool_exits else None
             gate = wait_for_walk if args.during_walk or args.start_during_walk else None
@@ -725,7 +762,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         print(json.dumps(dict(platform=sys.platform, jitter=args.jitter, tool_events=args.tool_events,
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
-                              publishers=publishers, hold_publisher_ms=args.hold_publisher_ms, idle_before=args.idle_before,
+                              publishers=publishers, unrelated_writes=writes,
+                              hold_publisher_ms=args.hold_publisher_ms, idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
                               history_events=args.history_events, watch_cpu=cpu, worker_cpu=worker_cpu,
                               idle_after=args.idle_after,
@@ -991,6 +1029,8 @@ def main():
     parser.add_argument("--tool-exits", action="store_true", help="Measure the actual completion of both tool hooks.")
     parser.add_argument("--hook-locks", action="store_true", help="Time foreground hook state lock waits and holds.")
     parser.add_argument("--count-clones", action="store_true", help="Count copied rows and available clone and census reasons between certified cuts.")
+    parser.add_argument("--unrelated-write-ms", type=int, default=0,
+                        help="Rewrite an unrelated fixture file during Watch updates every 1–1000 ms.")
     parser.add_argument("--trace-publishers", action="store_true", help="Count publisher retries and gaps.")
     parser.add_argument("--hold-publisher-ms", type=int, default=0,
                         help="Hold the fixture writer gate once at the third round, up to 1000 ms.")
@@ -1001,6 +1041,8 @@ def main():
     args = parser.parse_args()
     if args.events < 1 or args.saved < 0:
         parser.error("Expected positive events and nonnegative saved sessions")
+    if args.unrelated_write_ms and (not args.watch_only or not 1 <= args.unrelated_write_ms <= 1000):
+        parser.error("--unrelated-write-ms requires --watch-only and 1–1000 ms")
     if not 0 <= args.canonical_saved <= args.saved:
         parser.error("--canonical-saved must be between zero and --saved")
     if not 0 <= args.other_terminals <= 1000:
@@ -1057,6 +1099,9 @@ def main():
             fixture.env.update(GDK_BACKEND="x11", ZERUS_CLIENT_HEADLESS="1", NO_AT_BRIDGE="1",
                                DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(root / "absent-bus"))
         (root / "state").mkdir(mode=0o700, exist_ok=True)
+        if args.unrelated_write_ms:
+            with (root / "state/bench-noise").open("xb") as file:
+                file.write(b"x")
         name = fixture.start("codex", "latency-" + secrets.token_hex(6))
         binding = fixture.binding(name)
         runs = {name: binding}
