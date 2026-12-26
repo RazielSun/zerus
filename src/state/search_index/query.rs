@@ -174,15 +174,10 @@ impl Store {
                         next = before;
                         break;
                     }
-                    Ok(SourceProof::Unavailable) => {
-                        // Keep the source/queue pending for a future read with
-                        // another budget, but do not fence this page's cursor.
-                        self.revisit(&key)?;
-                        rejected += 1;
-                        None
-                    }
-                    Ok(SourceProof::Appended) => {
-                        self.revisit(&key)?;
+                    Ok(SourceProof::Unavailable | SourceProof::Appended) => {
+                        // A failed proof always excludes this source. A busy
+                        // writer can defer its maintenance until a later pass.
+                        self.query_update(|| self.revisit(&key))?;
                         rejected += 1;
                         None
                     }
@@ -191,7 +186,7 @@ impl Store {
                         break;
                     }
                     Err(_) => {
-                        self.retire(&key)?;
+                        self.query_update(|| self.retire(&key))?;
                         rejected += 1;
                         None
                     }
@@ -246,12 +241,15 @@ impl Store {
                 [], |row| row.get(0),
             ).map_err(|e| e.to_string())?;
             if catalog {
-                db.execute(
-                    "UPDATE catalog_queue SET done=0,fallback=1 WHERE id IN
-                    (SELECT id FROM catalog_queue INDEXED BY catalog_source
-                     WHERE source IN (SELECT value FROM json_each(?1)) LIMIT 100)",
-                    [json!(proof.replay).to_string()],
-                ).map_err(|e| e.to_string())?;
+                self.query_update(|| {
+                    db.execute(
+                        "UPDATE catalog_queue SET done=0,fallback=1 WHERE id IN
+                        (SELECT id FROM catalog_queue INDEXED BY catalog_source
+                         WHERE source IN (SELECT value FROM json_each(?1)) LIMIT 100)",
+                        [json!(proof.replay).to_string()],
+                    ).map_err(|e| e.to_string())?;
+                    Ok(())
+                })?;
             }
         }
         let mut gaps = std::collections::BTreeSet::new();
@@ -285,6 +283,40 @@ impl Store {
             "index_coverage":coverage,"catalog":status["catalog"],"truncated":next.is_some()||!ready,
             "unavailable_sessions":rejected,"candidates":candidates,"proof":progress,"fallback":null}),
         )
+    }
+
+    // A worker holding BEGIN IMMEDIATE still permits reads. Never spend the
+    // page's proof budget waiting to become a second writer, or discard hits
+    // from other verified sources because this hint could not be persisted.
+    // Only query-side maintenance can yield. A later query must prove every
+    // hit again, including when a retirement transaction was rolled back.
+    fn query_update(&self, update: impl FnOnce() -> Result<()>) -> Result<()> {
+        let db = self.index.connection();
+        if !db.is_autocommit() {
+            return update();
+        }
+        let timeout: u64 = db.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        db.busy_timeout(Duration::ZERO).map_err(|e| e.to_string())?;
+        let started = rusqlite::Transaction::new_unchecked(
+            db, rusqlite::TransactionBehavior::Immediate,
+        );
+        db.busy_timeout(Duration::from_millis(timeout)).map_err(|e| e.to_string())?;
+        let busy = |error: &rusqlite::Error| matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        let transaction = match started {
+            Ok(transaction) => transaction,
+            Err(error) if busy(&error) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        update()?;
+        match transaction.commit() {
+            Ok(()) => Ok(()),
+            Err(error) if busy(&error) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn revisit(&self, key: &str) -> Result<()> {

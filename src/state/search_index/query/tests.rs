@@ -565,3 +565,37 @@ fn unsupported_adapters_are_delegated_without_a_permanent_retirement_fence() {
     assert_eq!(store.index.status().unwrap().sources, 1);
     assert!(store.index.register(&target).is_ok());
 }
+
+#[test]
+fn competing_writer_defers_query_maintenance_but_never_admits_unverified_hits() {
+    for forget in [false, true] {
+        let (_temp, state, path, transcript, mut store) = source_fixture(false);
+        let other = Store::open(&state.join("content-search-v1")).unwrap();
+        other.index.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+        if forget {
+            fs::remove_file(path).unwrap();
+        } else {
+            use std::io::Write;
+            fs::OpenOptions::new().append(true).open(transcript).unwrap()
+                .write_all(b"\n").unwrap();
+        }
+        let db = store.index.connection();
+        db.busy_timeout(Duration::from_millis(17)).unwrap();
+        let reply = page(&mut store, &state, None, &budget());
+        assert!(reply["results"].as_array().unwrap().is_empty());
+        assert_eq!(reply["unavailable_sessions"], 1);
+        assert_ne!(reply["index_coverage"]["state"], "ready");
+        let timeout: u64 = store.index.connection()
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(timeout, 17);
+        assert_eq!(store.index.status().unwrap().sources, 1);
+        other.index.connection().execute_batch("ROLLBACK").unwrap();
+        let reply = page(&mut store, &state, None, &budget());
+        assert!(reply["results"].as_array().unwrap().is_empty());
+        if forget {
+            assert_eq!(store.index.status().unwrap().sources, 0);
+        } else {
+            assert_eq!(reply["catalog"]["pending_paths"], 1);
+        }
+    }
+}
