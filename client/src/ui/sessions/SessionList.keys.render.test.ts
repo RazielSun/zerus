@@ -31,7 +31,7 @@ vi.mock("./list-viewport", async (original) => {
 import { SessionList } from "./SessionList";
 import { applyBatch, catalog } from "../../store/catalog";
 import { emptyBatch } from "../../types";
-import { detailTab, latestRequests, multi, selectedKey, setDetailTab, setMulti, setPage, setSelectedKey, setStripMode } from "../../store/ui";
+import { visibleMenu, setMenu, speedFilter, setSpeedFilter, detailTab, latestRequests, multi, selectedKey, setDetailTab, setMulti, setPage, setSelectedKey, setStripMode } from "../../store/ui";
 import { clearMulti, setAnchor } from "./organize";
 
 const KEYS = ["a0", "a1", "a2", "b0"];
@@ -65,11 +65,31 @@ beforeEach(async () => {
   list = host.querySelector(".sp-scroll")!;
 });
 afterEach(async () => {
+  setSpeedFilter(undefined); setMenu(undefined);
   dispose?.(); dispose = undefined; await settle();
   document.body.replaceChildren(); vi.clearAllMocks(); vi.unstubAllGlobals();
 });
 
 describe("the session list's keys", () => {
+
+  it("offers a speed filter beside search without changing selection", () => {
+    const button = document.querySelector<HTMLButtonElement>(".speed-filter")!;
+    const choose = (label: string) => {
+      button.click();
+      const entry = visibleMenu()?.items.find((item) => "label" in item && item.label === label);
+      expect(entry).toBeDefined();
+      if (entry && "action" in entry) entry.action?.();
+      setMenu(undefined);
+    };
+    choose("Fast");
+    expect(speedFilter()).toBe("fast");
+    expect(button.dataset.speed).toBe("fast");
+    choose("Ultrafast");
+    expect(speedFilter()).toBe("ultrafast");
+    choose("All speeds");
+    expect(speedFilter()).toBeUndefined();
+    expect(selectedKey()).toBe(key("a0"));
+  });
 
   it("Shift+Down, Up, End and Home extend the range from the open conversation, which stays open", () => {
     press("ArrowDown", { shiftKey: true });

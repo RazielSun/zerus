@@ -28,6 +28,18 @@ function setup(speeds: string[] = []) {
   return host.querySelector<HTMLButtonElement>(".cmp-model")!;
 }
 const flush = async () => { await vi.dynamicImportSettled(); for (let i = 0; i < 5; i++) await Promise.resolve(); };
+it("emphasizes the current speed separately from effort and pending changes", () => {
+  const [speed, setSpeed] = createSignal("fast");
+  port.extra = () => ({ speed: speed(), effort: "xhigh", pending: true, pendingSpeed: "ultrafast" });
+  const button = setup();
+  expect(button.querySelector('[data-speed="fast"]')?.textContent?.trim()).toBe("Fast");
+  expect(button.textContent).toContain("xhigh  Fast  ◷");
+  setSpeed("ultrafast");
+  expect(button.querySelector('[data-speed="ultrafast"]')?.textContent?.trim()).toBe("Ultrafast");
+  setSpeed("standard");
+  expect(button.querySelector("[data-speed]")).toBeNull();
+});
+
 it("offers only supported Codex speeds and leaves a Fast selection pending until Apply", async () => {
   const button = setup(["standard", "fast"]); button.click(); await flush();
   const dialog = host.querySelector<HTMLDialogElement>("dialog.cmp-settings-dialog")!;

@@ -61,6 +61,7 @@ export interface Session {
   agent: AgentKind;
   model: string;
   effort?: string;
+  speed?: "standard" | "fast" | "ultrafast";
   /** The checkout's folder as people know it (a name; a linked worktree names its main checkout). */
   cwd: string;
   branch?: string;

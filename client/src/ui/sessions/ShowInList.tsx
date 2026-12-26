@@ -2,7 +2,7 @@ import { batch } from "solid-js";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
 import { selected, subagentOpen, search, setSearch, stateFilter, setStateFilter, setMachineFilter, setProjectFilter,
-  setAccountFilter, setFolderFilter, machineFilter, projectFilter, accountFilter, folderFilter } from "../../store/ui";
+  setAccountFilter, setSpeedFilter, setFolderFilter, machineFilter, projectFilter, accountFilter, speedFilter, folderFilter } from "../../store/ui";
 import { groupOf, headerOf, setProjectCollapsed } from "../../store/organization";
 import { archive, archiveRevealScope } from "../../store/archive";
 import { setTeamCollapsed, teamCollapsed } from "../../store/teamCollapse";
@@ -19,13 +19,13 @@ export function showInSessionList() {
     let adjusted = !!search().trim();
     setSearch("");
     const clearScopes = () => {
-      setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setFolderFilter(undefined);
+      setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setSpeedFilter(undefined); setFolderFilter(undefined);
     };
     let project = groupOf(session.key);
     if (session.state === "archived") {
       const group = (session as typeof session & { group?: string }).group ?? project;
       project = group;
-      if (!compileScopes({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() })(session, group)) {
+      if (!compileScopes({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() })(session, group)) {
         clearScopes(); adjusted = true;
       }
       if (stateFilter() !== "archived") { setStateFilter("archived"); adjusted = true; }

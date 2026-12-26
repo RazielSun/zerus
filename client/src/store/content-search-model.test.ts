@@ -18,6 +18,14 @@ function fixture() {
 const tick = () => vi.advanceTimersByTimeAsync(0);
 afterEach(() => vi.useRealTimers());
 describe("bounded public-content search", () => {
+  it("matches exact speed names separately from the effort level", () => {
+    const row = { name: "codex/p/work", title: "Work", effort: "xhigh" } as Session;
+    expect(metadataMatches({ ...row, speed: "fast" }, "FAST")).toBe(true);
+    expect(metadataMatches({ ...row, speed: "ultrafast" }, "Fast")).toBe(false);
+    expect(metadataMatches({ ...row, speed: "ultrafast" }, "Ultra Fast")).toBe(true);
+    expect(metadataMatches(row, "Fast")).toBe(false);
+  });
+
   it("matches public metadata and exact historical identities without rebinding a same-name run", () => {
     const row = { name: "claude/demo/sample", title: "Demo", machine: "workstation", model: "sample-model", cwdPath: "/example/project", runId: "run-one", conversationId: "conversation-one", subagents: [{ id: "child-one", name: "child", state: "ready", summary: "" }] } as unknown as Session;
     expect(metadataMatches(row, "CONVERSATION-ONE")).toBe(true);

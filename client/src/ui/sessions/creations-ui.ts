@@ -188,6 +188,7 @@ export function noticeOf(c: CreationCard): { key: string; text: string; attempt?
 /** What the list's filters and organization are (model.ts `listRows`). */
 export interface ListScope extends ListInput {
   accounts?: readonly string[];
+  speed?: string;
   folder?: FolderScope;
   filter: StateFilter;
   /** The machine filter's names. */
@@ -195,7 +196,7 @@ export interface ListScope extends ListInput {
   /** The search, trimmed. */
   query: string;
 }
-export type CardScope = Pick<ListScope, "grouping" | "filter" | "hosts" | "query" | "projects" | "accounts" | "folder">;
+export type CardScope = Pick<ListScope, "grouping" | "filter" | "hosts" | "query" | "projects" | "accounts" | "speed" | "folder">;
 
 export interface Placement {
   /** Every unbound card. */
@@ -229,7 +230,7 @@ export function shownCards(scope: CardScope, state: Pick<Placement, "cards" | "r
   for (const c of ordered) {
     if (!c.show_pending) continue;
     if (c.id !== state.revealed) {
-      if (scope.filter !== "all" && scope.filter !== "active") continue;
+      if (scope.speed || (scope.filter !== "all" && scope.filter !== "active")) continue;
       if (scope.hosts.length && !scope.hosts.includes(machineOf(c))) continue;
       if (!acceptsAccount({ computer: c.host, cmd: c.cmd, accountId: c.account }, accounts) || !sameFolderForCreation(c, scope.folder)) continue;
       if (needle && !(state.details(c.id) ?? "").toLowerCase().includes(needle)) continue;

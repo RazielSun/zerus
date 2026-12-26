@@ -11,7 +11,7 @@ import { parentKeyOf } from "../sessions/model";
 import { plainComputers, plainRows } from "../../store/catalog";
 import { createOverview, mainSessions } from "../../store/overview";
 import { favorite } from "../../store/favorites";
-import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setFolderFilter, setStateFilter, type StateFilter } from "../../store/ui";
+import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setSpeedFilter, setFolderFilter, setStateFilter, type StateFilter } from "../../store/ui";
 import { CenteredPage } from "../components/CenteredPage";
 import { overviewLayout, type OverviewPart } from "../../extensions/overviewLayout";
 import { OverviewLayout } from "./OverviewLayout";
@@ -25,7 +25,7 @@ import "./overview-layout.css";
 function sessions(filter: StateFilter, machine?: string) {
   setMachineFilter(machine ? [machine] : []);
   setProjectFilter([]);
-  setAccountFilter([]);
+  setAccountFilter([]); setSpeedFilter(undefined);
   setFolderFilter(undefined);
   setStateFilter(filter);
   setPage("sessions");

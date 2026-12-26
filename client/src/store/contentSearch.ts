@@ -4,7 +4,7 @@ import { inTauri } from "../bridge";
 import { catalog, computerFresh, orderedRows } from "./catalog";
 import { archive, archivedSession, fleet } from "./archive";
 import { defaultProject, groups } from "./organization";
-import { bindSearchRow, machineFilter, matchesFilter, page, projectFilter, accountFilter, folderFilter, search, selectedKey, setDetailTab, setSelectedKey, setSubagentOpen, stateFilter } from "./ui";
+import { bindSearchRow, machineFilter, matchesFilter, page, projectFilter, accountFilter, speedFilter, folderFilter, search, selectedKey, setDetailTab, setSelectedKey, setSubagentOpen, stateFilter } from "./ui";
 import { compileScopes } from "../ui/sessions/scope-filters";
 import { pageHidden } from "./visibility";
 import { notify, bindSearchActionRow } from "./actions";
@@ -39,7 +39,7 @@ export const { contentSearch, searchItems, searchStatus, activateSearchItem, sea
     .map((host) => ({ ...host, online: computerFresh(host.computer) })));
   createEffect(() => contentSearch.configure(search(), hosts(), page() === "sessions" && !pageHidden()));
   createEffect(() => { if (!search().trim()) clearSearchPreview(); if (held()?.key !== selectedKey()) setHeld(undefined); });
-  const scoped = createMemo(() => compileScopes({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() }));
+  const scoped = createMemo(() => compileScopes({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() }));
   const accepts = (row: Session, group: string) => matchesFilter(row, stateFilter()) && scoped()(row, group)
     && (stateFilter() !== "archived" || archive.includes((row as { archivedAt?: number }).archivedAt ?? 0));
   const built = createMemo(() => {

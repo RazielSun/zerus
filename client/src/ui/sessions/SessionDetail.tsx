@@ -1,3 +1,4 @@
+import { SessionEffort } from "./SessionEffort";
 import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createResource, createSignal, lazy, on, onCleanup, untrack } from "solid-js";
@@ -192,7 +193,7 @@ function Header() {
         </Show>
         <Show when={s().worktree}><span class="dh-chip ell" title={tr("Linked worktree %1", s().worktree!)}><Icon name="folder-git-2" size={13} />{tr("worktree %1", s().worktree!)}</span></Show>
         <span class="grow" />
-        <span class="dh-model ell">{s().model} {s().effort ?? ""}</span>
+        <span class="dh-model ell">{s().model} <SessionEffort session={s()} /></span>
         <KeepWarmChip session={s()} />
       </div>
     </header>

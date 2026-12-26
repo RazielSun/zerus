@@ -1,3 +1,4 @@
+import { speedMatches } from "../ui/sessions/speed";
 import { batch, createSignal } from "solid-js";
 import type { Session } from "../ui/sessions/types";
 import type { ActivityEvent, ViewRow } from "../types";
@@ -94,7 +95,7 @@ export function identityMatches(row: Session | undefined, hit: FoundHit["hit"]):
 }
 export function metadataMatches(row: Session, query: string): boolean {
   const needle = query.toLowerCase();
-  return [row.name, row.title, row.machine, row.model, row.effort, row.cwdPath, row.branch, row.worktree,
+  return speedMatches(row.speed, needle) || [row.name, row.title, row.machine, row.model, row.effort, row.cwdPath, row.branch, row.worktree,
     row.conversationId, row.runId, row.archiveId, ...(row.subagents ?? []).flatMap((s) => [s.id, s.conversationId])]
     .some((text) => text?.toLowerCase().includes(needle));
 }

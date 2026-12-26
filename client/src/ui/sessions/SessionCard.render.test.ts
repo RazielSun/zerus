@@ -84,6 +84,16 @@ const row = (extra: Partial<Session> = {}): Session => ({
 const chip = (html: string) => html.match(/<span\b[^>]*\bclass="qchip[^"]*"[^>]*>[\s\S]*?<\/span>/)?.[0];
 const text = (html: string) => html.replace(/<[^>]*>/g, "");
 
+it("colors the existing effort chip and identifies accelerated compact sessions", () => {
+  for (const speed of ["fast", "ultrafast"] as const) {
+    const s = row({ effort: "xhigh", speed });
+    expect(render(false, s)).toMatch(new RegExp('class="sc-effort session-speed"[^>]*data-speed="' + speed + '"[^>]*>.*xhigh'));
+    expect(render(true, s)).toContain('data-speed="' + speed + '"');
+    expect(text(render(false, row({ speed })))).toContain(speed === "fast" ? "Fast" : "Ultrafast");
+  }
+  expect(render(false, row({ effort: "xhigh", speed: "standard" }))).not.toContain("data-speed=");
+});
+
 it("explains failed Start fresh without promising an unavailable resume", () => {
   const saved = row({ state: "stopped", status: "paused", processState: "exited", caption: "Stopped" });
   const failed = { ...saved, failedFreshStart: true, resumable: false };

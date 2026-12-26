@@ -92,7 +92,7 @@ describe("New session account picker", () => {
 
   it("shows inherited speed and allows an explicit switch and flag removal", async () => {
     fixture.write({...fixture.read()!, launchCatalog:{
-      models:[{id:"fixture",label:"Fixture",effort_options:["high"],speed_options:["standard","fast"]}],
+      models:[{id:"fixture",label:"Fixture",effort_options:["high"],speed_options:["standard","fast","ultrafast"]}],
       defaults:{model:"fixture",effort:"high",speed:"fast",native_arguments:["--search"]},
       provider_defaults:{model:"",effort:""},effort_supported:true,native_argument_options:["--search"]
     }});
@@ -102,6 +102,13 @@ describe("New session account picker", () => {
     input("ns-advanced").click(); await settle();
     const speed = document.querySelector<HTMLElement>("#ns-speed")!;
     expect(speed.textContent).toContain("Fast");
+    expect(speed.dataset.speed).toBe("fast");
+    speed.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));
+    await settle();
+    expect(input("ns-advanced").querySelector("[data-speed=ultrafast]")?.textContent).toContain("Ultrafast");
+    expect(input("ns-speed").dataset.speed).toBe("ultrafast");
+    input("ns-speed").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));
+    await settle();
     speed.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));
     await settle();
     expect(fixture.read()?.launchOptions).toMatchObject({model:"fixture",effort:"high",speed:"standard"});
@@ -114,6 +121,7 @@ describe("New session account picker", () => {
     input("ns-speed").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await settle();
     expect(input("ns-advanced").textContent).toContain("Standard +2");
+    expect(input("ns-advanced").querySelector("[data-speed]")).toBeNull();
     expect(input("ns-speed")).toBeNull();
     expect(document.activeElement).toBe(input("ns-advanced"));
     input("ns-advanced").click(); await settle();

@@ -6,7 +6,7 @@ import { running as batchRunning } from "../../store/batch";
 import { catalog, computerOffline, orderedRows } from "../../store/catalog";
 import { isRestorePending } from "../../store/restores";
 import {
-  setAccountFilter, setFolderFilter, setMachineFilter, setPage, setProjectFilter,
+  setAccountFilter, setSpeedFilter, setFolderFilter, setMachineFilter, setPage, setProjectFilter,
   setSearch, setSelectedKey, setStateFilter, setSubagentOpen,
 } from "../../store/ui";
 import { archiveNameOccupied, menuState } from "../sessions/actions-ui";
@@ -23,7 +23,7 @@ function browseArchive() {
     setSearch("");
     setMachineFilter([]);
     setProjectFilter([]);
-    setAccountFilter([]);
+    setAccountFilter([]); setSpeedFilter(undefined);
     setFolderFilter(undefined);
     setStateFilter("archived");
     setPage("sessions");

@@ -4005,6 +4005,14 @@ the persistent `/fast` toggle. A busy session keeps the speed with its pending
 model and effort. A stopped session keeps the choice for resume. The control
 is hidden when the model advertises no faster tier.
 
+On desktop, Fast appears in yellow and Ultrafast in red beside the composer.
+The effort label on a session card and in its header uses the same color.
+Hover over it or the gauge on a compact card to see the speed. Standard and
+unreported speeds keep the usual styling. The gauge beside session search
+filters the list by the reported speed, excluding unreported and pending
+choices. Typing `fast` or `ultrafast` also finds matching sessions alongside
+ordinary text results.
+
 An unverified prompt can be empty. For example, Codex can draw horizontal
 rules above and below its dim input placeholder. The Mac CLI bundled with
 Zerus 0.48.3 refused this layout even with the cursor at the start of an
