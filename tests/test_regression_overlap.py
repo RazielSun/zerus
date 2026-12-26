@@ -27,6 +27,7 @@ REGRESSION_PREFIX = 'Main regression tests / '
 FULL_CHECKS = yaml.load((ROOT / '.github/workflows/checks.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
 OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encrypted-runtime',
                   'windows-desktop', 'windows-host', 'cli-parallel'}
+CATALOG_PREFLIGHT = 'Check extension proposals against the base registry'
 
 
 def run(workflow='ci-regression.yml', **changes):
@@ -132,10 +133,21 @@ class OverlapTests(unittest.TestCase):
         setup = {'Reclaim unused hosted Ubuntu tools', 'Linux tmux build dependencies',
                  'Pinned tmux with verified input-mode support', 'Rust cache identity'}
         for name, markers in [('fast', overlap.FAST_STEPS), ('quick', overlap.QUICK_STEPS)]:
-            declared = {s['name'] for s in FULL_CHECKS[name]['steps'] if 'run' in s
+            declared = [s['name'] for s in FULL_CHECKS[name]['steps'] if 'run' in s
                         and not s['run'].startswith('rustup toolchain install')
-                        and not s['name'].startswith('Disk usage after') and s['name'] not in setup}
-            self.assertEqual(declared, set(markers))
+                        and not s['name'].startswith('Disk usage after') and s['name'] not in setup]
+            pr_only = [CATALOG_PREFLIGHT] if name == 'quick' else []
+            self.assertCountEqual(declared, [*markers, *pr_only])
+
+    def test_catalog_preflight_is_pr_only_and_can_be_skipped_on_main(self):
+        preflight, = [s for s in FULL_CHECKS['quick']['steps'] if s.get('name') == CATALOG_PREFLIGHT]
+        self.assertEqual(preflight['if'], "github.event_name == 'pull_request'")
+        self.assertIn('catalog/review.py --head "$PROPOSAL"', preflight['run'])
+        jobs = [pin(), *suite()]
+        quick = next(j for j in jobs if '/ Quick checks' in j['name'])
+        quick['steps'].append(step(CATALOG_PREFLIGHT, 'skipped'))
+        fetch = Observer(regression=run(), jobs=jobs)
+        self.assertEqual(overlap.admission(fetch, 99)['reason'], 'regression-complete')
 
     def test_quick_early_failure_with_skipped_sections_is_incomplete(self):
         jobs = [pin(), *suite()]
