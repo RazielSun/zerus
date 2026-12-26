@@ -3942,6 +3942,10 @@ itself when idle. **Leave paused** keeps it paused and the conversation waits
 for your message. A dialog too narrow to read, or for another goal, stays in
 Terminal.
 
+Pending questions appear at the end of Activity. New messages appear above
+the question. Scroll up to read the conversation without losing your answer,
+then use **Jump to latest activity** to return to the question.
+
 Optional Codex questions preserve the regular composer and support **Skip**.
 Activity shows each question once, including its current status, even when
 Codex also records it as an agent message. Your answer stays in a separate

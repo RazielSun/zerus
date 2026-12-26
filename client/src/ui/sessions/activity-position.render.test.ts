@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { batch, createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
-import type { ActivityEvent } from "../../types";
+import type { ActivityEvent, CardView, ComposerView, QuestionView } from "../../types";
+import questionCards from "../../../fixtures/question-card-v1.json";
+import { composer } from "../../store/composer";
 import type { ActivitySource } from "../../store/activitySource";
 import { restoreSettings, setSetting } from "../../store/settings";
 import * as catalog from "../../store/catalog";
@@ -25,9 +27,10 @@ vi.mock("@tanstack/solid-virtual", async original => ({
 }));
 
 import { OwnMessageNavigation } from "./OwnMessageNavigation";
-import { ActivityView, following, jumpToLatest, unseen } from "./Activity";
+import { ActivityView, activityShowsReply, following, jumpToLatest, unseen } from "./Activity";
 import { loadMarkdown } from "./markdown";
 
+const questionHeight = 800;
 let dispose: (() => void) | undefined;
 let frames: Map<number, FrameRequestCallback>, serial = 0;
 const settle = async () => {
@@ -45,7 +48,7 @@ beforeEach(async () => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function(this: HTMLElement) {
-    return this.querySelectorAll(".act-virtual-row").length * 110 + 40;
+    return this.querySelectorAll(".act-virtual-row").length * 110 + 40 + (this.querySelector(".qcard") ? questionHeight : 0);
   });
   vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(function(this: HTMLElement, options?: ScrollToOptions | number) {
     const top = typeof options === "object" ? options.top ?? 0 : options ?? 0;
@@ -54,19 +57,21 @@ beforeEach(async () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
     const scroller = this.closest<HTMLElement>(".act-scroll");
     const row = this.closest<HTMLElement>(".act-virtual-row");
-    const start = row ? Number(row.dataset.index) * 110 : 0;
+    const question = this.classList.contains("qcard");
+    const start = question && scroller ? scroller.scrollHeight - questionHeight - 40 : row ? Number(row.dataset.index) * 110 : 0;
+    const height = question ? questionHeight : this.classList.contains("act-virtual") ? this.scrollHeight - 40 : this.classList.contains("act-scroll") ? this.clientHeight : 100;
     const top = this.classList.contains("act-scroll") ? 0 : start + 40 - (scroller?.scrollTop ?? 0);
-    return { top, bottom: top + 100, left: 0, right: 900, width: 900, height: 100, x: 0, y: top, toJSON() {} };
+    return { top, bottom: top + height, left: 0, right: 900, width: 900, height, x: 0, y: top, toJSON() {} };
   });
   await loadMarkdown();
 });
 afterEach(() => {
-  dispose?.(); dispose = undefined; document.body.replaceChildren();
+  dispose?.(); dispose = undefined; document.body.replaceChildren(); composer.apply(undefined);
   vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
 const events = (from: number, count = 20): ActivityEvent[] => Array.from({ length: count }, (_, i) => ({ seq: from + i, type: "AgentMessage", source: "codex_transcript", detail: `Reply ${from + i}`, at: 1_793_000_000 + from + i }));
-function mount() {
+function mount(readOnly = false) {
   const [target, setTarget] = createSignal("first-" + serial);
   const [rows, setRows] = createSignal(events(1));
   const [loaded, setLoaded] = createSignal(true);
@@ -76,7 +81,7 @@ function mount() {
   const [error, setError] = createSignal<string>();
   const loadOlder = vi.fn();
   const source: ActivitySource = {
-    target: () => ({ id: target() }), events: rows, loaded, loadOlder,
+    target: () => ({ id: target() }), events: rows, loaded, loadOlder, readOnly,
     summary, loadingOlder, olderDone, ended: () => false, error,
   };
   const host = document.createElement("div"); document.body.append(host);
@@ -88,6 +93,74 @@ async function read(scroller: HTMLElement, top: number) {
   scroller.scrollTop = top; scroller.dispatchEvent(new Event("scroll"));
   await vi.advanceTimersByTimeAsync(250); await settle();
 }
+
+async function ask() {
+  const view = structuredClone(questionCards[0]) as CardView;
+  view.forms[0].other!.checked = true;
+  Object.assign(view.forms[0].text!, { visible: true, enabled: true });
+  const question: QuestionView = { card: "question-1", revision: 1, epoch: 1, view, asked: "", asked_tip: "",
+    terminal_label: { source: "Open Terminal" }, native_ui: false };
+  composer.apply({ handle: 1, key: "test", loaded: true, question } as ComposerView);
+  await vi.dynamicImportSettled();
+  await settle();
+}
+
+it("keeps one live question below new rows without interrupting reading or losing an answer", async () => {
+  const { scroller, setRows, host, target } = mount();
+  await settle();
+  await read(scroller, 595);
+  await ask();
+  const field = scroller.querySelector<HTMLInputElement>(".act-col > .qcard .qcard-text")!;
+  expect(host.querySelectorAll(".qcard")).toHaveLength(1);
+  expect(scroller.scrollTop).toBe(595);
+  expect(following()).toBe(false);
+  jumpToLatest(); await settle();
+  expect(scroller.scrollTop).toBe(scroller.scrollHeight - 400);
+  expect(activityShowsReply(target(), "20:answer")).toBe(false);
+  await read(scroller, scroller.scrollHeight - questionHeight - 300);
+  expect(activityShowsReply(target(), "20:answer")).toBe(true);
+  field.value = "My draft";
+  // While the question alone fills the viewport, anchor the form itself.
+  await read(scroller, scroller.scrollHeight - 550);
+  const card = field.closest(".qcard")!, top = card.getBoundingClientRect().top;
+  setRows(events(1, 21)); await settle();
+  expect(card.getBoundingClientRect().top).toBe(top);
+  expect(card.previousElementSibling?.textContent).toContain("Reply 21");
+  await read(scroller, 595);
+  setRows(events(1, 22)); await settle();
+  expect(scroller.scrollTop).toBe(595);
+  jumpToLatest(); await settle();
+  expect(scroller.querySelector(".qcard-text")).toBe(field);
+  expect(field.value).toBe("My draft");
+  expect(scroller.scrollTop).toBe(scroller.scrollHeight - 400);
+  composer.apply(undefined); await settle();
+  expect(host.querySelector(".qcard")).toBeNull();
+});
+
+it("shows a pending question during a stalled first page and keeps its input when the page arrives", async () => {
+  const view = mount();
+  await settle();
+  const first = view.target();
+  await read(view.scroller, 595);
+  view.setTarget("other-" + serial); await settle();
+  view.source.stalled = () => true;
+  batch(() => { view.setTarget(first); view.setRows([]); view.setLoaded(false); });
+  await ask();
+  const field = view.scroller.querySelector(".qcard-text");
+  expect(field).toBeTruthy();
+  expect(view.scroller.getAttribute("aria-busy")).toBe("false");
+  expect(view.scroller.textContent).toContain("Activity did not load");
+  expect(following()).toBe(true);
+  batch(() => { view.setRows(events(1)); view.setLoaded(true); }); await settle();
+  expect(view.scroller.querySelector(".qcard-text")).toBe(field);
+  expect(view.scroller.scrollTop).toBe(view.scroller.scrollHeight - 400);
+});
+
+it("never puts the live question in a read-only history", async () => {
+  const view = mount(true);
+  await ask();
+  expect(view.host.querySelector(".qcard")).toBeNull();
+});
 
 const tools = (start: number): ActivityEvent[] => Array.from({ length: 100 }, (_, i) =>
   ({ seq: start + i, type: "PostToolUse", tool: "Bash", detail: "Hidden output" }));

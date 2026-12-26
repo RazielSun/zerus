@@ -74,7 +74,7 @@ export function createActivityAnchor(rows: ReadingRows, released: () => boolean,
 }
 
 /** Direct transcript rows today; the virtualizer uses the same key contract. */
-export function activityReadingRows(scroller: HTMLElement): ReadingRows {
+export function activityReadingRows(scroller: HTMLElement, includeQuestion = false): ReadingRows {
   // Live transitions move a card inside its final measured box. Never feed
   // a presentation offset back into the reading anchor or saved position.
   const layout = (card: HTMLElement) => card.parentElement?.classList.contains("act-virtual-row") ? card.parentElement : card;
@@ -82,7 +82,9 @@ export function activityReadingRows(scroller: HTMLElement): ReadingRows {
   return {
     visible() {
       const column = scroller.querySelector(".act-col");
-      const rows = column?.querySelectorAll<HTMLElement>("[id^='item-']");
+      // A long question can fill the viewport by itself. Anchor that mounted
+      // form while messages arrive above it, never a replacement question.
+      const rows = column?.querySelectorAll<HTMLElement>(includeQuestion ? "[id^='item-'], .qcard[id]" : "[id^='item-']");
       if (!rows?.length) return [];
       const edge = top(), bottom = edge + scroller.clientHeight;
       let lo = 0, hi = rows.length;
