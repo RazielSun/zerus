@@ -12654,15 +12654,19 @@ stay unchanged and the native queue is empty. The two-second deadline
 is fixed. Shared index checks, reconciliation and native waits continue.
 Any queued event, pending barrier, prepared batch, ongoing census or
 deferred rename requires the normal path.
-When no binding key arrived but a directory stamp changed, the macOS
-worker releases the writer gate before checking the roster on a pinned
-reader. The next slice requires a new native delivery barrier and normal
-writer admission. Only a verified match for the same database, epoch,
+
+On Linux and macOS, when no binding key arrived but a directory stamp
+changed, the certified worker releases the writer gate before checking
+the roster on a pinned reader. Every 4,096 directory entries or source
+rows it can abandon a stale observation early. The next slice requires
+normal writer admission and another native drain, including a fresh
+delivery barrier on macOS. Only a verified match for the same database, epoch,
 generation, revision and both sets of directory stamps can update the
 directory witness. Gap and coverage checks still run with the gate held.
 New native keys and controls follow the ordinary update or restart path.
+See the [50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md).
 
-Before taking the gate the worker can spend up to 60 ms collecting
+On macOS before taking the gate the worker can spend up to 60 ms collecting
 further keys through FSEvents markers. The stream requests immediate
 delivery of the first event after a quiet interval.
 

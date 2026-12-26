@@ -21,7 +21,7 @@ def measure(args, fixture, name, child, worker, log):
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
     binding = fixture.binding(name)
     run = binding["run_id"]
-    last_seen = binding["subagents"][child]["updated"]
+    previous_child = binding["subagents"][child]
     watch = scale["Watch"](args.hgs, env, fixture.root, 120, private_log=True, max_frames=16)
 
     def accounting(cut):
@@ -31,8 +31,21 @@ def measure(args, fixture, name, child, worker, log):
         return live["index_position"](fixture, {name: binding}, "busy", accounting,
                                       {run: live["binding_stamp"](fixture.target.stat())})
 
+    def check_child(row, expected, stop=False):
+        result = row["subagents"][child]
+        mismatches = [key for key in ("updated", "current_tool", "state", "detail", "reply_id")
+                      if result.get(key) != expected.get(key)]
+        if row["subagent_active_count"] != (1 if stop else 2) or mismatches:
+            raise RuntimeError(f"Watch child differs from the binding in {mismatches}, "
+                               f"active count {row['subagent_active_count']}")
+
+    def check_late(frame):
+        live["check_late_delta"](frame, {"run:" + run}, "busy")
+        for entry in frame["upsert"]:
+            check_child(entry["row"], previous_child)
+
     def transition(i, stop=False):
-        nonlocal last_seen
+        nonlocal previous_child
         start = time.monotonic()
         if stop:
             fixture.send_event(name, "SubagentStop", agent_id=child, last_assistant_message="done")
@@ -44,7 +57,7 @@ def measure(args, fixture, name, child, worker, log):
             hook_ms.append((time.monotonic() - start) * 1000)
         actual = fixture.binding(name)["subagents"][child]
         tool = "" if stop or i % 2 else "Bash"
-        if (actual["updated"] <= last_seen or actual["current_tool"] != tool
+        if (actual["updated"] <= previous_child["updated"] or actual["current_tool"] != tool
                 or actual["state"] != ("finished" if stop else "working")
                 or bool(actual.get("reply_id")) != stop):
             raise RuntimeError("Unexpected child hook result")
@@ -58,16 +71,12 @@ def measure(args, fixture, name, child, worker, log):
                 if entry["key"] != "run:" + run:
                     continue
                 row = entry["row"]
-                result = row["subagents"][child]
-                if result["updated"] == last_seen:
+                if row["subagents"][child]["updated"] == previous_child["updated"]:
+                    check_child(row, previous_child)
                     continue
-                if (result["updated"] != actual["updated"]
-                        or row["subagent_active_count"] != (1 if stop else 2)
-                        or any(result.get(key) != actual.get(key)
-                               for key in ("current_tool", "state", "detail", "reply_id"))):
-                    raise RuntimeError("Watch child differs from the binding")
+                check_child(row, actual, stop)
                 delivered = time.monotonic()
-                last_seen = result["updated"]
+                previous_child = actual
                 cut = position()
                 return (delivered - start) * 1000, (time.monotonic() - start) * 1000, cut
         raise TimeoutError("Child update did not reach Watch")
@@ -77,10 +86,15 @@ def measure(args, fixture, name, child, worker, log):
         if catalog["unique_keys"] != args.saved + 1 or catalog["rows"] != args.saved + 1:
             raise RuntimeError("Incomplete initial catalog")
         before = position()
+        initial = watch.listing_counters(1, check_catalog=check_late)
         cpu = live["process_cpu"](worker)
+        watch_cpu = live["process_cpu"](watch.process)
         hook_ms, watch_ms, both_ms = [], [], []
         previous = before
         copies = []
+        if args.cache_lead_ms:
+            (fixture.root / "state" / "unrelated-cache").write_bytes(b"fixture")
+            time.sleep(args.cache_lead_ms / 1000)
         for i in range(args.events):
             elapsed, both, after = transition(i)
             if after[2]["cloned_rows"] != previous[2]["cloned_rows"]:
@@ -89,8 +103,16 @@ def measure(args, fixture, name, child, worker, log):
             watch_ms.append(elapsed)
             both_ms.append(both)
         seconds = live["process_cpu"](worker) - cpu
+        watch_seconds = live["process_cpu"](watch.process) - watch_cpu
+        end = watch.listing_counters(2, check_catalog=check_late)
+        counts = {k: end["counts"][k] - initial["counts"][k]
+                  for k in ("full_walks", "row_refreshes", "publication_retries", "revision_retries")}
+        counts["journal_polls_with_names"] = (end["last_refresh"]["observations"]
+                                              - initial["last_refresh"]["observations"])
         _, _, final = transition(args.events, stop=True)
         print(json.dumps(dict(platform=sys.platform, saved=args.saved, events=args.events,
+            cache_lead_ms=args.cache_lead_ms,
+            watch_cpu=round(watch_seconds, 3), counts=counts,
             hook_ms=live["distribution"](hook_ms),
             watch_ms=live["distribution"](watch_ms), both_ms=live["distribution"](both_ms),
             worker_cpu=round(seconds, 3), copied_at=copies, progress=live["accounting_delta"](before[2], after[2]),
@@ -104,6 +126,8 @@ def main():
     parser.add_argument("--hgs", type=Path, required=True)
     parser.add_argument("--saved", type=int, default=10000)
     parser.add_argument("--events", type=int, default=24)
+    parser.add_argument("--cache-lead-ms", type=int, default=0, choices=range(0, 1001),
+                        metavar="MS", help="Create an unrelated cache file 1–1000 ms before the first hook")
     args = parser.parse_args()
     if not 0 <= args.saved <= 100000 or not 2 <= args.events <= 1000 or args.events % 2:
         parser.error("Use 0–100,000 saved rows and 2–1000 events in pairs")
@@ -146,8 +170,9 @@ def main():
             if i < 23:
                 fixture.send_event(name, "SubagentStop", agent_id=child, last_assistant_message="prior")
             else:
-                fixture.send_event(name, "PreToolUse", agent_id=child, tool_name="Bash", tool_use_id="warm")
-                fixture.send_event(name, "PostToolUse", agent_id=child, tool_name="Bash", tool_use_id="warm")
+                for kind in ("PreToolUse", "PostToolUse"):
+                    fixture.send_event(name, kind, agent_id=child, tool_name="Bash",
+                                       tool_use_id="warm", tool_input={"command": "echo warm"})
         if args.saved:
             runpy.run_path(str(HERE / "search-scale.py"))["generate"](
                 root, args.saved, 0, with_jobs=False, distinct_transcripts=True)
