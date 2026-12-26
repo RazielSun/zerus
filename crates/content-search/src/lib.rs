@@ -224,7 +224,9 @@ impl Index {
             (MIN_FILE_BYTES..=MAX_FILE_BYTES).contains(&file_cap_bytes),
             "invalid index size cap"
         );
-        db.busy_timeout(std::time::Duration::from_millis(50))?;
+        // A worker slice can hold an exclusive rollback-journal lock until
+        // its 250 ms budget expires. Let foreground opens span one such slice.
+        db.busy_timeout(std::time::Duration::from_millis(350))?;
         let mode: String = db.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
         ensure!(
             ["delete", "memory"].contains(&mode.as_str()),

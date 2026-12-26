@@ -56,6 +56,11 @@ fallback can establish complete combined coverage even while the advisory live
 index is partial; an incomplete fallback stays visibly limited/unavailable.
 Unsupported, missing, malformed and over-limit sources remain explicit, never
 empty-match evidence. Fresh fallback duplicates take precedence in Next.
+The desktop reconciles exact journal sequences, then pairs a full user or
+assistant journal entry with at most one matching transcript turn within
+three seconds in the same session, run, conversation and archive. It keeps
+native repeats, truncated previews and distinct tool events. The renderer
+still receives only the public preview and its navigation fields.
 
 Kimi still admits only exact, unique main-agent public wire text under the
 existing bounded profile-inventory and locator checks. No engine is contacted.
@@ -92,7 +97,12 @@ The database grows on demand up to a hard 1 GiB page cap per state directory.
 Normal writes stop 8 MiB below this ceiling so the next startup migration can
 allocate pages. Before a worker slice, less than 4 MiB of headroom under the
 normal limit triggers a separate, bounded eviction step. A query opening an
-initialized database needs no writer lock for setup. SQLite's DELETE journal is
+initialized database needs no writer lock for setup. Foreground reads can wait
+up to 350 ms per SQLite lock. The single worker uses a 16 MiB page cache target
+to reduce dirty page spills and retains a 50 ms lock wait inside its slices.
+A busy receipt check defers a hit without retiring the source.
+
+SQLite's DELETE journal is
 bounded by one database image plus page headers; status reports that combined
 disk ceiling. There is no WAL, disk temp store or automatic full VACUUM.
 `evict` deletes at most 32 oldest documents and marks coverage incomplete; freed

@@ -101,7 +101,14 @@ fn workload(
         original.verify()?;
         if store.is_none() {
             match Store::open(&state.join("content-search-v1")) {
-                Ok(opened) => store = Some(opened),
+                Ok(opened) => {
+                    // Dirty page spills take an exclusive lock before commit.
+                    // Give just the single writer more room to batch postings.
+                    let db = opened.index.connection();
+                    db.busy_timeout(Duration::from_millis(50)).map_err(|e| e.to_string())?;
+                    db.execute_batch("PRAGMA cache_size=-16384").map_err(|e| e.to_string())?;
+                    store = Some(opened);
+                }
                 Err(error) if contention(&error) => {
                     std::thread::sleep(Duration::from_millis(25));
                     continue;
