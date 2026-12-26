@@ -3265,10 +3265,14 @@ When a Codex prompt identifies the exact outgoing request before its file
 metadata arrives, Activity keeps the text you typed and reserves the image
 frames. The file receipt supplies the openable references. For a busy
 terminal send, hover over **Sent** to see the time of a matching Codex input.
-An ordinary send routed to a Codex task queue can also have an independent
-input with no request ID. If the next row is a unique, complete text match
-in the same run and conversation within ten seconds, expand **Codex input**
-to inspect it. Ambiguous repeats remain separate.
+For an ordinary send routed to a Codex task queue, Activity keeps the original
+**You** card with its text and files. A consumed queue entry can identify a
+single matching input through its client ID and native turn. Activity then
+omits the duplicate prompt, including any file instructions added for Codex.
+Without that proof, a unique, complete match on the next row in the same run
+and conversation within ten seconds remains available under **Codex input**.
+For attachments this requires the full submitted text and matching file
+references. Ambiguous repeats remain separate.
 
 On the original message, **Queued in Codex** and the clock require a live
 queue entry for that request in the same run and conversation. **Received by
