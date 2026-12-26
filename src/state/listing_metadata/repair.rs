@@ -1033,8 +1033,13 @@ pub(super) fn live_activity_eligible(key: &Key, record: &Value) -> bool {
         && !string(record, "conversation_id").is_empty()
         && !string(record, "pane").is_empty()
         && record["rename_shadow"] != true
-        && record["_listing"]["live_public"] == true
-        && record["_listing"]["requires_canonical"] == false
+        && ((record["_listing"]["live_public"] == true
+                && record["_listing"]["requires_canonical"] == false)
+            || (record["agent"] == "codex"
+                && record["_listing"]["live_public"] == false
+                && record["_listing"]["requires_canonical"] == true
+                && record["_listing"]["finished_children_digest"].as_str()
+                    .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))))
         && record["_listing"]["process_pin_checked"] == true
         && process_index::pins::Pin::display_seed(record).is_some()
 }
@@ -1064,22 +1069,27 @@ pub(super) fn point_change(key: &Key, old: &str, new: &str) -> anyhow::Result<Op
     let before = before["record"].as_object_mut().unwrap();
     let after = after["record"].as_object_mut().unwrap();
     for row in [&mut *before, &mut *after] {
-        row.remove("prompt");
         row.remove("updated");
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if kind == PointChange::Live {
+            for field in ["activity", "phase", "last_event_at", "last_main_progress_at", "active_tools"] {
+                row.remove(field);
+            }
+            // A parent may only change its own progress. Retain the full
+            // child digest and the canonical classification in the comparison.
+            if row["_listing"]["requires_canonical"] == true {
+                continue;
+            }
             // Never ignore changes in ownership, launch pins, routing,
             // approvals, reply identity or the public classification.
             for field in [
-                "activity", "phase", "last_event_at", "last_main_progress_at", "turn_started",
-                // Only the bounded display roster (name, detail, start)
-                // is projected. Watch still re-reads the live binding.
-                "active_tools", "main_done", "last_error", "last_message", "recovery_user_text", "recovery_user_at",
+                "turn_started", "main_done", "last_error", "last_message", "recovery_user_text", "recovery_user_at",
                 "recovery_success_at",
             ] {
                 row.remove(field);
             }
         }
+        row.remove("prompt");
     }
     Ok((before == after).then_some(kind))
 }

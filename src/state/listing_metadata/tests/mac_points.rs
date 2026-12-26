@@ -333,3 +333,38 @@ fn late_native_keys_get_one_more_delivery_cut_without_publishing_a_subset() {
         assert_eq!(updated, count as i64);
     }
 }
+
+#[test]
+fn finished_children_allow_only_unchanged_roster_parent_progress() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let file = path(&root);
+    let mut row = live_record();
+    let write = |row: &Value| {
+        write_at(&root, &file, row, |publication| {
+            storage::atomic_observed(&file, &row.to_string(), publication)
+        })
+        .unwrap();
+    };
+    row["subagents"] = json!({"a":{"state":"finished","conversation_id":"first"}});
+    write(&row);
+    let mut work = None;
+    let original = publish(&root, &mut work);
+    let seen = WatchCut::observe(&root).unwrap();
+    row["phase"] = json!("tool");
+    row["activity"] = json!("busy");
+    row["active_tools"] = json!({"a":{"name":"Read"}});
+    write(&row);
+    work.as_mut().unwrap().await_points(1);
+    let current = publish(&root, &mut work);
+    assert_eq!(current.generation, original.generation);
+    assert_eq!(current.high_water, original.high_water + 1);
+    assert!(matches!(
+        seen.saved_change(&root).unwrap(),
+        watch::SavedChange::Regular
+    ));
+    row["subagents"]["a"]["conversation_id"] = json!("second");
+    write(&row);
+    work.as_mut().unwrap().await_points(1);
+    assert!(publish(&root, &mut work).generation > current.generation);
+}
