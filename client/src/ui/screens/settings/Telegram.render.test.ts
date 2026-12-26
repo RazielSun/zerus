@@ -62,25 +62,29 @@ it("closes a pairing when its extension is disabled and releases its ticket", as
 it("keeps the connected settings minimal and explicitly confirms a global disconnect", async () => {
   mock.mockResolvedValue(connected);
   mount();
-  await vi.waitFor(() => expect(button("Test connection")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Manage bot")).toBeTruthy());
+  expect(button("Disconnect bot")).toBeUndefined();
+  button("Manage bot").click();
   expect(document.querySelector("input")).toBeNull();
   expect(document.body.textContent).toContain("@fixture_bot");
   expect(document.body.textContent).not.toContain("Connected chats");
   button("Test connection").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Connection successful"));
-  button("Disconnect").click();
+  button("Disconnect bot").click();
   expect(mock).toHaveBeenCalledTimes(2);
-  button("Disconnect").click();
+  button("Disconnect bot").click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "disconnect", key: "account" }, undefined);
   expect(document.body.textContent).toContain("Disconnecting…");
-  expect(button("Disconnect").disabled).toBe(true);
+  expect(button("Disconnect bot").disabled).toBe(true);
 });
 
 it("keeps a polling error visible when the bot configuration passes its test", async () => {
   const problem = "Telegram rate limit reached. Try again later.";
   mock.mockResolvedValue({ ...connected, problem });
   mount();
-  await vi.waitFor(() => expect(button("Test connection")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Manage bot")).toBeTruthy());
+  expect(button("Disconnect bot")).toBeUndefined();
+  button("Manage bot").click();
   button("Test connection").click();
   await vi.waitFor(() => expect(button("Test connection").disabled).toBe(false));
   expect(mock).toHaveBeenCalledTimes(2);
@@ -259,14 +263,17 @@ it("pairs and confirms an all-project forum before enabling automatic exports", 
     .mockResolvedValueOnce({ ...ready, automatic: true })
     .mockResolvedValue(connected);
   mount();
-  await vi.waitFor(() => expect(button("Choose topic group")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Choose group in Telegram")).toBeTruthy());
   const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
-  expect(toggle().disabled).toBe(true);
-  button("Choose topic group").click();
+  expect(toggle()).toBeNull();
+  expect(document.querySelector('[role="combobox"]')).toBeNull();
+  expect(document.body.textContent).toContain("No group selected");
+  expect(document.body.textContent).toContain("Select Telegram Group");
+  button("Choose group in Telegram").click();
   await vi.waitFor(() => expect(button("Use group")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select_forum", key: "account", project: null }, undefined);
   expect(document.body.textContent).toContain("Workspace");
-  expect(document.body.textContent).toContain("Everyone in the group");
+  expect(document.body.textContent).toContain("Everyone in this group");
   button("Use group").click();
   await vi.waitFor(() => expect(toggle().disabled).toBe(false));
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "confirm", ticket: "pick" }, undefined);
@@ -274,8 +281,11 @@ it("pairs and confirms an all-project forum before enabling automatic exports", 
   toggle().click();
   await vi.waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "automatic", key: "account", enabled: true }, undefined);
-  button("Clear default").click();
-  await vi.waitFor(() => expect(toggle().disabled).toBe(true));
+  button("Unlink").click();
+  expect(mock).toHaveBeenCalledTimes(4);
+  button("Unlink group").click();
+  await vi.waitFor(() => expect(toggle()).toBeNull());
+  expect(button("Choose group in Telegram")).toBeTruthy();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "remove_forum", key: "all" }, undefined);
 });
 
@@ -306,14 +316,60 @@ it("uses the selected Zerus project ID for the topic group, even after the name 
   try {
     mock.mockResolvedValue(connected);
     mount();
-    await vi.waitFor(() => expect(button("Choose topic group")).toBeTruthy());
-    document.getElementById("telegram-scope")!.click();
+    await vi.waitFor(() => expect(button("Choose group in Telegram")).toBeTruthy());
+    button("Add project group").click();
+    expect(button("Choose group in Telegram")).toBeUndefined();
+    document.getElementById("telegram-project")!.click();
     await vi.waitFor(() => expect(button("Design")).toBeTruthy());
     button("Design").click();
     setName("Redesign");
-    expect(document.getElementById("telegram-scope")?.textContent).toContain("Redesign");
-    button("Choose topic group").click();
+    expect(document.getElementById("telegram-project")?.textContent).toContain("Redesign");
+    button("Choose group in Telegram").click();
     expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select_forum", key: "account", project: "p" }, undefined);
+  } finally {
+    applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
+  }
+});
+
+it("shows the handoff steps and permits reopening Telegram without confirming a missing candidate", async () => {
+  mock.mockResolvedValueOnce({ ...connected, pending: "first", forum_project: "p" })
+    .mockResolvedValueOnce({ ...connected, pending: "second", forum_project: "p", group: "Product" })
+    .mockResolvedValue(connected);
+  mount();
+  await vi.waitFor(() => expect(button("Open Telegram again")).toBeTruthy());
+  expect(button("Use group")).toBeUndefined();
+  expect(document.querySelectorAll("ol li")).toHaveLength(3);
+  expect(document.body.textContent).toContain("manage topics");
+  button("Open Telegram again").click();
+  await vi.waitFor(() => expect(button("Use group")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select_forum", project: "p", key: "account" }, undefined);
+  expect(document.body.textContent).toContain("Product");
+  expect(document.body.textContent).toContain("add sessions manually");
+  button("Cancel").click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "cancel", ticket: "second" }, undefined);
+  await vi.waitFor(() => expect(button("Add project group")).toBeTruthy());
+});
+
+it("shows each current destination and explains the fallback before unlinking a project", async () => {
+  const shared = { key: "g", project: null, title: "Shared" };
+  const project = { key: "d", project: "p", title: "Studio" };
+  applyGrouping({ ...emptyBatch(), grouping: { ...emptyGrouping(), loaded: true,
+    headers: [{ id: "p", name: "Design", color: null, accessible: true, collapsed: false, is_default: false, palette: 0 }] } });
+  try {
+    mock.mockResolvedValueOnce({ ...connected, automatic: true, forums: [shared, project] })
+      .mockResolvedValue({ ...connected, automatic: true, forums: [shared] });
+    mount();
+    await vi.waitFor(() => expect(button("Change group")).toBeTruthy());
+    expect(document.body.textContent).toContain("Export an existing session");
+    expect(document.body.textContent).toContain("Studio");
+    document.querySelector<HTMLButtonElement>('[aria-label="Unlink Studio"]')!.click();
+    expect(document.body.textContent).toContain("New exports for this project will go to Shared");
+    expect(mock).toHaveBeenCalledTimes(1);
+    button("Unlink group").click();
+    await vi.waitFor(() => expect(button("Add project group")).toBeTruthy());
+    expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "remove_forum", key: "d" }, undefined);
+    expect(document.body.textContent).not.toContain("Studio");
+    expect(document.body.textContent).toContain("Shared");
   } finally {
     applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
   }

@@ -8,7 +8,7 @@ type Details = { location: string; requirement: string };
 export function featureDetails(id: ExtensionId): Details {
   switch (id) {
     case "messaging.telegram":
-      return { location: tr("Integrations"), requirement: tr("Use External Chat in a session menu to connect a private group.") };
+      return { location: tr("Integrations"), requirement: tr("Choose groups in Telegram settings or use External Chat for a single session.") };
     case "analytics.tokens":
       return { location: tr("Analytics"), requirement: tr("Uses token details recorded by the selected computers.") };
     case "analytics.activity":

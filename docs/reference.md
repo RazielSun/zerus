@@ -2732,7 +2732,7 @@ leave this switch unchanged.
    groups. If you added the bot before enabling group messages, remove it
    and add it again. The token stays in this computer's system credential
    store. The desktop app contacts the Telegram Bot API directly.
-   **Test connection** checks the token, webhook and group permissions.
+   **Manage bot → Test connection** checks the token, webhook and group permissions.
 3. For a dedicated session group, choose a private Telegram group without topics. Everyone with access
    to the group can read the messages and replies shared there. Only messages
    from the Telegram account you verified in Zerus go to the agent.
@@ -2749,22 +2749,29 @@ leave this switch unchanged.
 
 #### Sharing a group with topics
 
-In **Settings → Integrations → Telegram → Topic groups**, choose **All projects**
-or a Zerus project. Choose **Choose topic group**, select a private supergroup
-with topics enabled in Telegram and grant the bot **Manage Topics**. Confirm
-the group name in Zerus with **Use group**. Everyone in that group can read
-the exported messages and files. Only your verified Telegram account can
-send input to the agent.
+In **Settings → Integrations → Telegram**, a connected bot and the groups
+it uses are shown separately. Create a private Telegram group with topics
+enabled or use an existing one.
 
-* **All projects** creates topics named `Project: Session`.
-* A project's own group takes priority and uses just the session name.
-  The project follows its Zerus catalog ID across renames and computers.
-* **External Chat → Separate group** uses a private group without topics
-  for just that session. Each session has a single active destination.
-  Changing or clearing a default or moving a session leaves its current
-  export in place. Disable it before selecting a different destination.
+1. For a shared group, click **Choose group in Telegram** under **Shared
+   group for all projects**. The bot names each topic \`Project: Session\`.
+   For just one project, click **Add project group**, select the Zerus project,
+   then click **Choose group in Telegram**. A project group takes priority
+   over the shared group and uses just the session name for each topic.
+   The project follows its Zerus catalog ID across renames and computers.
+2. Select the group in Telegram and grant the bot **Manage Topics**. If the
+   picker did not open, click **Open Telegram again** in Zerus.
+3. Return to Zerus, check the project and the group name, and click **Use
+   group**. Everyone in that group can read the exported messages and files.
+   Only your verified Telegram account can send input to the agent.
 
-**Automatically export new sessions** is off by default. When enabled it
+**External Chat → Separate group** uses a private group without topics
+for just that session. Each session has a single active destination.
+Changing or unlinking a group or moving a session leaves its current
+export in place. Disable it before selecting a different destination.
+
+After linking a group, **Automatically export new sessions** becomes
+available. It is off by default. When enabled it
 covers new sessions started from this desktop with a matching group. Startup,
 resume, fresh listings and reconnects do not enroll existing sessions.
 Use **External Chat → Add session to export** for an existing session or
@@ -2775,7 +2782,7 @@ retrying if topic creation could not be confirmed.
 and the bot in the group. Zerus remembers the last 64 disabled topics on
 this device. Re-enabling a session in the same group reuses its remembered
 topic and skips messages sent while disabled. Up to 64 bindings can be active
-at once. **Clear default** stops using a group for future exports. Removing
+at once. **Unlink → Unlink group** stops using a group for future exports. Removing
 a project default restores the all-projects fallback if configured.
 
 #### Messaging
@@ -2866,7 +2873,7 @@ automatically repeats an uncertain send.
 to leave the group. Wait for the disconnected state before quitting Zerus.
 Removing the bot in Telegram alone leaves the binding and queued input in
 Zerus. You can disconnect an archived session before choosing **Forget**.
-**Disconnect** in Telegram settings clears all local
+**Manage bot → Disconnect bot** in Telegram settings clears all local
 bindings and removes the stored credential. It preserves Telegram groups,
 messages and bot settings. Use **@BotFather** to revoke a token or change
 the bot's group permissions. If the credential store is locked during
