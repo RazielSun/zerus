@@ -1652,11 +1652,16 @@ class WorkflowSecurityTests(unittest.TestCase):
 
         # Pin the complete, ordered set of immutable synthetic quota fixtures
         # reviewed in 7781463b4. Even a change to one line number must fail.
-        quota_fixtures = fingerprints[3:]
+        quota_fixtures = fingerprints[3:-1]
         self.assertEqual(len(quota_fixtures), 58)
         self.assertEqual(
             hashlib.sha256("\n".join(quota_fixtures).encode()).hexdigest(),
             "3412ad202d57031f88b167be1ac5db17bafcfdabafb9e8743418d7fb80aa1522",
+        )
+        # The extension descriptor uses a public publisher key (b4ddb7dec).
+        self.assertEqual(
+            fingerprints[-1],
+            "6b7a409bd3d29f74a18883a9fb0b2434b396a4d3:crates/extension-repository/src/storage/tests.rs:generic-api-key:28",
         )
 
     def test_cache_directories_stay_outside_uploaded_paths(self):
