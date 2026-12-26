@@ -41,13 +41,18 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
     let mut request = signed(&EXAMPLE.replace(ID, PACKAGE), 0, None, 1);
     let file: Change = serde_json::from_value(request.clone()).unwrap();
     assert!(file
-        .recheck_repository(|_, _| panic!("unexpected fetch"))
+        .recheck_repository(|_, _, _| panic!("unexpected fetch"))
         .unwrap()
         .is_none());
 
     let source = "ac".repeat(32);
     for marker in [
         json!({"repository": true}),
+        json!({"repositoryRevision": source}),
+        json!({"repositoryMirror": source, "repositoryRevision":source}),
+        json!({"repository": true,"repositorySource":source, "repositorySaved":true,"repositoryMirror":source}),
+        json!({"repository": true,"repositorySource":source, "repositorySaved":false,"repositoryMirror":source,"repositoryRevision":source}),
+        json!({"repository": true,"repositorySource":source, "repositorySaved":true,"repositoryMirror":source,"repositoryRevision":"unknown"}),
         json!({"repository": true, "repositorySource": source}),
         json!({"repository": true, "repositorySource": "bad", "repositorySaved": false}),
         json!({"repositorySource": source, "repositorySaved": true}),
@@ -59,7 +64,7 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
             .extend(marker.as_object().unwrap().clone());
         let change: Change = serde_json::from_value(invalid).unwrap();
         assert!(matches!(
-            change.recheck_repository(|_, _| panic!("malformed proof fetched")),
+            change.recheck_repository(|_, _, _| panic!("malformed proof fetched")),
             Err(Error::Repository)
         ));
     }
@@ -67,6 +72,22 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
     request["proof"]["repository"] = json!(true);
     request["proof"]["repositorySource"] = json!(source);
     request["proof"]["repositorySaved"] = json!(false);
+    let mut managed = request.clone();
+    managed["proof"]["repositorySaved"] = json!(true);
+    managed["proof"]["repositoryRevision"] = json!("bd".repeat(32));
+    managed["proof"]["repositoryMirror"] = json!("ce".repeat(32));
+    let online: Change = serde_json::from_value(managed).unwrap();
+    assert!(matches!(
+        online.recheck_repository(|actual, saved, managed| {
+            assert!(saved);
+            assert_eq!(actual, source);
+            let (mirror, revision) = managed.unwrap();
+            assert_eq!(mirror, "ce".repeat(32));
+            assert_eq!(revision, "bd".repeat(32));
+            Err(RepositoryError::Changed)
+        }),
+        Err(Error::Repository)
+    ));
     let change: Change = serde_json::from_value(request).unwrap();
     assert!(change.verified_publisher().unwrap().is_some());
     for failure in [
@@ -76,7 +97,8 @@ fn repository_confirmation_requires_a_fresh_review_but_file_import_stays_offline
         RepositoryError::Changed,
     ] {
         assert!(matches!(
-            change.recheck_repository(|actual, saved| {
+            change.recheck_repository(|actual, saved, managed| {
+                assert!(managed.is_none());
                 assert_eq!(actual, source);
                 assert!(!saved);
                 Err(failure)

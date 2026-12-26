@@ -20,7 +20,7 @@ fn sync(dir: &Path) -> Result<()> {
         .map_err(|_| Error::Storage)
 }
 
-pub(super) fn replace(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+pub(crate) fn replace(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     let mut pending = tempfile::NamedTempFile::new_in(dir).map_err(|_| Error::Storage)?;
     pending.write_all(data).map_err(|_| Error::Storage)?;
     pending.as_file().sync_all().map_err(|_| Error::Storage)?;
@@ -225,6 +225,7 @@ mod tests {
             source: [2; 32],
             enrollment: Some([3; 16]),
             history: History::default(),
+            managed: None,
             last: None,
         };
         next.accept(42, [9; 32]);
@@ -263,6 +264,7 @@ mod tests {
             source: [7; 32],
             enrollment: None,
             history: History::default(),
+            managed: None,
             last: None,
         };
         state.accept(40, [1; 32]);

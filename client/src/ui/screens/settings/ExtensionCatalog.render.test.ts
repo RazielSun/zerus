@@ -13,11 +13,12 @@ import { bus } from "../../../store/notices";
 import { settingsReady } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux" }));
+const ipc = vi.hoisted(() => ({ online: vi.fn(), invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux" }));
 vi.mock("../../../store/shortcuts", async original => ({
   ...await original<object>(), get platform() { return ipc.platform; },
 }));
-vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: ipc.invoke }));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke: (cmd: string, ...args: unknown[]) =>
+  cmd.startsWith("extension_source_") ? ipc.online(cmd, ...args) : ipc.invoke(cmd, ...args) }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: ipc.listen }));
 const host = document.createElement("div");
 let dispose: () => void;
@@ -92,6 +93,7 @@ async function mount(initial: InstalledPackage[] = []) {
   let snapshot: PackageSnapshot = { packages: initial, revision: 1 };
   const writes: PackageChange[] = [];
   ipc.listen.mockResolvedValue(ipc.unsubscribe);
+  ipc.online.mockReset().mockResolvedValue({ config: null, saved: null, checked: null, issue: null, cached: false });
   ipc.invoke.mockImplementation(async (name, payload) => {
     if (name === "extension_packages_list") return snapshot;
     if (name === "extension_repository_status") return null;
@@ -1612,6 +1614,175 @@ const sourcesTab = () => host.querySelector<HTMLButtonElement>("[data-area=sourc
 const summary = () => host.querySelector<HTMLElement>(".es-repository")!;
 const savedOrbit = { source: fingerprint, lastAccepted: 8, revision };
 const offline = { port: null, saved: savedOrbit, publisherKey: null, matches: null, checked: null };
+const managedPanel = () => host.querySelector<HTMLElement>(".ms-source")!;
+const mirrorId = "aa".repeat(32);
+const proofRevision = "bb".repeat(32);
+const address = "https://mirror.example.org:443";
+
+async function inspectManaged(namespace = "orbit", saved = savedOrbit) {
+  const config = { namespace, publisherKey, address, mirrorId, matches: true, rootSha256: "cc".repeat(32),
+    digest: "dd".repeat(32), sequence: 8, validUntil: Math.floor(Date.now() / 1000) + 3600 };
+  ipc.online.mockResolvedValue({ config, saved, checked: null, issue: null, cached: true });
+  ipc.invoke.mockResolvedValueOnce({ ...offline, saved: null });
+  sourcesTab().click();
+  await vi.waitFor(() => expect(managedPanel().textContent).toContain(address));
+}
+
+function managedResponse(file: object = catalog) {
+  const { text, response } = numbered(9, file);
+  const proof = { text, publicKey: publisherKey };
+  ipc.online.mockResolvedValueOnce({ ...proof, source: fingerprint, saved: true, revision: proofRevision });
+  ipc.invoke.mockResolvedValueOnce(response);
+  return { ...proof, repository: true, repositorySource: fingerprint, repositorySaved: true,
+    repositoryMirror: mirrorId, repositoryRevision: proofRevision };
+}
+
+it("opens only the selected HTTPS mirror and keeps its verified revision through installation", async () => {
+  const writes = await mount();
+  type("hidden-result");
+  await inspectManaged("kiln");
+  expect(ipc.online.mock.calls).toStrictEqual([["extension_source_status"]]);
+  const proof = managedResponse(release.catalog);
+  click(managedPanel(), "Open HTTPS catalog");
+  const row = () => host.querySelector<HTMLElement>('[data-file-package="kiln.batch-watch"]')!;
+  await vi.waitFor(() => expect(row()).toBeTruthy());
+  expect(search().value).toBe("");
+  expect(ipc.online.mock.calls[1]).toStrictEqual(["extension_source_open", { current: savedOrbit, mirrorId }]);
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_signed_catalog_preview", { text: proof.text, publicKey: publisherKey });
+  const file = host.querySelector(".ec-file")!;
+  expect(file.textContent).toContain(address);
+  expect(file.textContent).toContain("Edition 9");
+  expect(file.textContent).not.toContain("Local test repository");
+  expect(file.textContent).not.toContain("Refresh repository");
+  click(row(), "Review installation…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("HTTPS repository"));
+  expect(dialog().textContent).toContain(fingerprint);
+  expect(dialog().textContent).toContain(publisherKey);
+  expect(dialog().textContent).not.toContain("test server");
+  expect(writes).toEqual([]);
+  click(dialog(), "Install");
+  await vi.waitFor(() => expect(row().textContent).toContain("Installed, disabled"));
+  expect(writes).toStrictEqual([{
+    action: "install", id: batchWatch.manifest.id, digest: batchWatch.digest,
+    text: JSON.stringify(batchWatch.manifest), proof, revision: 1,
+  }]);
+  expect(ipc.online).toHaveBeenCalledTimes(2);
+});
+
+it("drops HTTPS offers after a rejected update without falling back to the test repository or retrying", async () => {
+  const current = sample("0.8.0");
+  const writes = await mount([{ ...current, source: "local", enabled: true, previous: null, publisherKey, publisherSequence: 6 }]);
+  await inspectManaged();
+  const proof = managedResponse({ ...catalog, withdrawn: [
+    { id: current.manifest.id, version: current.manifest.version, digest: current.digest },
+  ] });
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  click(host, "Save warning");
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toStrictEqual({ action: "remember", id: current.manifest.id, revision: 1,
+    current: current.digest, digest: current.digest, proof });
+  click(listing(), "Review update…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("HTTPS repository"));
+  ipc.invoke.mockRejectedValueOnce("repository");
+  click(dialog(), "Update");
+  await vi.waitFor(() => expect(host.querySelector(".extension-catalog [role=alert]")?.textContent)
+    .toContain("The repository changed or could not be verified."));
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_package_change", { change: {
+    action: "update", current: current.digest, id: external.manifest.id, digest: external.digest,
+    text: JSON.stringify(external.manifest), proof, revision: 2,
+  } });
+  expect(host.querySelector(".ec-file, .ec-repository, .ec-withdrawals")).toBeNull();
+  expect(dialog()).toBeNull();
+  expect(ipc.online).toHaveBeenCalledTimes(2);
+  expect(writes).toHaveLength(1);
+});
+
+it("discards HTTPS offers on confirmed Forget even if the outcome is unknown", async () => {
+  const writes = await mount();
+  await inspectManaged();
+  managedResponse();
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  const advanced = { ...savedOrbit, lastAccepted: 9 };
+  await inspectManaged("orbit", advanced);
+  click(managedPanel(), "Forget HTTPS source…");
+  expect(host.textContent).toContain("Review catalog");
+  ipc.online.mockRejectedValueOnce("busy");
+  click(managedPanel(), "Forget HTTPS source");
+  expect(host.textContent).not.toContain("Review catalog");
+  await vi.waitFor(() => expect(managedPanel().querySelector("[role=alert]")?.textContent).toContain("in progress"));
+  expect(ipc.online.mock.calls.slice(3)).toStrictEqual([
+    ["extension_source_forget", { current: advanced }], ["extension_source_status"],
+  ]);
+  filter("catalog").click();
+  expect(host.querySelector(".ec-file, .ec-repository")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("discards a previously opened HTTPS catalog on learning that another window advanced the source", async () => {
+  const writes = await mount();
+  await inspectManaged();
+  managedResponse();
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  await inspectManaged("orbit", { ...savedOrbit, lastAccepted: 10 });
+  expect(host.textContent).not.toContain("Review catalog");
+  filter("catalog").click();
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("rejects a mismatched publisher before signature preview and an older HTTPS edition before browsing", async () => {
+  const writes = await mount();
+  await inspectManaged();
+  const { text, response } = numbered(7);
+  const reviewed = { text, publicKey: publisherKey, source: fingerprint, saved: true, revision: proofRevision };
+  ipc.online.mockResolvedValueOnce({ ...reviewed, publicKey: nextKey });
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(managedPanel().getAttribute("aria-busy")).toBe("false"));
+  expect(managedPanel().querySelector("[role=alert]")?.textContent).toContain("did not match");
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_repository_details");
+  ipc.online.mockResolvedValueOnce(reviewed);
+  ipc.invoke.mockResolvedValueOnce(response);
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(managedPanel().getAttribute("aria-busy")).toBe("false"));
+  expect(managedPanel().querySelector("[role=alert]")?.textContent).toContain("did not match");
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_signed_catalog_preview", { text, publicKey: publisherKey });
+  expect(ipc.online.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "extension_source_status", "extension_source_open", "extension_source_status", "extension_source_open", "extension_source_status",
+  ]);
+  filter("catalog").click();
+  expect(host.querySelector(".ec-file, .ec-repository")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("ignores a late HTTPS download and a late signature preview after leaving Sources", async () => {
+  const writes = await mount();
+  const { text, response } = numbered(9);
+  const reviewed = { text, publicKey: publisherKey, source: fingerprint, saved: true, revision: proofRevision };
+  await inspectManaged();
+  let finish!: (value: object) => void;
+  ipc.online.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  click(managedPanel(), "Open HTTPS catalog");
+  manageTab().click();
+  finish(reviewed);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(ipc.invoke).toHaveBeenLastCalledWith("extension_repository_details");
+  await inspectManaged();
+  ipc.online.mockResolvedValueOnce(reviewed);
+  ipc.invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(ipc.invoke).toHaveBeenLastCalledWith("extension_signed_catalog_preview",
+    { text, publicKey: publisherKey }));
+  manageTab().click();
+  finish(response);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(manageTab().getAttribute("aria-pressed")).toBe("true");
+  filter("catalog").click();
+  expect(host.querySelector(".ec-file, .ec-repository")).toBeNull();
+  expect(writes).toEqual([]);
+});
 
 it("reads source details only on demand and preserves open files and personal search across inspection", async () => {
   const writes = await mount();

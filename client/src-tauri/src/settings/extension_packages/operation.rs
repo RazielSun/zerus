@@ -148,6 +148,8 @@ fn change(request: Request) -> Result<Option<Change>> {
                 repository: false,
                 repository_source: None,
                 repository_saved: None,
+                repository_mirror: None,
+                repository_revision: None,
             };
             (Some(manifest), Some(proof))
         }

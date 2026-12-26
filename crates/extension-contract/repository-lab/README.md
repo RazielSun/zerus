@@ -1,6 +1,6 @@
 # Extension repository rehearsal
 
-This is a developer fixture for one synthetic publisher and one delegated
+The default developer fixture has one synthetic publisher and one delegated
 namespace, `orbit`. It starts a disposable HTTP mirror on IPv4 loopback,
 runs a real [python-tuf Updater](https://theupdateframework.readthedocs.io/en/latest/api/tuf.ngclient.updater.html)
 against it, then passes the verified bytes to the Rust catalog validator.
@@ -43,8 +43,12 @@ its own private state. Each row adds a `native` result. The refusal stage,
 last accepted edition and target request decision must agree. Request
 counts can differ because Rust fetches all current roles on each check.
 The desktop and the comparison driver use the same Rust client.
-Compare mode also builds the `repository-session` example and tests
-remembering and forgetting a source across separate native processes.
+Compare mode also builds the `repository-session` and `managed-session`
+examples. Separate tests check enrollment across fresh native processes.
+The [managed tests](test_managed.py) use HTTPS with a second synthetic
+namespace, `kiln`. They cover TLS identity, independent enrollment, stale
+or interrupted confirmations, publisher recovery, clock constraints,
+revocation, offline behavior, partial state loss and cache write failures.
 
 The client uses the prerelease
 [rust-tuf Database](https://docs.rs/tuf/0.3.0-beta14/tuf/database/struct.Database.html)
@@ -55,6 +59,55 @@ digest checks for verified roles, keeps snapshot version floors and replays
 up to eight consecutive root updates from the initial anchor. Its private
 checkpoint is limited to 768 KiB. A failed target can still advance verified
 metadata. The publisher edition advances only on a complete check.
+
+## Rehearse a managed HTTPS source
+
+```sh
+bash crates/extension-contract/repository-lab/run.sh serve-https
+```
+
+Keep the server running. Its first JSON line gives you a temporary
+`home`, the independent `source` fingerprint and edition 40. The command
+leaves personal profiles and system trust untouched. In the temporary
+home, `.config/hgs/extension-source/mirror.json` supplies the ephemeral
+port on `127.0.0.1`, the TLS name `mirror.example.org` and a private
+test CA certificate. The separate `trust.json` supplies the bootstrap
+root, namespace, publisher key and exact edition checkpoint with a
+one-hour enrollment window. The fingerprint is the lowercase SHA-256
+hex digest of that file's exact bytes. Only this test simulates an
+independent operator by printing the fingerprint in the server terminal.
+
+In another terminal, pass the printed `home` as a positional argument to
+the example. Use the same Cargo target directory in both terminals.
+
+```sh
+profile='PASTE_THE_TEMPORARY_HOME_HERE'
+tool="${CARGO_TARGET_DIR:-crates/extension-contract/target}/debug/examples/managed-session"
+printf '%s\n' '{"action":"status"}' | "$tool" "$profile"
+```
+
+Each process handles one JSON object. Use [the tests](test_managed.py)
+for executable request examples.
+
+1. Send `check` with `current` from status's `saved` (initially null),
+   `mirrorId` from `config.mirrorId` and `fingerprint` from the operator.
+2. Review the publisher, edition and digest. Send `apply` with the same
+   inputs plus the returned `reviewId`, `digest` and `lastAccepted` as
+   `edition`. A preview lasts ten minutes. A newer preview supersedes
+   it. A failed transfer during confirmation needs a fresh review.
+3. Use a fresh `status` for each `open` (`current`, `mirrorId`) or
+   `forget` (`current`). The `revision` from `open` is a package proof.
+   Send it with `source` and `mirrorId` to `recheck` before using a review.
+
+Enter one command per line in the server terminal.
+
+| Command | Effect |
+| --- | --- |
+| `update` | Issue the next catalog. The first update from 40 rotates the root and leaves the operator fingerprint unchanged. |
+| `cut`, `revoke`, `restore` | Interrupt the target body, remove the delegation or republish the current edition with fresh metadata. |
+| `offline`, `online` | Stop the listener, then bind a new private mirror. Refresh status for its new `mirrorId`. |
+| `recover` | Issue a higher edition with new repository and publisher keys. Review and confirm the new operator fingerprint. |
+| `quit` | Stop the listener and discard the entire temporary home. |
 
 ## Connect a local desktop
 

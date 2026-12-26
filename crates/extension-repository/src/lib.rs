@@ -1,5 +1,6 @@
 //! Fixed-source repository verification. No package installation authority.
 mod local;
+pub mod managed;
 mod metadata;
 pub use local::Details;
 use serde::Serialize;
@@ -17,6 +18,9 @@ pub enum Error {
     Storage,
     Busy,
     Changed,
+    Clock,
+    Configuration,
+    Expired,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -61,6 +65,8 @@ pub struct Review {
     pub source: String,
     pub saved: bool,
     pub revision: String,
+    #[serde(skip)]
+    authorization: Option<managed::Authorization>,
     #[serde(skip)]
     _writer: File,
     #[serde(skip)]
@@ -137,6 +143,7 @@ impl Client {
             source: hex::encode(self.source),
             saved,
             revision,
+            authorization: None,
             _writer: writer,
             _store: None,
         }
@@ -145,7 +152,7 @@ impl Client {
     fn verify(&self, state: &mut State, dir: &Path) -> Result<(String, Checked)> {
         let mut session = Session::new(self.port)?;
         let previous = state.history.clone();
-        let result = metadata::resolve(&mut state.history, &self.bootstrap, &mut |path| {
+        let result = metadata::resolve(&mut state.history, &self.bootstrap, "orbit", &mut |path| {
             session.get(path, MAX_METADATA).map_err(|err| {
                 if err == Error::Download {
                     Error::Metadata
@@ -158,39 +165,58 @@ impl Client {
             state.save(dir)?;
         }
         let target = result?;
-        if target.length == 0 || target.length > MAX_CATALOG_BYTES {
-            return Err(Error::Limits);
-        }
-        let path = format!("/targets/orbit/{}.catalog.json", hex::encode(target.sha256));
-        let payload = session.get(&path, target.length)?.ok_or(Error::Download)?;
-        if payload.len() != target.length
-            || <[u8; 32]>::from(Sha256::digest(&payload)) != target.sha256
-        {
-            return Err(Error::Download);
-        }
-        let text = String::from_utf8(payload).map_err(|_| Error::Publisher)?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| Error::Publisher)?
-            .as_secs();
-        let (_, edition) =
-            verify_catalog_target(&text, "orbit", &self.publisher_key, now, state.checkpoint())
-                .map_err(|_| Error::Publisher)?;
-        if state
-            .checkpoint()
-            .is_none_or(|p| p.sequence != edition.sequence)
-        {
-            state.accept(edition.sequence, target.sha256);
+        let (text, checked, sequence) =
+            download(&mut session, &target, "orbit", &self.publisher_key, state)?;
+        if state.checkpoint().is_none_or(|p| p.sequence != sequence) {
+            state.accept(sequence, target.sha256);
             state.save(dir)?;
         }
-        Ok((
-            text,
-            Checked {
-                verified_at: now,
-                issued_at: edition.issued_at,
-                expires_at: edition.expires_at,
-                digest: hex::encode(target.sha256),
-            },
-        ))
+        Ok((text, checked))
     }
+}
+
+fn now() -> Result<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::Clock)
+        .map(|d| d.as_secs())
+}
+
+fn download(
+    session: &mut Session,
+    target: &metadata::Target,
+    namespace: &str,
+    publisher_key: &str,
+    state: &State,
+) -> Result<(String, Checked, u32)> {
+    if target.length == 0 || target.length > MAX_CATALOG_BYTES {
+        return Err(Error::Limits);
+    }
+    let path = format!(
+        "/targets/{namespace}/{}.catalog.json",
+        hex::encode(target.sha256)
+    );
+    let payload = session.get(&path, target.length)?.ok_or(Error::Download)?;
+    if payload.len() != target.length || <[u8; 32]>::from(Sha256::digest(&payload)) != target.sha256
+    {
+        return Err(Error::Download);
+    }
+    let text = String::from_utf8(payload).map_err(|_| Error::Publisher)?;
+    let now = now()?;
+    if now as i64 >= target.expires_at {
+        return Err(Error::Metadata);
+    }
+    let (_, edition) =
+        verify_catalog_target(&text, namespace, publisher_key, now, state.checkpoint())
+            .map_err(|_| Error::Publisher)?;
+    Ok((
+        text,
+        Checked {
+            verified_at: now,
+            issued_at: edition.issued_at,
+            expires_at: edition.expires_at,
+            digest: hex::encode(target.sha256),
+        },
+        edition.sequence,
+    ))
 }

@@ -21,6 +21,7 @@ type ClaimReview = () => () => boolean;
 
 function catalogTitle(file: CatalogFile) {
   if (file.release) return tr("GitHub example catalog");
+  if (file.managedAddress) return tr("HTTPS repository");
   if (file.repository) return tr("Local test repository");
   return file.example ? tr("Example catalog") : tr("Catalog from file");
 }
@@ -209,6 +210,7 @@ export function ExtensionCatalog(props: {
         <button type="button" class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
       </div>
     </Show>
+    <Show when={source.managedFailure()}>{failure => <p role="alert">{failure()}</p>}</Show>
     <Show when={source.file()} keyed fallback={
       <Show when={source.repository()} fallback={
         <Show when={packages.supported()}>
@@ -236,7 +238,8 @@ export function ExtensionCatalog(props: {
           <Icon name="file-text" size={17} />
           <h4>{catalogTitle(file)} <bdi dir="ltr">{file.namespace}</bdi></h4>
           <span>{tr("Packages in file (%1)", file.packages.length + (file.unavailable?.length ?? 0))}</span>
-          <Show when={file.repository}>
+          <Show when={file.managedAddress}>{address => <bdi dir="ltr">{address()}</bdi>}</Show>
+          <Show when={file.repository && !file.managedAddress}>
             <button type="button" class="btn small" onClick={() => void source.checkRepository()}>
               {tr("Refresh repository")}
             </button>
@@ -266,7 +269,7 @@ export function ExtensionCatalog(props: {
               <p>{tr("Check that this key belongs to the publisher and the catalog is current. Review permissions before installing.")}</p>
             }>
               <RepositorySource file={file} remember={source.remember} claimReview={props.claimReview} />
-              <RepositoryNotice />
+              <RepositoryNotice managed={!!file.managedAddress} />
             </Show>
             <PublisherKey value={key()} />
             <Show when={file.edition} fallback={<p>{tr("This catalog has no edition number or expiry date.")}</p>}>

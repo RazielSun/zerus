@@ -372,7 +372,8 @@ installation. A planned handover assumes the old key is still trusted.
 The [author guide](../crates/extension-contract/README.md#sign-a-catalog-outside-zerus)
 describes the signing input, external signer and verification commands.
 Zerus stores the public update key and, for dated editions, the last
-accepted number. It discards the envelope when the file closes. The private
+accepted number. Closing a signed file discards its preview. A connected
+HTTPS repository keeps a separate local cache. The private
 store trusts its owning OS account. Its checksum detects accidental
 corruption and does not defend against someone who can rewrite that store.
 Unbound records keep their original byte representation. **Before
@@ -388,12 +389,11 @@ When a catalog is already open, **Review catalog** returns to that catalog
 and clears the search filter. Viewing Sources keeps the open catalog and
 its withdrawal notices intact. Importing a file never saves a repository.
 
-On Linux and macOS the local test repository card reads the saved profile
-and the private test server descriptor on a native worker. **Reload local
-details** repeats only those local reads. An address identifies the server
-configuration. It cannot tell you whether the server is running. The card
-shows the publisher key only when the descriptor matches the saved identity.
-Without a descriptor you can still inspect the saved fingerprint and edition.
+On Linux and macOS the **HTTPS repository** and **Local test repository**
+cards have separate histories. Opening Sources or choosing **Reload
+source settings** or **Reload local details** reads only local files.
+The address identifies the configured server. You can inspect the saved
+fingerprint and edition even when that server is offline.
 
 **Last successful check** and **Edition expires** describe a past
 verification. An older client or a change to the verification history can
@@ -402,6 +402,137 @@ and a changed server identity have separate warnings. The last failed check
 in these settings can appear alongside the same saved checkpoint. Opening
 the repository and confirming a package change each require live verification.
 There is no background polling or public URL entry.
+
+#### Connect an HTTPS repository
+
+Each Linux or macOS profile can opt into one operator-supplied source.
+Zerus ships without a configured mirror. The mirror sees your IP address
+and requests for metadata and catalogs. Zerus sends no credentials,
+package inventory or session data.
+
+1. Get `trust.json` and `mirror.json` from your operator. Save them under
+   `~/.config/hgs/extension-source/` on this computer. Use a private
+   directory (0700) and regular files (0600) owned by your account. Avoid
+   links. Obtain the SHA-256 of the **exact trust.json bytes** directly
+   from the operator over a trusted channel independent of the mirror.
+2. In **Settings → Extensions → Sources → HTTPS repository** choose
+   **Reload source settings**. Check the namespace and address. Choose
+   **Connect source…**, enter the 64 lowercase hexadecimal characters
+   and choose **Check source**. This contacts the mirror.
+3. Confirm the namespace, root fingerprint, publisher public key, edition
+   and catalog digest with your operator. **Connect source** checks the
+   live catalog and its signed metadata again before saving. A review is
+   single-use and lasts ten minutes. A newer review in another window
+   supersedes it. If the check fails, reload and review again.
+4. Choose **Open HTTPS catalog** or **Replace open catalog…**. This fetches
+   a fresh copy. Use the same action in Sources to refresh it. Each
+   installation, update or saved withdrawal warning requires another
+   live check. A change to the verified role chain requires another review
+   even if the catalog bytes are identical. Zerus checks the clock and the
+   earliest role or edition expiry again at the local write boundary.
+   Review permissions and enable installed packages separately.
+
+**Forget HTTPS source…** asks for confirmation before removing the
+source's saved history and rollback protection. This leaves both
+configuration files and installed packages intact. Verify the source
+independently before reconnecting.
+
+#### Supply a source as an operator
+
+Distribute two UTF-8 JSON objects, each at most 66,560 bytes. Omit
+private keys and any extra fields. Prepare `trust.json` from an
+independently reviewed root, publisher and current catalog.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `1` |
+| `namespace` | The delegated catalog namespace, for example `kiln` |
+| `bootstrap` | Hex of the full signed TUF root JSON (up to 32 KiB before encoding) |
+| `publisherKey` | Ed25519 public key in 64 lowercase hexadecimal characters |
+| `sequence` | Positive edition number of the current signed catalog |
+| `digest` | Lowercase SHA-256 hex of the complete signed catalog file |
+| `validUntil` | Setup deadline in Unix seconds, in the future and at most 30 days away |
+
+Use 1–40 lowercase ASCII letters, digits or hyphens in the namespace.
+Start with a letter and end with a letter or digit. The names `studio`,
+`zerus`, `root`, `timestamp`, `snapshot` and `targets` are reserved.
+
+Send users the SHA-256 of `trust.json` through a separate authenticated
+channel. Keep the exact edition available through confirmation. A changed catalog
+requires a new setup file and fingerprint for new users. For connected
+users, keep `trust.json` byte-for-byte unchanged through ordinary updates
+and root rotations. The setup deadline applies only when connecting or
+replacing a source. Each subsequent check uses the current metadata and
+signed edition validity periods.
+
+Supply the TLS endpoint separately in `mirror.json` using this format.
+
+```json
+{"schema":1,"host":"mirror.example.org","ip":"192.0.2.10","port":443}
+```
+
+Use a lowercase DNS name for certificate verification and a fixed IPv4
+or IPv6 address for the connection. For a private CA, add `caDer` with
+one hex-encoded DER certificate (up to 32 KiB before encoding). This
+replaces the built-in WebPKI roots for this mirror. To move the service,
+change only `mirror.json`, reload the settings and reopen the catalog.
+Moving a mirror grants no signing authority.
+
+The [native verifier](../crates/extension-repository/src/metadata.rs)
+supports a limited profile of
+[The Update Framework](https://theupdateframework.github.io/specification/latest/)
+with consistent snapshots. For `kiln`, serve the following paths.
+
+* `/metadata/<version>.root.json` for each consecutive root rotation.
+  Return 404 for the next unpublished version. Keep every intermediate
+  root available. Zerus accepts up to eight rotations from the bootstrap.
+* `/metadata/timestamp.json` and versioned `/metadata/<version>.<role>.json`
+  for `snapshot`, `targets` and `kiln`. The top-level targets must delegate
+  exactly `kiln/catalog.json` to a single terminating `kiln` role without
+  a top-level override. Each metadata file is limited to 32 KiB.
+* `/targets/kiln/<sha256>.catalog.json` for the exact target length and
+  SHA-256 in the delegation. Serve a current, publisher-signed schema 2
+  edition of at most 256 KiB. Reusing an edition requires identical bytes.
+
+Serve HTTP/1.1 over TLS with one `Content-Length` on successful responses,
+up to 32 headers in 8 KiB and no compression or chunked transfer. The
+client skips DNS, proxies, redirects and automatic retries. Each profile
+allows one active HTTPS check at a time. A refresh allows 10 seconds per
+request, 30 seconds overall, 32 requests, 2 MiB of bodies and 4 MiB of
+total wire traffic.
+
+To try this setup in an isolated temporary home, run
+`bash crates/extension-contract/repository-lab/run.sh serve-https`.
+Follow the [HTTPS rehearsal](../crates/extension-contract/repository-lab/README.md#rehearse-a-managed-https-source)
+to exercise enrollment, interruption and recovery with disposable keys.
+
+#### Recover an HTTPS source
+
+* **Offline, interrupted or out of space.** Restore connectivity or free
+  space, reload settings and open the catalog again. Zerus writes a
+  complete catalog to an inactive slot before advancing its checkpoint.
+  Verified metadata can advance even when the target fails. This keeps
+  a revocation effective. Cached bytes never authorize installation.
+* **Clock or metadata error.** Check the computer clock against a trusted
+  time source. A clock earlier than the last successful publication
+  blocks refresh. Failed attempts do not advance that clock floor.
+  The first check and restored profiles rely on accurate system time.
+  Restore missing intermediate roots and publish current metadata.
+  Keep the saved history while investigating.
+* **Lost or compromised keys, or an exhausted rotation chain.** Stop
+  using the old source. Independently authenticate a new trust file and
+  fingerprint for the **same namespace and a strictly later edition**.
+  Choose **Reload source settings → Review replacement…**, enter the
+  fingerprint and choose **Check source**.
+  Compare the old and new identities before choosing **Replace source**.
+  This starts a new repository history. Installed packages retain their
+  original update keys. For a planned publisher change use a separately
+  reviewed [signed transition file](#dated-editions-and-planned-key-changes).
+  Repository targets never perform a publisher handover.
+* **Lost or inconsistent profile.** Follow the
+  [backup procedure](#preserve-local-verification-history). After total
+  loss, obtain a current checkpoint and fingerprint independently before
+  enrolling again. An old setup file cannot establish the latest edition.
 
 #### Try the local test repository
 
@@ -430,9 +561,9 @@ bash crates/extension-contract/repository-lab/run.sh serve
    explicitly after checking it, or use a disposable profile for the trial.
    A subsequent server cannot update the previous publisher's package.
 
-The desktop makes no periodic requests. A check uses a native worker and
-only contacts `127.0.0.1` on the port in the private test descriptor. The
-renderer cannot choose a URL. An unsuccessful refresh clears offers.
+The local test repository uses a native worker and only contacts
+`127.0.0.1` on the port in the private test descriptor. The renderer
+cannot choose a URL. An unsuccessful refresh clears offers.
 Revocation affects new checks against this source. It does not disable
 installed copies or change the independent signed-file import workflow.
 
@@ -509,12 +640,17 @@ saved checkpoint, even if a revocation leaves the edition unchanged.
 
 With Zerus closed, preserve each complete set in the client data directory.
 
-* Source history uses `extension-repository-v1/state.json`,
+* HTTPS history uses `extension-repository-v1-https/state.json`,
+  `.extension-repository-v1-https.writer.lock` and
+  `.extension-repository-v1-https.head`. Preserve the two configuration
+  files separately. The optional `catalog-a.json` and `catalog-b.json`
+  slots hold copies of signed catalogs.
+* Local test history uses `extension-repository-v1/state.json`,
   `.extension-repository-v1.writer.lock` and `.extension-repository-v1.head`.
 * Installed packages use `extension-packages-v1.json`,
   `extension-packages-v1.lock` and `extension-packages-v1.checkpoint`.
 
-The optional `extension-repository-v1/last-check.json` holds display data
+The optional `last-check.json` in each source directory holds display data
 only. It must match the enrollment, full checkpoint revision, edition and
 catalog digest. A missing or unreadable receipt leaves the time unknown.
 It cannot grant access, restore history or override a failed check.
@@ -543,33 +679,12 @@ Initial installation, explicit removal, clock changes and unseen editions
 limit what local history can establish. The offline checks do not provide
 repository-wide freshness or emergency revocation.
 
-The native test client exercises a limited profile of
-[The Update Framework](https://theupdateframework.github.io/specification/latest/).
-A public source requires independent trust enrollment and recovery with
-the following separation of responsibilities.
-
-1. The repository client starts with an independently reviewed trust root.
-   Persist version history per source, process intermediate root changes
-   in order and check timestamp, snapshot and delegated targets before
-   exposing a consistent view of the index. Bind namespaces to reviewed
-   delegations. Define recovery for lost keys and conflicting publishers.
-2. A background fetcher enforces byte, time and concurrency limits. Stage
-   files privately, check target length and digest and atomically publish
-   only complete verified metadata. A stale cache may explain an outage
-   but cannot authorize a new installation.
-3. Pass verified targets through the same bounded catalog validation,
-   publisher checks and explicit local permission review. A mirror, index
-   refresh or repository key change cannot replace a package's update key,
-   enable an extension or trigger a rollback.
-
-The rehearsal covers a stale or missing index, interrupted transfers,
-changed target bytes, revoked delegation, mismatched namespaces and root
-rotation across updater restarts. Repeat these checks with long-lived
-source state and test power loss, real transport failures, clock
-changes, conflicting publisher claims and emergency trust recovery.
-A failed refresh must leave the installed copy usable without relaxing
-the key check. Complete the fleet latency trial and independent author
-review before enabling any public source.
+The [operator workflow](#connect-an-https-repository) covers one delegated
+namespace per profile. Before offering a public service, qualify long-lived
+source state under power loss, transport failures, clock changes, conflicting
+publisher claims and emergency recovery on both supported platforms.
+Complete a fleet latency trial and independent author review. A failed
+refresh must leave installed copies usable without relaxing their key checks.
 
 ### Provider adapters
 
@@ -1101,7 +1216,7 @@ Local packages are declarative. They receive no message text, raw
 Activity events, provider access, filesystem paths, network or commands.
 The SHA-256 digest identifies the canonical manifest, serialized as compact
 JSON in the native field order shown in the example. It does not authenticate
-the publisher. There is no public source or automatic update.
+the publisher. Zerus supplies no default public repository or automatic updates.
 
 The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
 holds up to 16 packages in `extension-packages-v1.json` in the client data

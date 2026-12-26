@@ -394,9 +394,9 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           </Show>
           <Show when={r().publisherKey}>{key => <div class="ec-publisher">
             <Show when={r().change.proof} keyed>{proof => proof.repository && <>
-              <strong>{tr("Local test repository")}</strong>
+              <strong>{proof.repositoryMirror ? tr("HTTPS repository") : tr("Local test repository")}</strong>
               <SourceFingerprint value={proof.repositorySource} saved={proof.repositorySaved} />
-              <RepositoryNotice />
+              <RepositoryNotice managed={!!proof.repositoryMirror} />
             </>}</Show>
             <PublisherKey value={key()} />
             <Show when={r().edition}>{edition => <EditionDetails edition={edition()} />}</Show>

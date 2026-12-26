@@ -1,0 +1,17 @@
+@layer components {
+  .ms-source footer { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ms-source footer:empty { display: none; }
+  .ms-source [role=alert] { color: var(--z-color-warn); }
+  .ms-source code { user-select: all; overflow-wrap: anywhere; }
+  .ms-source details ul { list-style: disc; margin: 6px 0; padding-inline-start: 20px; }
+  .ms-source details p { margin: 4px 0; }
+  .ms-source input { width: 100%; min-width: 0; }
+  .ms-confirm {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
+    border-radius: var(--z-radius-md); background: var(--z-color-surface);
+  }
+  .ms-source .ms-confirm .ec-key { margin: 0; }
+  .ms-source :is(summary, .ms-confirm, h4):focus-visible {
+    outline: 2px solid var(--z-color-focus); outline-offset: 2px;
+  }
+}
