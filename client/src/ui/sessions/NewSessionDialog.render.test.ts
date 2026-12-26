@@ -29,6 +29,7 @@ vi.mock("../../store/newSession", async () => {
       showHiddenAgents: vi.fn(() => update({ hiddenAgents: false })),
       chooseAccount: vi.fn((account: number) => update({ account })),
       setLaunchOptions: (launchOptions: NewSessionState["launchOptions"]) => update({ launchOptions }),
+      setOpenTerminal: (openTerminal: boolean) => update({ openTerminal }),
       setName: (name: string) => update({ name }), setUrl: (url: string) => update({ url }),
       setDestination: (destination: string) => update({ destination }),
       setNewProjectName: (newProjectName: string) => update({ newProjectName }),
@@ -96,6 +97,9 @@ describe("New session account picker", () => {
       provider_defaults:{model:"",effort:""},effort_supported:true,native_argument_options:["--search"]
     }});
     await settle();
+    expect(input("ns-advanced").textContent).toContain("Fast");
+    expect(input("ns-speed")).toBeNull();
+    input("ns-advanced").click(); await settle();
     const speed = document.querySelector<HTMLElement>("#ns-speed")!;
     expect(speed.textContent).toContain("Fast");
     speed.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}));
@@ -106,6 +110,88 @@ describe("New session account picker", () => {
     flag.click();
     await settle();
     expect(fixture.read()?.launchOptions.native_arguments).toEqual([]);
+    document.querySelector<HTMLInputElement>(".ns-terminal input")!.click();
+    input("ns-speed").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(input("ns-advanced").textContent).toContain("Standard +2");
+    expect(input("ns-speed")).toBeNull();
+    expect(document.activeElement).toBe(input("ns-advanced"));
+    input("ns-advanced").click(); await settle();
+    document.querySelector<HTMLButtonElement>(".ns-reset")!.click(); await settle();
+    expect(fixture.read()?.launchOptions).toMatchObject({model:"fixture",effort:"high",speed:"fast",native_arguments:undefined});
+    expect(fixture.read()?.openTerminal).toBe(false);
+    expect(document.querySelector<HTMLInputElement>(".agent-options input")!.checked).toBe(true);
+  });
+
+  const row = (provider: string, id: string): AccountRow => ({
+    ...account, key: provider + "\n" + id, provider, id, name: id, accessible: id,
+  });
+  const text = (id: string, value: string) => {
+    input(id).value = value;
+    input(id).dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const buttons = (selector: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(selector));
+
+  it("filters only the visible catalog and resolves clicks and keyboard choices against the original rows", async () => {
+    const accounts = [account, row("claude", "Review"), row("codex", "Other"), row("claude", "Review lab"), shell];
+    fixture.write({ ...state(), accounts, account: 0, form: { ...state().form!, start_enabled: true } });
+    await settle();
+    expect(buttons(".ns-quick button").map(b => b.textContent)).toEqual(["All","Codex","Claude"]);
+    buttons(".ns-quick button")[2].click(); await settle();
+    expect(newSessionActions.chooseAccount).not.toHaveBeenCalled();
+    expect(buttons(".ns-start")[0].disabled).toBe(true);
+    document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles:true, cancelable:true }));
+    expect(startNewSession).not.toHaveBeenCalled();
+    text("ns-find", "LAB review"); await settle();
+    expect(document.querySelectorAll(".ns-accounts li")).toHaveLength(1);
+    input("ns-account-0").click(); await settle();
+    expect(newSessionActions.chooseAccount).toHaveBeenLastCalledWith(3);
+    expect(buttons(".ns-start")[0].disabled).toBe(false);
+    text("ns-find", "missing"); await settle();
+    input("ns-find").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+    expect(startNewSession).not.toHaveBeenCalled();
+    expect(newSessionActions.chooseAccount).toHaveBeenCalledTimes(1);
+    buttons(".ns-current")[0].click(); await settle();
+    expect(input("ns-account-3").getAttribute("aria-selected")).toBe("true");
+    expect(input("ns-account-4").textContent).toContain("Run shell");
+    text("ns-find", "other"); await settle();
+    input("ns-find").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+    expect(newSessionActions.chooseAccount).toHaveBeenLastCalledWith(2);
+    expect(startNewSession).not.toHaveBeenCalled();
+    // A choice made from a DOM event must not keep reading the closed form.
+    fixture.write(undefined);
+    await settle();
+    expect(document.querySelector(".ns-form")).toBeNull();
+  });
+
+  it("keeps three stable shortcuts, pins an extension, and clears unavailable filters on computer change", async () => {
+    const accounts = [account, row("claude","Review"), row("opencode","Build"),
+      ...Array.from({length:80}, (_,i) => row("fixture-" + i, "Desk " + i)), shell];
+    fixture.write({ ...state(), accounts, account:0 });
+    await settle();
+    const quick = () => buttons(".ns-quick button").map(b => b.textContent);
+    expect(quick()).toEqual(["All","Codex","Claude","OpenCode","+80"]);
+    buttons(".ns-more-agents")[0].click(); await settle();
+    expect(document.activeElement).toBe(input("ns-agent-search"));
+    text("ns-agent-search","fixture-79"); await settle();
+    expect(buttons(".ns-agent-choice")).toHaveLength(1);
+    buttons(".ns-pin")[0].click(); await settle();
+    expect(quick()[1]).toBe("fixture-79");
+    text("ns-agent-search","fixture-78"); await settle();
+    input("ns-agent-search").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+    await settle();
+    expect(quick().slice(1,4)).toEqual(["fixture-79","Codex","Claude"]);
+    expect(buttons(".ns-more-agents")[0].getAttribute("aria-pressed")).toBe("true");
+    expect(input("ns-account-0").textContent).toContain("Desk 78");
+    const item = input("ns-account-0");
+    fixture.write({ ...fixture.read()!, accounts: accounts.map(a => ({ ...a, summary: "updated" })) }); await settle();
+    expect(input("ns-account-0")).toBe(item);
+    expect(item.textContent).toContain("updated");
+    expect(newSessionActions.chooseAccount).not.toHaveBeenCalled();
+    fixture.write({ ...fixture.read()!, host:"mac", accounts:[account,shell] }); await settle();
+    expect(quick()).toEqual([]);
+    expect(input("ns-account-0").textContent).toContain("work@example.invalid");
+    expect(input("ns-account-1").textContent).toContain("Run shell");
   });
 
   it("reveals hidden agents only on request", async () => {

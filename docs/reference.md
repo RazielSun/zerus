@@ -4817,6 +4817,14 @@ starting there adds no folder; **Choose existing…** offers it again. When an
 automatic worktree is generated from an outside folder, the session starts in
 the worktree and the outside folder, not the worktree, joins the project.
 
+In **New session**, filter accounts by agent or search by name, ID or agent.
+The three shortcuts favor agents with the most rows on the selected computer.
+When more agents are available, open **+N** to search the full list and pin
+up to three shortcuts on this device. Filtering keeps the selected account.
+If the filter hides it, pick a visible account or click the current account
+below the list to show it again before starting. **Choose existing…** also
+supports searching worktrees by branch or path.
+
 New launches immediately show **Starting…** until the matching session appears.
 Controls stay disabled before confirmation. Errors remove the placeholder and
 show a reason; **Hide launch status** hides it while preserving a late session's
@@ -8294,8 +8302,9 @@ the Zerus override; the dialog also shows readable native account defaults.
 Kimi supports a launch model choice; its effort remains controlled by Kimi's
 native settings. OpenCode continues to manage its defaults natively.
 
-In **New session**, select a Codex account and a model to see the available
-speeds. The initial selection follows the account. Choose a speed to pin the
+In **New session**, select a Codex account and a model, then open
+**Advanced** to see the available speeds, native arguments and terminal
+window setting. The initial speed follows the account. Choose a speed to pin the
 model and speed for this conversation. **Provider default** leaves the tier to
 Codex. **Standard** explicitly requests ordinary speed.
 
