@@ -368,6 +368,121 @@ fn a_legacy_certificate_still_allows_reads_but_cannot_anchor_a_burst() {
 }
 
 #[test]
+fn working_children_keep_progress_in_place_across_the_proof_limit() {
+    let mut fixture = Fixture::new(85);
+    let name = fixture.names.first().unwrap().clone();
+    let key = Key::at(&fixture.state, &fixture.binding(&name)).unwrap();
+    let mut parent = live(&fixture, &name);
+    parent["phase"] = json!("working");
+    parent["activity"] = json!("busy");
+    let progress = |at: i32| {
+        let start = at % 2 == 0;
+        json!({
+            "state":"working", "announced":true, "started":1, "reply_id":"earlier",
+            "current_tool":if start { "Read" } else { "" }, "updated":at, "detail":format!("step {at}"),
+            "tracking_evidence":{"source":"hook","kind":if start { "PreToolUse" } else { "PostToolUse" },"at":at},
+            "conversation_id":"private-child-id"
+        })
+    };
+    parent["subagents"] = json!({"a":progress(2), "b":progress(2)});
+    for i in 0..23 {
+        parent["subagents"][format!("finished-{i}")] =
+            json!({"state":"finished","detail":"done".repeat(90),"reply_id":"old"});
+    }
+    write(&fixture, &parent);
+    fixture.publish(0);
+    let mut cut = fixture.reader().active_cut().unwrap().unwrap();
+    for at in 3..39 {
+        let seen = WatchCut::observe(&fixture.state).unwrap();
+        parent["last_event_at"] = json!(at);
+        parent["updated"] = json!(at);
+        parent["subagents"]["a"] = progress(at);
+        if at % 3 == 0 {
+            parent["subagents"]["b"] = progress(at);
+        }
+        write(&fixture, &parent);
+        cut = fixture.publish_point(&cut);
+        assert!(matches!(seen.saved_change(&fixture.state).unwrap(), watch::SavedChange::Regular));
+        let stored: String = fixture.reader().db.query_row(
+            "SELECT seed FROM snapshots WHERE generation=?1 AND source=?2",
+            params![cut.generation, key.0], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(stored, Seed::encode(&key, &parent).unwrap());
+        assert!(!stored.contains("private-child-id"));
+        let seed = Seed::decode(&key, &stored).unwrap();
+        assert_eq!(seed["record"]["_listing"]["live_public"], false);
+        assert_eq!(seed["record"]["_listing"]["requires_canonical"], true);
+    }
+    parent["subagents"]["a"]["state"] = json!("finished");
+    parent["subagents"]["a"]["reply_id"] = json!("new");
+    write(&fixture, &parent);
+    assert!(fixture.publish(cut.generation).0 > cut.generation);
+}
+
+#[test]
+fn only_forward_tool_hooks_on_the_same_working_children_are_eligible() {
+    let mut fixture = Fixture::new(0);
+    let name = fixture.add(0);
+    let key = Key::at(&fixture.state, &fixture.binding(&name)).unwrap();
+    let mut base = live(&fixture, &name);
+    base["phase"] = json!("working");
+    base["activity"] = json!("busy");
+    base["subagents"] = json!({
+        "a":{"state":"working","announced":true,"started":1,"updated":2,"current_tool":"Read",
+             "tracking_evidence":{"source":"hook","kind":"PreToolUse","at":2},
+             "conversation_id":"first","reply_id":"earlier"},
+        "b":{"state":"finished","detail":"done","conversation_id":"second"}
+    });
+    let mut next = base.clone();
+    let child = &mut next["subagents"]["a"];
+    child["current_tool"] = json!("");
+    child["updated"] = json!(3);
+    child["detail"] = json!("tool progress");
+    child["tracking_evidence"] = json!({"source":"hook","kind":"PostToolUse","at":3});
+    let eligible = |before: &Value, after: &Value| {
+        let seed = |row| Seed::encode(&key, row).unwrap();
+        matches!(repair::point_change(&key, &seed(before), &seed(after)).unwrap(),
+            Some(repair::PointChange::Live))
+    };
+    assert!(eligible(&base, &next));
+    assert!(!eligible(&next, &base));
+    let mut parent_only = base.clone();
+    parent_only["active_tools"] = json!({"id":{"name":"Read"}});
+    assert!(eligible(&base, &parent_only));
+    for (field, value) in [
+        ("reply_id", json!("new")), ("state", json!("finished")),
+        ("conversation_id", json!("other")), ("extra_private", json!(1)),
+        ("started", json!(1.5)), ("external", json!(true)),
+        ("current_tool", json!("still running")), ("detail", json!({"unexpected":1})),
+        ("updated", json!(4)), ("completion_source", json!("native")),
+        ("attention_id", json!("waiting")), ("display_state", json!("unknown")),
+        ("pending_approval", json!({"id":"request"})), ("pending_questions", json!({"q":1})),
+        ("tracking_evidence", json!({"kind":"PostToolUse","source":"hook","at":3,"native_id":"other"})),
+        ("tracking_evidence", json!({"kind":"PostToolUse","source":"native","at":3})),
+        ("tracking_evidence", json!({"kind":"Stop","source":"hook","at":3})),
+    ] {
+        let mut changed = next.clone();
+        changed["subagents"]["a"][field] = value;
+        assert!(!eligible(&base, &changed), "{field}");
+    }
+    for field in ["reply_id", "conversation_id", "detail", "updated"] {
+        let mut changed = next.clone();
+        changed["subagents"]["b"][field] = json!("changed");
+        assert!(!eligible(&base, &changed), "{field}");
+    }
+    for field in ["pending_approval", "pending_child_approvals", "subagent_groups"] {
+        let mut changed = next.clone();
+        changed[field] = json!({"a":{}});
+        assert!(!eligible(&base, &changed), "{field}");
+    }
+    let mut same_time = next.clone();
+    same_time["subagents"]["a"]["detail"] = json!("changed");
+    assert!(!eligible(&next, &same_time));
+    next["subagents"]["a"]["tracking_evidence"]["kind"] = json!("Stop");
+    assert!(!eligible(&next, &next));
+}
+
+#[test]
 fn finished_children_keep_parent_activity_in_place_but_require_the_canonical_overlay() {
     let mut fixture = Fixture::new(85);
     let name = fixture.names.first().unwrap().clone();

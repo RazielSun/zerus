@@ -1038,10 +1038,26 @@ pub(super) fn live_activity_eligible(key: &Key, record: &Value) -> bool {
             || (record["agent"] == "codex"
                 && record["_listing"]["live_public"] == false
                 && record["_listing"]["requires_canonical"] == true
-                && record["_listing"]["finished_children_digest"].as_str()
-                    .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))))
+                && ["finished_children_digest", "working_children_digest"].iter().any(|field| {
+                    record["_listing"][*field].as_str().is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                })))
         && record["_listing"]["process_pin_checked"] == true
         && process_index::pins::Pin::display_seed(record).is_some()
+}
+
+// The digest covers all child IDs, non-progress fields and private data.
+// Compare the projected progress too. A changed child needs a newer tool
+// hook, even when both hooks have the same kind or the tool name is reused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn child_progress_forward(old: &Value, new: &Value) -> bool {
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else { return false };
+    !old.is_empty() && old.len() == new.len() && old.iter().all(|(id, a)| {
+        let Some(b) = new.get(id) else { return false };
+        a == b || (model::tool_progress(a) && model::tool_progress(b)
+            && b["updated"].as_f64() > a["updated"].as_f64())
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1066,17 +1082,27 @@ pub(super) fn point_change(key: &Key, old: &str, new: &str) -> anyhow::Result<Op
             return Ok(None);
         }
     };
-    let before = before["record"].as_object_mut().unwrap();
-    let after = after["record"].as_object_mut().unwrap();
-    for row in [&mut *before, &mut *after] {
+    let before = &mut before["record"];
+    let after = &mut after["record"];
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if kind == PointChange::Live && before["_listing"]["working_children_digest"].is_string() {
+        if before["_listing"]["working_children_digest"] != after["_listing"]["working_children_digest"]
+            || !child_progress_forward(&before["subagents"], &after["subagents"])
+        {
+            return Ok(None);
+        }
+        before.as_object_mut().unwrap().remove("subagents");
+        after.as_object_mut().unwrap().remove("subagents");
+    }
+    for row in [before.as_object_mut().unwrap(), after.as_object_mut().unwrap()] {
         row.remove("updated");
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if kind == PointChange::Live {
             for field in ["activity", "phase", "last_event_at", "last_main_progress_at", "active_tools"] {
                 row.remove(field);
             }
-            // A parent may only change its own progress. Retain the full
-            // child digest and the canonical classification in the comparison.
+            // Retain the child digest and the canonical classification.
+            // Parent prompts, replies and recovery metadata must still match.
             if row["_listing"]["requires_canonical"] == true {
                 continue;
             }
