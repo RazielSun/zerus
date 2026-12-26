@@ -128,6 +128,12 @@ impl Fixture {
         self.work.as_mut().unwrap().next_point_budget = Some(Duration::from_secs(2));
     }
 
+    fn check_idle_membership(&mut self) {
+        let step = repair::background_for(&self.state, store::Index::Certified, &mut self.work).unwrap();
+        assert!(step.continuing && !step.complete && step.published_cut.is_none());
+        assert_eq!(step.cloned_rows, 0);
+    }
+
     fn publish_point(&mut self, before: &coverage::Cut) -> coverage::Cut {
         self.stage_next_point();
         let step = repair::background_for(&self.state, store::Index::Certified, &mut self.work)
@@ -404,10 +410,12 @@ fn resident_cut_keeps_its_generation_when_only_directory_timestamps_change() {
     let modified = directory.metadata().unwrap().modified().unwrap();
     directory.set_modified(modified + Duration::from_secs(2)).unwrap();
 
+    fixture.check_idle_membership();
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work)
         .unwrap();
     assert!(step.complete);
     assert!(step.published_cut.is_none());
+    assert_eq!(step.cloned_rows, 0);
     let reader = fixture.reader();
     assert_eq!(reader.active_cut().unwrap().as_ref(), Some(&before));
     assert!(reader.covers(&before));
@@ -1046,6 +1054,60 @@ fn a_replacement_between_the_idle_drain_and_directory_check_uses_its_queued_even
 }
 
 #[test]
+fn idle_membership_yields_the_gate_and_rechecks_inotify_before_accepting_the_result() {
+    for during in [false, true] {
+        let mut fixture = Fixture::new(8);
+        fixture.publish(0);
+        let cut = fixture.reader().active_cut().unwrap().unwrap();
+        let applied = WatchCut::observe(&fixture.state).unwrap();
+        let name = fixture.names.first().unwrap().clone();
+        let path = fixture.binding(&name);
+        let root = fixture.state.clone();
+        fs::write(root.join("unrelated-cache"), b"cache").unwrap();
+        fixture.work.as_mut().unwrap().before_membership = Some(Box::new(move || {
+            drop(Store::open(&root)?);
+            if during {
+                let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                record["prompt"] = json!("During verification");
+                checked(storage::atomic(&path, &record.to_string()))?;
+            }
+            Ok(())
+        }));
+        fixture.check_idle_membership();
+        assert!(fixture.work.as_ref().unwrap().before_membership.is_none());
+        if !during {
+            // Even a positive check cannot be used after a late binding.
+            let gate = Store::open(&fixture.state).unwrap();
+            let busy = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+            assert!(!busy.done && busy.published_cut.is_none());
+            fixture.replace_prompt(&name, "After verification");
+            drop(gate);
+        }
+        fixture.publish_point(&cut);
+        let watch::SavedChange::Replace(batch) = applied.saved_change(&fixture.state).unwrap() else { panic!() };
+        batch.verify(&fixture.state).unwrap();
+        assert_eq!(batch.rows[0].row["prompt"], if during { "During verification" } else { "After verification" });
+    }
+}
+
+#[test]
+fn a_deletion_supersedes_a_successful_idle_membership_check() {
+    let mut fixture = Fixture::new(4);
+    let (generation, _) = fixture.publish(0);
+    fs::write(fixture.state.join("unrelated-cache"), b"cache").unwrap();
+    fixture.check_idle_membership();
+    fixture.remove_first_source();
+    let (after, _) = fixture.publish(generation);
+    let reader = fixture.reader();
+    let count: i64 = reader.db.query_row(
+        "SELECT count(*) FROM snapshots WHERE generation=?1",
+        [after],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 3);
+}
+
+#[test]
 fn busy_gate_preserves_prepared_events_and_includes_later_writes() {
     let mut fixture = Fixture::new(4);
     fixture.publish(0);
@@ -1127,6 +1189,7 @@ fn cache_creation_during_settling_keeps_the_verified_generation() {
         fs::create_dir(cache)?;
         Ok(())
     }));
+    fixture.check_idle_membership();
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert!(fixture.state.join("another-fixture-cache").is_dir());
     assert!(step.done && step.complete && step.published_cut.is_none());

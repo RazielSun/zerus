@@ -278,8 +278,8 @@ pub(in crate::state) fn entry() -> Result<i32> {
                         "Metadata worker step exceeded its bound"
                     );
                     if stats.continuing {
-                        // This was an incomplete native drain. No new
-                        // publication or census has started.
+                        // Resume a native drain or recheck membership
+                        // under the gate before reporting a new state.
                         thread::yield_now();
                         continue;
                     }

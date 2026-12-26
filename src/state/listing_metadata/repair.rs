@@ -47,22 +47,22 @@ enum PointResult {
     Interrupted(CloneReason),
 }
 
-// On Darwin an unrelated cache write can change the root timestamp
+// An unrelated cache write can change the root timestamp
 // immediately before a hook tries to reserve its binding. Checking all
 // the files while holding its gate can exhaust the hook's entire retry
 // budget. Carry just the result of one pinned check to the next slice.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 enum MembershipCheck {
     Unverified,
     Verified { cut: coverage::Cut, recorded: String, observed: String },
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl MembershipCheck {
     fn read(root: &Path, cut: &coverage::Cut, recorded: &str, observed: &str) -> anyhow::Result<Self> {
         let reader = Store::read_watch_index(root, Some(cut.database))?;
         if reader.active_cut()?.as_ref() != Some(cut) || !reader.covers(cut)
-            || !recorded_membership_matches(&reader, recorded, observed, false, false, WORKER_MEMBERSHIP_BUDGET)?
+            || !recorded_membership_matches(&reader, recorded, observed, Membership::Worker)?
         {
             return Ok(Self::Unverified);
         }
@@ -85,7 +85,7 @@ pub(in crate::state) struct Background {
     changes: Option<changes::Changes>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     prepared: Option<Prepared>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     membership: Option<MembershipCheck>,
     covered_cut: Option<coverage::Cut>,
     next_census: CensusReason,
@@ -107,7 +107,7 @@ pub(in crate::state) struct Background {
     pub(super) after_idle_drain: Option<PointCommitHook>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) during_idle_settle: Option<PointCommitHook>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) before_membership: Option<PointCommitHook>,
 }
 #[derive(Default, Debug)]
@@ -152,29 +152,36 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
     Ok(stamps)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Membership {
+    Read,
+    NewCut,
+    IgnoreRename,
+    Worker,
+}
+
 /// A certified generation has a recorded roster in `sources`, including rows
 /// hidden from `snapshots`. A timestamp change can come from publishing to an
 /// existing name. In that case confirm the roster of the affected namespaces.
 pub(super) fn directories_match(store: &Store, recorded: &str) -> anyhow::Result<bool> {
     let current = directories(store)?;
-    recorded_membership_matches(store, recorded, &current, false, false, READ_MEMBERSHIP_BUDGET)
+    recorded_membership_matches(store, recorded, &current, Membership::Read)
 }
 
 /// A new body proves the same roster before opening rows. Visible sources
 /// get their version or canonical identity proof when the pinned rows are read.
 pub(super) fn directories_match_for_new_cut(store: &Store, recorded: &str) -> anyhow::Result<bool> {
     let current = directories(store)?;
-    recorded_membership_matches(store, recorded, &current, false, true, READ_MEMBERSHIP_BUDGET)
+    recorded_membership_matches(store, recorded, &current, Membership::NewCut)
 }
 
 fn recorded_membership_matches(
     store: &Store,
     recorded: &str,
     current: &str,
-    ignore_rename: bool,
-    defer_snapshot_versions: bool,
-    budget: Duration,
+    mode: Membership,
 ) -> anyhow::Result<bool> {
+    let ignore_rename = mode == Membership::IgnoreRename;
     if current == recorded || (!ignore_rename && store.index != store::Index::Certified) {
         return Ok(current == recorded);
     }
@@ -192,8 +199,19 @@ fn recorded_membership_matches(
     if store.index != store::Index::Certified {
         return Ok(false);
     }
-    let until = Instant::now() + budget;
+    let until = Instant::now() + if mode == Membership::Worker {
+        WORKER_MEMBERSHIP_BUDGET
+    } else {
+        READ_MEMBERSHIP_BUDGET
+    };
     let until = storage::listing_scope::deadline().map_or(until, |deadline| until.min(deadline));
+    // The worker has released the gate. Stop obsolete work in bounded
+    // chunks so a queued replacement need not wait for every saved file.
+    // This can only reject an observation. Keep the final check below.
+    let interrupted = |count: usize| -> anyhow::Result<bool> {
+        Ok(count == MEMBERSHIP_ENTRIES || Instant::now() >= until
+            || (mode == Membership::Worker && count != 0 && count.is_multiple_of(4096) && directories(store)? != current))
+    };
     let mut affected = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut entries = 0;
@@ -222,7 +240,7 @@ fn recorded_membership_matches(
         };
         affected.insert(folder, parent);
         for entry in directory {
-            if entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
+            if interrupted(entries)? {
                 return Ok(false);
             }
             entries += 1;
@@ -241,10 +259,10 @@ fn recorded_membership_matches(
                     p.generation=(SELECT generation FROM meta WHERE id=1)) ELSE 0 END
          FROM sources AS s ORDER BY s.source LIMIT ?1",
     )?;
-    let mut rows = statement.query(params![(MEMBERSHIP_ENTRIES + 1) as i64, defer_snapshot_versions])?;
+    let mut rows = statement.query(params![(MEMBERSHIP_ENTRIES + 1) as i64, mode == Membership::NewCut])?;
     let mut recorded_entries = 0;
     while let Some(row) = rows.next()? {
-        if recorded_entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
+        if interrupted(recorded_entries)? {
             return Ok(false);
         }
         recorded_entries += 1;
@@ -445,7 +463,7 @@ pub(super) fn directories_match_without_rename(
     // The caller has verified the active rename. Keep the same bounded roster
     // check for every binding namespace against its pinned read transaction.
     let current = directories(store)?;
-    recorded_membership_matches(store, pinned, &current, true, false, READ_MEMBERSHIP_BUDGET)
+    recorded_membership_matches(store, pinned, &current, Membership::IgnoreRename)
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -1510,7 +1528,7 @@ impl Background {
     }
 
     fn reset_feed(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         { self.membership = None; }
         self.census_reader = None;
         self.decoders = decode::Pool::default();
@@ -1759,7 +1777,7 @@ impl Background {
         #[allow(unused_mut)]
         let mut point_stats = Stats::default();
         let mut clone_reason = CloneReason::IdleCoverage;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let membership = self.membership.take();
         let idle = if !pending_scan && self.covered_cut.is_some() {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1915,7 +1933,7 @@ impl Background {
                 return Ok(point_stats);
             }
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(new) = observed.as_ref().filter(|new| {
                     *new != dirs && store.index == store::Index::Certified && membership.is_none()
                 }) {
@@ -1940,19 +1958,12 @@ impl Background {
                 if let Some(observed) = observed.filter(|observed| {
                     // The resident publisher can finish a bounded large roster
                     // while foreground readers retain their shorter deadline.
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let matches = observed == dirs || membership.as_ref()
                         .is_some_and(|check| check.matches(self.covered_cut.as_ref(), dirs, observed));
-                    #[cfg(not(target_os = "macos"))]
-                    let matches = recorded_membership_matches(
-                        &store,
-                        dirs,
-                        observed,
-                        false,
-                        false,
-                        WORKER_MEMBERSHIP_BUDGET,
-                    )
-                    .unwrap_or(false);
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let matches = recorded_membership_matches(&store, dirs, observed, Membership::Worker)
+                        .unwrap_or(false);
                     if !matches {
                         return false;
                     }
@@ -2401,7 +2412,7 @@ fn background(
             changes: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             prepared: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             membership: None,
             covered_cut: None,
             next_census: CensusReason::StreamStart,
@@ -2420,7 +2431,7 @@ fn background(
             after_idle_drain: None,
             #[cfg(all(test, target_os = "linux"))]
             during_idle_settle: None,
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
             before_membership: None,
         });
     }
