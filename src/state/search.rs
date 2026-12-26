@@ -12,6 +12,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::Duration;
 
 mod history;
+mod skip;
 pub(super) use history::{registered as registered_history, transcript_row};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -63,25 +64,30 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         if cursor.is_some() {
             return Err("search cursors require --indexed".into());
         }
-        legacy(query, limit)?
+        legacy(query, limit, false)?
     };
     println!("{}", value);
     Ok(0)
 }
 
-pub(super) fn legacy(query: &str, limit: usize) -> Result<Value> {
+pub(super) fn legacy(query: &str, limit: usize, maps: bool) -> Result<Value> {
     let sources = search_index::legacy_sources(&root())?;
+    let mut cache = if maps { skip::Cache::open(&root()) } else { skip::Cache::default() };
     let mut reply = search_with_bytes(
         &root(),
         sources.records,
         query,
         limit,
         MAX_TOTAL_BYTES.saturating_sub((sources.bytes + sources.metadata_io) as u64),
+        &mut cache,
     )?;
     if !sources.complete {
         reply["truncated"] = json!(true);
     }
     reply["discovery"] = json!({"bytes":sources.bytes,"metadata_io":sources.metadata_io,"directory_entries":sources.entries,"complete":sources.complete});
+    if maps {
+        reply["discovery"]["skipped_parse_bytes"] = json!(cache.skipped);
+    }
     Ok(reply)
 }
 
@@ -210,7 +216,7 @@ impl Search {
         Some(id)
     }
 
-    fn transcript(&mut self, record: &Value, path: &Path) {
+    fn transcript(&mut self, record: &Value, path: &Path, cache: &mut skip::Cache) {
         if self.bytes_left == 0 {
             self.truncated = true;
             return;
@@ -240,7 +246,9 @@ impl Search {
             return;
         }
         self.bytes_left -= budget;
-        let mut reader = BufReader::with_capacity(64 << 10, file.take(budget));
+        let mut plan = cache.plan(&file, record, size, budget);
+        let capacity = if plan.as_ref().is_some_and(skip::Plan::warm) { 4096 } else { 64 << 10 };
+        let mut reader = BufReader::with_capacity(capacity, file.take(budget));
         if offset > 0 && reader.skip_until(b'\n').is_err() {
             self.unavailable(record);
             return;
@@ -255,13 +263,25 @@ impl Search {
         };
         let mut matched = BTreeSet::new();
         loop {
+            let start = if let Some(plan) = &mut plan {
+                match plan.skip(&mut reader) {
+                    Ok(bytes) => cache.skipped += bytes,
+                    Err(_) => {
+                        self.unavailable(record);
+                        return;
+                    }
+                }
+                plan.position(&reader)
+            } else {
+                0
+            };
             line.clear();
             let mut oversized = false;
             match bounded_line(&mut reader, &mut line, &mut oversized) {
                 Ok(false) => break,
                 Err(_) => {
                     self.unavailable(record);
-                    break;
+                    return;
                 }
                 Ok(true) => {}
             }
@@ -273,12 +293,15 @@ impl Search {
                 continue;
             }
             match transcript_row(agent, &line) {
-                Ok(None) => continue,
+                Ok(None) => {}
                 Ok(Some(value)) => {
                     if !transcript_owner_matches(record, &value) {
                         self.results.retain(|hit| !same_target(hit));
                         self.unavailable(record);
-                        break;
+                        return;
+                    }
+                    if value["type"] == "session_meta" && agent == "codex" {
+                        continue; // Always recheck ownership markers, even on a warm scan.
                     }
                     if let Some((event, role)) = provider_event(agent, &value) {
                         // A provider can correct its own message, including
@@ -301,13 +324,24 @@ impl Search {
                                     .filter(|id| id.len() <= 512).map(str::to_owned).collect();
                             }
                         }
+                        continue; // Every public event can match a different query.
                     }
                 }
                 // The active writer can leave its final JSONL row incomplete.
                 // Ignore it; a malformed completed row makes coverage partial.
-                Err(_) if !line.ends_with(b"\n") => {}
-                Err(_) => self.truncated = true,
+                Err(_) if !line.ends_with(b"\n") => continue,
+                Err(_) => {
+                    self.truncated = true;
+                    continue;
+                }
             }
+            if let Some(plan) = &mut plan {
+                plan.ignore(start, &reader);
+            }
+        }
+        if plan.is_some_and(|plan| !cache.finish(plan, reader.get_ref().get_ref())) {
+            self.results.retain(|hit| !same_target(hit));
+            self.unavailable(record);
         }
     }
 
@@ -349,7 +383,7 @@ impl Search {
 
 #[cfg(test)]
 fn search(directory: &Path, bindings: Vec<Value>, query: &str, limit: usize) -> Result<Value> {
-    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES)
+    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES, &mut skip::Cache::default())
 }
 
 fn search_with_bytes(
@@ -358,6 +392,7 @@ fn search_with_bytes(
     query: &str,
     limit: usize,
     bytes: u64,
+    cache: &mut skip::Cache,
 ) -> Result<Value> {
     let pattern = RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
@@ -395,7 +430,7 @@ fn search_with_bytes(
             match questions::wire_paths(record) {
                 Ok(paths) if !paths.is_empty() => {
                     for path in paths {
-                        search.transcript(record, &path);
+                        search.transcript(record, &path, cache);
                     }
                 }
                 _ => search.unavailable(record),
@@ -405,7 +440,7 @@ fn search_with_bytes(
             if transcript.is_empty() {
                 search.unavailable(record);
             } else {
-                search.transcript(record, Path::new(transcript));
+                search.transcript(record, Path::new(transcript), cache);
             }
         }
         let available = match &mut journal {

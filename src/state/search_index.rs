@@ -27,6 +27,7 @@ mod query;
 mod wire;
 pub(crate) use catalog::{DiscoveryBudget, DiscoveryProgress};
 pub(super) use discovery::legacy_sources;
+pub(super) use metadata_cache::stamp as scan_stamp;
 pub(super) use query::read as indexed;
 pub(super) use worker::request as request_worker;
 pub(super) use worker::run as run_worker;

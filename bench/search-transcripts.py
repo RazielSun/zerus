@@ -30,18 +30,21 @@ def contents(metadata):
             yield (json.dumps(dict(timestamp=n + 1, type=kind, payload=payload)) + "\n").encode() * repeat
 
 
-def measure(binary, env):
+def measure(binary, env, indexed):
+    flags = ["--indexed"] if indexed else []
     start = time.monotonic()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
-    reply = subprocess.run([binary, "__state", "search", "--query", "test result", "--limit", "50"],
+    reply = subprocess.run([binary, "__state", "search", *flags, "--query", "test result", "--limit", "50"],
                            env=env, capture_output=True, check=True, timeout=25)
     elapsed = (time.monotonic() - start) * 1000
     cpu = (resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - usage) * 1000
     data = json.loads(reply.stdout)
+    if indexed:
+        data = data["fallback"]
     hits = sorted(hit["message_id"] for hit in data["results"])
     if hits != sorted([f"id-{n}" for n in range(0, 220, 33)] * 3) or data["truncated"]:
         raise RuntimeError("Unexpected search coverage")
-    return elapsed, cpu
+    return elapsed, cpu, data["discovery"].get("skipped_parse_bytes", 0)
 
 
 def benchmark(home, args, metadata):
@@ -76,13 +79,19 @@ def benchmark(home, args, metadata):
         samples = {binary: [] for binary in args.binaries}
         for n in range(args.repeats):
             for binary in args.binaries[::(-1 if n % 2 else 1)]:
-                samples[binary].append(measure(binary, env))
+                samples[binary].append(measure(binary, env, args.indexed))
         for binary, times in samples.items():
-            elapsed, cpu = zip(*times)
+            elapsed, cpu, skipped = zip(*times)
+            if args.indexed and len(times) > 1:
+                # Keep the first map-building pass separate from reuse.
+                elapsed, cpu, skipped = elapsed[1:], cpu[1:], skipped[1:]
             result = dict(binary=str(binary), wall_ms=round(statistics.median(elapsed), 1),
                           user_ms=round(statistics.median(cpu), 1), hits=21)
             result.update(mib=round(sum(p.stat().st_size for p in paths) / 1048576, 1),
                           shape="metadata" if metadata else "tool output", cold=args.cold)
+            if args.indexed:
+                result.update(first_ms=round(times[0][0], 1),
+                              skipped_mib=round(statistics.median(skipped) / 1048576, 1))
             print(json.dumps(result), flush=True)
 
 
@@ -91,6 +100,7 @@ if __name__ == "__main__":
     parser.add_argument("binaries", type=lambda name: Path(name).resolve(strict=True), nargs="+")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--cold", action="store_true", help="Hold launch without preparing the catalog")
+    parser.add_argument("--indexed", action="store_true", help="Measure the indexed query with fresh fallback")
     options = parser.parse_args()
     if options.repeats < 1:
         parser.error("--repeats must be positive")

@@ -344,6 +344,71 @@ class SearchIndex(unittest.TestCase):
             self.assertNotEqual(reply["index_coverage"]["state"], "unavailable")
             writer.rollback()
 
+    def test_fresh_scan_maps_skip_only_validated_noise_across_queries_and_corrections(self):
+        identity, _, transcript = self.fixture()
+        self.warm_source()
+        index = self.state / "content-search-v1/index.sqlite3"
+        self.hold_worker_launch(index)
+        tool = json.dumps(dict(type="response_item", payload=dict(
+            type="function_call_output", output="PRIVATE_FIXTURE_TOOL" + "x" * 100000))) + "\n"
+
+        def message(mid, text):
+            return json.dumps(dict(type="event_msg", timestamp=55, payload=dict(
+                type="agent_message", id=mid, message=text))) + "\n"
+
+        marker = json.dumps(dict(type="session_meta", payload=dict(id=identity["conversation_id"]))) + "\n"
+        with transcript.open("a") as out:
+            out.write(tool * 24 + marker + message("new", "different phrase"))
+            out.write(tool * 24 + message("public-one", "corrected reply"))
+            out.write("malformed\n")
+
+        first = self.indexed()["fallback"]
+        self.assertEqual(first["results"], [])
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["discovery"]["skipped_parse_bytes"], 0)
+        maps = list(index.parent.glob("codex-scan-??"))
+        self.assertEqual(len(maps), 1)
+        saved = maps[0].read_bytes()
+        self.assertLessEqual(len(saved), 32800)
+        for secret in [b"PRIVATE_FIXTURE_TOOL", b"different phrase", b"needle", str(transcript).encode()]:
+            self.assertNotIn(secret, saved)
+        for query, expected in [("different", ["new"]), ("needle", []), ("corrected", ["public-one"])]:
+            hot = self.indexed(query)["fallback"]
+            plain = self.invoke(["--query", query, "--limit", "2"])
+            self.assertGreater(hot["discovery"].pop("skipped_parse_bytes"), 4 << 20)
+            self.assertEqual(hot, plain)
+            self.assertEqual([r["message_id"] for r in hot["results"]], expected)
+        self.assertEqual(maps[0].read_bytes(), saved)
+
+        maps[0].write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+        repaired = self.indexed("different")["fallback"]
+        self.assertEqual(repaired["discovery"]["skipped_parse_bytes"], 0)
+        self.assertEqual(repaired["results"][0]["message_id"], "new")
+        self.assertEqual(maps[0].read_bytes(), saved)
+
+        with transcript.open("a") as out:
+            out.write(message("appended", "needle at end"))
+        grown = self.indexed()["fallback"]
+        self.assertEqual(grown["discovery"]["skipped_parse_bytes"], 0)
+        self.assertEqual(grown["results"][0]["message_id"], "appended")
+        self.assertGreater(self.indexed()["fallback"]["discovery"]["skipped_parse_bytes"], 0)
+
+        # A same-size replacement hides a foreign conversation marker inside
+        # a former gap. Reusing the map would incorrectly expose its messages.
+        original = transcript.read_bytes()
+        foreign = json.dumps(dict(type="session_meta", payload=dict(id=str(uuid.uuid4())))).encode()
+        changed = original.replace(tool.strip().encode(), foreign.ljust(len(tool.strip())), 1)
+        self.assertNotEqual(changed, original)
+        before = transcript.stat()
+        replacement = transcript.with_suffix(".replacement")
+        replacement.write_bytes(changed)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(transcript)
+        rejected = self.indexed()["fallback"]
+        self.assertEqual(rejected["discovery"]["skipped_parse_bytes"], 0)
+        self.assertEqual(rejected["results"], [])
+        self.assertEqual(rejected["unavailable_sessions"], 1)
+
     def test_completed_v1_archive_requeues_only_when_its_activity_proof_is_missing_or_stale(self):
         identity, _, _ = self.archive_fixture()
         with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
