@@ -95,6 +95,21 @@ pub fn invocation(computer: &ComputerId, query: &str) -> Result<Invocation, Read
     })
 }
 pub fn decode(query: &str, value: Value) -> Result<Reply, ReadError> {
+    let mut reply = decode_results(query, value)?;
+    // Source and sequence are used only during the merge. Sanitize both
+    // indexed and legacy events before any reply can reach the renderer.
+    for hit in &mut reply.results {
+        // A preview is public message text, never a source of attachment,
+        // permission or terminal actions from a peer-provided event.
+        let event = &hit.event;
+        hit.event = serde_json::json!({ "type": if hit.role == "user" { "UserPromptSubmit" } else { "AgentMessage" },
+            "detail": event["detail"], "at": hit.at, "message_id": hit.message_id,
+            "content_truncated": hit.content_truncated });
+    }
+    Ok(reply)
+}
+
+fn decode_results(query: &str, value: Value) -> Result<Reply, ReadError> {
     let Some(abi) = value.get("abi") else {
         return decode_channel(query, value);
     };
@@ -166,10 +181,11 @@ pub fn decode(query: &str, value: Value) -> Result<Reply, ReadError> {
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.message_id.cmp(&b.message_id))
         });
-        if reply.results.len() > MAX_HITS {
-            reply.results.truncate(MAX_HITS);
-            reply.truncated = true;
-        }
+    }
+    remove_journal_echoes(&mut reply.results);
+    if reply.results.len() > MAX_HITS {
+        reply.results.truncate(MAX_HITS);
+        reply.truncated = true;
     }
     reply.contents_unavailable |= value_coverage_incomplete && !complete_fallback;
     if reply.contents_unavailable || reply.unavailable_sessions > 0 {
@@ -177,11 +193,62 @@ pub fn decode(query: &str, value: Value) -> Result<Reply, ReadError> {
     }
     Ok(reply)
 }
+
+// Transcript and Activity receipts for one public turn have different IDs.
+// Only compare complete messages across those two sources on this bounded
+// page. Keep all distinct native turns, including consecutive identical text.
+fn remove_journal_echoes(results: &mut Vec<Hit>) {
+    let mut keep = vec![true; results.len()];
+    let mut paired = vec![false; results.len()];
+    for (i, hit) in results.iter().enumerate() {
+        if hit.event["source"] != "journal"
+            || hit.content_truncated
+            || !matches!(hit.role.as_str(), "user" | "assistant")
+            || hit.at <= 0.0
+            || hit.run_id.is_empty()
+            || hit.conversation_id.is_empty()
+        {
+            continue;
+        }
+        let nearest = results
+            .iter()
+            .enumerate()
+            .filter(|(j, other)| {
+                !paired[*j]
+                    && other.name == hit.name
+                    && other.run_id == hit.run_id
+                    && other.conversation_id == hit.conversation_id
+                    && other.archive_id == hit.archive_id
+                    && other.role == hit.role
+                    && !other.content_truncated
+                    && other.at > 0.0
+                    && (other.at - hit.at).abs() <= 3.0
+                    && other.event["source"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("_transcript"))
+                    && other.event["detail"] == hit.event["detail"]
+            })
+            .min_by(|(_, a), (_, b)| (a.at - hit.at).abs().total_cmp(&(b.at - hit.at).abs()));
+        if let Some((j, _)) = nearest {
+            paired[j] = true;
+            keep[i] = false;
+        }
+    }
+    let mut flags = keep.into_iter();
+    results.retain(|_| flags.next().unwrap_or(true));
+}
+
 fn same_hit(a: &Hit, b: &Hit) -> bool {
     a.run_id == b.run_id
         && a.conversation_id == b.conversation_id
         && a.archive_id == b.archive_id
-        && a.message_id == b.message_id
+        && (a.message_id == b.message_id
+            // A legacy hook and its indexed receipt use different display
+            // IDs. The exact journal sequence distinguishes adjacent tool events.
+            || (a.name == b.name && !a.run_id.is_empty() && !a.conversation_id.is_empty()
+                && a.role == b.role && a.at == b.at
+                && a.event["source"] == "journal" && b.event["source"] == "journal"
+                && a.event["seq"].as_u64().is_some_and(|seq| seq > 0 && b.event["seq"] == seq)))
 }
 
 fn decode_channel(query: &str, value: Value) -> Result<Reply, ReadError> {
@@ -273,12 +340,6 @@ fn decode_channel(query: &str, value: Value) -> Result<Reply, ReadError> {
                 "account_binding_reported":!bad_binding && (session.get("account_id").is_some_and(Value::is_string) || session.get("account_home").is_some_and(Value::is_string)),
                 "archived_at": session["archived_at"].as_f64().filter(|at| at.is_finite()).unwrap_or(0.0) }));
         }
-        // A preview is public message text, never a source of attachment,
-        // permission or terminal actions from a peer-provided event.
-        let event = &hit.event;
-        hit.event = serde_json::json!({ "type": if hit.role == "user" { "UserPromptSubmit" } else { "AgentMessage" },
-            "detail": event["detail"], "at": hit.at, "message_id": hit.message_id,
-            "content_truncated": hit.content_truncated });
     }
     Ok(reply)
 }
@@ -480,6 +541,88 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn exact_journal_sequence_merges_the_same_hook_but_keeps_adjacent_tool_events() {
+        let mut fresh = hit();
+        fresh["event"]["source"] = json!("journal");
+        fresh["role"] = json!("tool");
+        fresh["event"]["seq"] = json!(17);
+        let mut cached = fresh.clone();
+        cached["message_id"] = json!("indexed-17");
+        let mut next = cached.clone();
+        next["message_id"] = json!("indexed-18");
+        next["event"]["seq"] = json!(18);
+        let reply = decode(
+            "needle",
+            indexed(
+                vec![cached, next],
+                json!({"query":"needle","results":[fresh]}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(reply.results.len(), 2);
+        assert!(reply
+            .results
+            .iter()
+            .all(|hit| hit.message_id != "indexed-17"
+                && hit.event.get("seq").is_none()
+                && hit.event.get("source").is_none()
+                && hit.event.get("attachments").is_none()));
+    }
+
+    #[test]
+    fn one_activity_echo_never_swallows_a_repeated_transcript_turn() {
+        let mut transcript = hit();
+        transcript["event"]["source"] = json!("codex_transcript");
+        let mut journal = transcript.clone();
+        journal["event"]["source"] = json!("journal");
+        journal["message_id"] = json!("journal-one");
+        journal["at"] = json!(10.07);
+        let mut repeated = transcript.clone();
+        repeated["message_id"] = json!("m2");
+        repeated["at"] = json!(11.0);
+        let merged = indexed(
+            vec![journal.clone(), repeated.clone()],
+            json!({"query":"needle","results":[transcript.clone()]}),
+        );
+        let reply = decode("needle", merged).unwrap();
+        assert_eq!(
+            reply
+                .results
+                .iter()
+                .map(|h| h.message_id.as_str())
+                .collect::<Vec<_>>(),
+            ["m2", "m1"]
+        );
+        let mut another = journal.clone();
+        another["message_id"] = json!("journal-two");
+        let primary = indexed(
+            vec![journal.clone(), another, transcript.clone()],
+            Value::Null,
+        );
+        assert_eq!(decode("needle", primary).unwrap().results.len(), 2);
+        let primary = indexed(vec![journal.clone(), transcript.clone()], Value::Null);
+        let reply = decode("needle", primary).unwrap();
+        assert_eq!(reply.results.len(), 1);
+        assert_eq!(reply.results[0].message_id, "m1");
+        for (field, value) in [
+            ("run_id", json!("another")),
+            ("conversation_id", json!("different")),
+            ("at", json!(15)),
+            ("content_truncated", json!(true)),
+            ("role", json!("user")),
+        ] {
+            let mut distinct = journal.clone();
+            distinct[field] = value;
+            let response = indexed(vec![distinct, transcript.clone()], Value::Null);
+            assert_eq!(
+                decode("needle", response).unwrap().results.len(),
+                2,
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn indexed_abi_coverage_cursor_and_fallback_query_are_checked() {
         let good = indexed(vec![hit()], Value::Null);

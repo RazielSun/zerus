@@ -321,15 +321,17 @@ impl Store {
         budget: &Budget,
         cancel: &AtomicBool,
     ) -> Result<SourceProof> {
-        let encoded: String = self
-            .index
-            .connection()
-            .query_row(
-                "SELECT cursor FROM input_cursors WHERE source=? AND length(cursor)<=16384",
-                [key],
-                |r| r.get(0),
-            )
-            .map_err(|_| "Source cursor unavailable")?;
+        let encoded: String = match self.index.connection().query_row(
+            "SELECT cursor FROM input_cursors WHERE source=? AND length(cursor)<=16384",
+            [key],
+            |r| r.get(0),
+        ) {
+            Ok(encoded) => encoded,
+            Err(error) if matches!(error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            ) => return Ok(SourceProof::Deferred),
+            Err(_) => return Err("Source cursor unavailable".into()),
+        };
         let cursor: Cursor = serde_json::from_str(&encoded).map_err(|_| "Invalid source cursor")?;
         let stamp = match cursor.stamp.as_ref() {
             Some(stamp) => stamp,

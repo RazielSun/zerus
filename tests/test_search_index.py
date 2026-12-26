@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -94,6 +95,20 @@ class SearchIndex(unittest.TestCase):
             self.assertEqual(self.invoke("--index-status")["coverage"]["messages"], 1)
             db.rollback()
         self.assertEqual((binding.read_bytes(), transcript.read_bytes()), original)
+
+    def test_foreground_status_can_wait_out_a_short_exclusive_writer(self):
+        self.invoke("--index-discover")
+        path = self.state / "content-search-v1/index.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            with subprocess.Popen([str(HGS), "__state", "search", "--index-status"],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  stdin=subprocess.DEVNULL, text=True) as reader:
+                time.sleep(0.15)
+                db.rollback()
+                stdout, stderr = reader.communicate(timeout=5)
+        self.assertEqual(reader.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout)["coverage"]["messages"], 0)
 
     def test_step_uses_exact_target_and_preserves_authoritative_files(self):
         identity, binding, transcript = self.fixture()
