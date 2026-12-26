@@ -248,7 +248,7 @@ impl Store {
         checkpoint: bool,
         #[cfg(unix)] pager: Option<CensusPager>,
     ) -> anyhow::Result<Self> {
-        let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
+        let root = checked(Directory::open_listing(&crate::platform::canonical(path)?))?;
         let dir = checked(root.ensure_listing_metadata_child("listing-metadata"))?;
         anyhow::ensure!(
             !dir.path.join("disabled").try_exists()?,
@@ -434,7 +434,7 @@ impl Store {
         expected: Option<(u64, u64)>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(enabled(path), "Display index is disabled");
-        let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
+        let root = checked(Directory::open_listing(&crate::platform::canonical(path)?))?;
         let dir = index.directory(checked(root.child("listing-metadata"))?)?;
         wal_budget(&dir)?;
         #[cfg(unix)]
@@ -496,14 +496,14 @@ impl Store {
         Ok(store)
     }
     pub fn verify(&self) -> anyhow::Result<()> {
-        checked(self.root.verify())?;
+        checked(self.root.verify_listing())?;
         if self.selected != self.root.path {
             anyhow::ensure!(
                 crate::platform::canonical(&self.selected)? == self.root.path,
                 "Selected display root changed"
             );
         }
-        checked(self.dir.verify())?;
+        checked(self.dir.verify_listing())?;
         #[cfg(unix)]
         let at = index_metadata(&self.dir)?.ok_or_else(index_pending)?.0;
         #[cfg(windows)]

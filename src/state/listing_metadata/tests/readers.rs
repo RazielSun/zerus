@@ -1,5 +1,22 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn certified_store_rejects_an_ancestor_redirect_even_to_the_pinned_directory() {
+    let root = fixture();
+    let store = Store::open_index(root.path(), store::Index::Certified).unwrap();
+    store.verify().unwrap();
+    let path = root.path().join("listing-metadata");
+    let moved = root.path().join("original");
+    fs::rename(&path, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &path).unwrap();
+    assert!(store.verify().is_err());
+    assert!(store.root.ensure_listing_metadata_child("listing-metadata").is_err());
+    fs::remove_file(&path).unwrap();
+    fs::rename(&moved, &path).unwrap();
+    store.verify().unwrap();
+}
+
 fn park(store: Store) -> store::CensusPager {
     let files = store.census_files().unwrap();
     store.park_census(&files).unwrap()

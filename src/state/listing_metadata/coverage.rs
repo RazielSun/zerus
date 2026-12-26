@@ -32,7 +32,7 @@ impl SyncedCertificate {
         }
         let mut current = Vec::new();
         (&mut file).take(MAX_BYTES + 1).read_to_end(&mut current)?;
-        checked(directory.verify())?;
+        checked(directory.verify_listing())?;
         Ok(current == bytes && store::version(&file)? == self.stamp)
     }
 
@@ -234,7 +234,7 @@ impl Store {
             "Display coverage witness exceeds its bound"
         );
         let witnessed: Witness = serde_json::from_slice(&bytes)?;
-        checked(directory.verify())?;
+        checked(directory.verify_listing())?;
         // Repair uses this same witness before reusing the active cut.
         // Every source changed since the full publication must still be covered.
         point::verify_active_rows(self, cut)?;

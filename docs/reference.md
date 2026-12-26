@@ -12866,6 +12866,13 @@ On macOS before taking the gate the worker can spend up to 60 ms collecting
 further keys through FSEvents markers. The stream requests immediate
 delivery of the first event after a quiet interval.
 
+For [repeated directory checks](benchmarks/2026-12-27-listing-directories.md)
+the index can ask the kernel to resolve an absolute path in one call.
+Linux uses `openat2` with `RESOLVE_NO_SYMLINKS` and macOS uses
+`O_NOFOLLOW_ANY`. If unavailable or unsuccessful, the original component
+walk still applies. Rechecks compare the reopened directory with the pinned
+object. A symlink back to that same object is also invalid.
+
 The worker requires another private marker after staging the certificate.
 Only the atomic rename of this empty marker matters. Its contents are
 never recovered, so it skips disk sync. Certificates, canonical records
