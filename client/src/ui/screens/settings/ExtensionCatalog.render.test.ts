@@ -1536,3 +1536,74 @@ it("drops a stale repository preview when saving its warning fails verification"
   expect(host.querySelector(".ec-withdrawals")).toBeNull();
   expect(writes).toEqual([]);
 });
+
+it("shows the reviewed publisher directory separately from personal installs and the open catalog", async () => {
+  const writes = await mount();
+  const registry = await import("../../../extensions/publisherDirectory");
+  const original = registry.publisherDirectory().find(p => p.namespace === "kiln")!;
+  const release = original.releases.find(r => r.catalogVersion === "1.0.0")!;
+  vi.spyOn(registry, "publisherDirectory").mockReturnValue([{ ...original, status: "active", releases: [release] }]);
+  const open = vi.spyOn(bridge, "sessionFileExternal").mockResolvedValue();
+  const publishers = host.querySelector<HTMLButtonElement>("[data-setting=extension-publishers]")!;
+  expect(host.querySelector(".ep-directory")).toBeNull();
+  type("provider");
+  publishers.click();
+  await vi.waitFor(() => expect(host.querySelector(".ep-publisher")).toBeTruthy());
+  expect(search().value).toBe("");
+  expect(host.querySelector(".extension-filters[hidden]")).toBeTruthy();
+  expect(host.querySelector(".catalog-empty, .extension-catalog, .extension-card")).toBeNull();
+  const directory = host.querySelector<HTMLElement>(".ep-directory")!;
+  type("kiln.fleet-pulse");
+  expect(directory.querySelector("details[open] > summary")?.textContent).toContain("kiln");
+  expect(directory.querySelector(".ep-status")?.textContent).toBe("Accepting submissions");
+  expect(directory.textContent).toContain("kiln.fleet-pulse");
+  expect(directory.textContent).toContain("kiln.batch-watch");
+  expect(directory.querySelector(".ep-retired")?.textContent).toContain("1.0.0");
+  expect(directory.textContent).toContain("overview.active.read/1");
+  expect(open).not.toHaveBeenCalled();
+  search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(document.activeElement).toBe(directory.querySelector(".ep-publisher > summary"));
+  click(directory, "Review queue");
+  expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/pulls?q=is%3Aopen+is%3Apr+label%3Aextensions");
+  click(directory, "View record on GitHub");
+  expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/blob/main/catalog/kiln/releases/1.0.0/review.json");
+  open.mockRejectedValueOnce(new Error("offline"));
+  click(directory, "Current registry");
+  await vi.waitFor(() => expect(directory.querySelector("[role=alert]")?.textContent).toContain("Could not open GitHub"));
+  type("not-a-registered-publisher");
+  expect(directory.querySelector(".ep-empty")).toBeTruthy();
+  expect(host.querySelector(".catalog-empty")).toBeNull();
+  click(directory, "Clear search");
+  expect(search().value).toBe("");
+  manageTab().click();
+  expect(search().value).toBe("provider");
+  expect(host.querySelector(".ep-directory")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("pages registered publishers and identifies a suspended publisher without a release", async () => {
+  const writes = await mount();
+  const registry = await import("../../../extensions/publisherDirectory");
+  const publishers = Array.from({ length: 11 }, (_, i) => ({
+    namespace: "demo-" + i, owner: "owner", ownerId: 100, status: "frozen" as const,
+    maintainers: [], releases: [], events: [{ action: "freeze", subject: "owner", subjectId: 100,
+      actor: "owner", evidence: "issue:42", reason: "Pending investigation", reviewers: ["helper"] }],
+  }));
+  vi.spyOn(registry, "publisherDirectory").mockReturnValue(publishers);
+  const external = vi.spyOn(bridge, "sessionFileExternal").mockResolvedValue();
+  host.querySelector<HTMLButtonElement>("[data-area=publishers]")!.click();
+  await vi.waitFor(() => expect(host.querySelectorAll(".ep-publisher")).toHaveLength(10));
+  expect(host.querySelector(".ep-body")).toBeNull();
+  click(host, "Next");
+  expect(host.querySelectorAll(".ep-publisher")).toHaveLength(1);
+  host.querySelector<HTMLElement>(".ep-publisher > summary")!.click();
+  await vi.waitFor(() => expect(host.querySelector(".ep-body")).toBeTruthy());
+  const entry = host.querySelector<HTMLElement>(".ep-publisher")!;
+  expect(entry.textContent).toContain("demo-10");
+  expect(entry.textContent).toContain("No releases yet.");
+  expect(entry.textContent).toContain("Suspended");
+  expect(entry.querySelector(".ep-event")?.textContent).toContain("@owner (#100)");
+  click(entry, "View supporting evidence");
+  expect(external).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/issues/42");
+  expect(writes).toEqual([]);
+});

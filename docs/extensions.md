@@ -25,6 +25,32 @@ and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
+### Find a publisher and review access
+
+Open **Settings → Extensions → Publishers**. The directory reflects the
+[registry](../catalog/publishers.json) and release records included in
+this build. It works offline. Search by namespace, GitHub handle or
+package ID. The directory and your personal extensions keep separate
+searches. If one publisher matches, its card opens automatically.
+
+- Expand a package to see its required interfaces, permissions and
+  fingerprint. The card separates current offers from withdrawn versions.
+  Earlier releases keep their original records.
+- **Publishing access** shows the recorded owner and maintainers.
+  **Decision history** lists the affected accounts, reasons, reviewers
+  and evidence when available. Suspension pauses submissions. Retirement
+  reserves the name and ends support.
+- **Review queue** opens extension PRs on GitHub. **Current registry**
+  opens the latest journal on main. Check it before acting because the
+  installed snapshot can be older. Use [the publisher process](../catalog/PUBLISHERS.md)
+  to request a grant, removal, suspension, transfer or retirement.
+
+The directory describes who can propose releases in this repository.
+It does not establish trust in a signing key. Opening it never enrolls
+a source, installs an extension or sends a request to GitHub. Only an
+explicit link opens the browser. Independently distributed packages
+can have publishers outside this directory.
+
 ### Read an extension card
 
 Select the name or chevron to expand a card. You can also press **Enter**

@@ -297,15 +297,20 @@
   .extension-tools .extension-filters[hidden] { display: none; }
   .extension-tools .extension-filters button { min-height: 32px; color: var(--z-color-text-2); border-radius: 18px; }
   .extension-tools .extension-filters [aria-pressed=true] { color: var(--z-color-accent); }
-  @container (width < 620px) {
+  @container (width < 790px) {
     .extension-navigation { flex-direction: column; align-items: stretch; border: 0; }
     .extension-areas { border-bottom: 1px solid var(--z-color-border); gap: 10px; }
     .extension-areas button { flex: 1; }
     .extension-tools .catalog-search { width: 100%; }
   }
-  @container (width < 360px) {
+  @container (width < 490px) {
     .extension-areas button { gap: 4px; font-size: var(--fs-sm); }
     .extension-areas button svg { display: none; }
+    .extension-areas { gap: 5px; }
+  }
+  @container (width < 390px) {
+    .extension-areas span { display: none; }
+    .extension-areas button { min-width: 0; overflow-wrap: anywhere; }
   }
   .extension-filters { display: flex; flex-wrap: wrap; gap: 5px; }
   .extension-filters button { display: inline-flex; gap: 7px; align-items: center; padding: 6px 10px;

@@ -156,8 +156,62 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
                          'crates/watch-protocol/Cargo.toml', 'crates/watch-protocol/src',
                          'crates/freedesktop-notify/Cargo.toml', 'crates/freedesktop-notify/src'):
             self.assertIn(expected, tray[0])
+        self.assertIn('--exclude=client/src/.mac-publishers', tray[0])
+        sent = (self.root / 'transport.log.tar').read_text().split()
+        self.assertEqual({name for name in sent if name.startswith('catalog/')},
+                         self.publisher_files())
         commands = [line for line in (self.root / 'transport.log').read_text().splitlines() if 'tray/install.sh' in line]
         self.assertIn("HGS_MAC_GUI='client'", commands[0])
+
+    @staticmethod
+    def publisher_files():
+        return {'catalog/publishers.json', *(str(path.relative_to(REPO)) for path in
+                REPO.glob('catalog/*/releases/*/review.json'))}
+
+    def test_publisher_sources_reject_local_directory_links_before_transport(self):
+        source = self.root / 'source'
+        (source / 'catalog').mkdir(parents=True)
+        (source / 'catalog/publishers.json').write_text('{}')
+        (source / 'catalog/kiln').symlink_to(REPO / 'catalog/kiln')
+        script = source / 'mac-install.sh'
+        script.write_bytes((REPO / 'mac-install.sh').read_bytes())
+        result = subprocess.run(['bash', str(script), 'fixture-mac'], env=self.env, input='',
+                                text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('linked publisher metadata', result.stderr)
+        self.assertFalse((self.root / 'transport.log').exists())
+
+    def test_private_catalog_path_stops_gui_install_before_cli_transfer(self):
+        catalog = self.home / '.local/src/hgs/catalog'
+        catalog.parent.mkdir(parents=True)
+        private = self.root / 'other'
+        private.mkdir()
+        (private / 'notes').write_text('kept')
+        catalog.symlink_to(private)
+        result = self.run_install('fixture-mac')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refusing to replace existing', result.stderr)
+        self.assertTrue(catalog.is_symlink())
+        self.assertEqual(list(private.iterdir()), [private / 'notes'])
+        self.assertEqual((catalog / 'notes').read_text(), 'kept')
+        self.assertEqual((self.root / 'transport.log').read_text(), 'ssh\n')
+        self.assertFalse((self.root / 'transport.log.tar').exists())
+        result = self.run_install('fixture-mac', '--no-tray')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_catalog_conflict_during_transfer_still_prevents_gui_build(self):
+        self.script(self.bin / 'tar', '''#!/bin/sh
+if [ "$*" = "xzf - -C client/src/.mac-publishers" ]; then
+    mkdir catalog && echo kept > catalog/notes
+fi
+''')
+        result = self.run_install('fixture-mac')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refusing to replace existing', result.stderr)
+        catalog = self.home / '.local/src/hgs/catalog'
+        self.assertEqual(list(catalog.iterdir()), [catalog / 'notes'])
+        self.assertEqual((catalog / 'notes').read_text().strip(), 'kept')
+        self.assertNotIn('tray/install.sh', (self.root / 'transport.log').read_text())
 
     def test_every_crate_taken_by_path_travels(self):
         # A crate hgs or the client takes by path, directly or through another crate,
@@ -218,6 +272,7 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
         self.assertIn('client/core/Cargo.toml', cli_only)
         self.assertIn('client/core/src', cli_only)
         self.assertNotIn('client', cli_only)
+        self.assertFalse(any(name.startswith('catalog/') for name in cli_only))
         self.assertFalse(any('target' in Path(entry).parts for entry in cli_only))
 
     def test_default_does_not_create_ssh_or_reverse_peer(self):
@@ -258,6 +313,12 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
     def test_moved_sources_do_not_survive_on_the_mac(self):
         (self.bin / 'tar').unlink()  # pack and unpack for real
         build = self.home / '.local/src/hgs/.rust-build'
+        checkout = build.parent
+        catalog = checkout / 'catalog'
+        target = 'client/src/.mac-publishers/catalog'
+        (checkout / target / 'retired/releases/1.0.0').mkdir(parents=True)
+        catalog.symlink_to(target)
+        (catalog / 'retired/releases/1.0.0/review.json').write_text('old review')
         for stale in ('src/platform.rs', 'target/release/keep'):
             (build / stale).parent.mkdir(parents=True, exist_ok=True)
             (build / stale).write_text('previous')
@@ -271,6 +332,10 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
                          (REPO / 'DEV_VERSION').read_text())
         self.assertTrue((self.home / '.local/src/hgs/client/src-tauri/Cargo.toml').is_file())
         self.assertFalse((self.home / '.local/src/hgs/tray/CMakeLists.txt').exists())
+        self.assertEqual({str(path.relative_to(checkout)) for path in catalog.rglob('*') if path.is_file()},
+                         self.publisher_files())
+        for name in self.publisher_files():
+            self.assertEqual((checkout / name).read_bytes(), (REPO / name).read_bytes())
 
     def test_incomplete_or_injected_peer_config_never_connects(self):
         for settings in [dict(HGS_MAC_PEER_HOST='workstation.example'),

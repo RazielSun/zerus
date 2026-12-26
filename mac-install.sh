@@ -46,7 +46,43 @@ done
 # закавычиваем: в '#7aa2f7' решётка иначе начала бы комментарий в удалённом шелле.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/bin ~/.local/src/hgs/.rust-build ~/.config/tmux ~/.config/hgs'
+setup='set -eu
+mkdir -p ~/.local/bin ~/.local/src/hgs/.rust-build ~/.config/tmux ~/.config/hgs'
+# Settings reads the registry and release reviews at frontend build time.
+# Never follow local links or archive a directory in place of a JSON file.
+if [ "$with_tray" -eq 1 ]; then
+  publisher_files=()
+  for file in "$here"/catalog/publishers.json "$here"/catalog/*/releases/*/review.json; do
+    if [ ! -f "$file" ]; then
+      echo "mac-install: missing publisher metadata file: $file" >&2
+      exit 1
+    fi
+    path="$file"
+    while [ "$path" != "$here" ]; do
+      if [ -L "$path" ]; then
+        echo "mac-install: linked publisher metadata: $path" >&2
+        exit 1
+      fi
+      path="${path%/*}"
+    done
+    publisher_files+=("${file#"$here"/}")
+  done
+
+  # Reject unrelated paths before the CLI transfer, then check again just
+  # before linking the GUI metadata in case the checkout changed meanwhile.
+  check_catalog='
+    cd ~/.local/src/hgs
+    if [ -L catalog ] || [ -e catalog ]; then
+      if [ ! -L catalog ] || [ "$(readlink catalog)" != "client/src/.mac-publishers/catalog" ]; then
+        echo "mac-install: refusing to replace existing ~/.local/src/hgs/catalog" >&2
+        exit 1
+      fi
+    fi
+  '
+  setup+="$check_catalog"
+fi
+
+ssh -o BatchMode=yes "$host" "$setup"
 # Build natively on the Mac. Never copy a Linux target/ or CMake cache across hosts.
 # Replace these entries rather than unpacking over them: a file deleted or moved
 # here (src/platform.rs became src/platform/mod.rs) would otherwise stay on the Mac
@@ -150,7 +186,7 @@ REMOTE
 tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
   --exclude='tray/src' --exclude='tray/tests' --exclude='tray/vendor' --exclude='tray/CMakeLists.txt' \
   --exclude='client/node_modules' --exclude='client/dist' --exclude='client/*/target' \
-  --exclude='client/src-tauri/gen' \
+  --exclude='client/src-tauri/gen' --exclude='client/src/.mac-publishers' \
   tray client crates/watch-protocol/Cargo.toml crates/watch-protocol/src \
   crates/desktop-read-policy/Cargo.toml crates/desktop-read-policy/src \
   crates/desktop-migration/Cargo.toml crates/desktop-migration/src \
@@ -161,6 +197,21 @@ tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
   services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src \
   crates/freedesktop-notify/Cargo.toml crates/freedesktop-notify/src DEV_VERSION VERSION \
   | ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/src/hgs && cd ~/.local/src/hgs && rm -rf client/src client/core/src client/media/src client/src-tauri/src client/src-tauri/capabilities crates/watch-protocol/src crates/desktop-read-policy/src crates/desktop-migration/src crates/extension-contract/src crates/extension-repository/src crates/file-lock/src crates/team-plan/src crates/freedesktop-notify/src && tar xzf -'
+# Keep the snapshot inside the source tree replaced above, so a deleted
+# review cannot survive the next transfer. Never replace a pre-existing
+# catalog directory or a link belonging to another checkout.
+publish_metadata='
+  set -eu
+  cd ~/.local/src/hgs
+  stage=client/src/.mac-publishers
+  mkdir -p client/src
+  mkdir "$stage"
+  tar xzf - -C "$stage"
+'
+publish_metadata+="$check_catalog"
+publish_metadata+='if [ ! -L catalog ]; then ln -s "$stage/catalog" catalog; fi'
+tar czf - -C "$here" "${publisher_files[@]}" \
+  | ssh -o BatchMode=yes "$host" "$publish_metadata"
 # PATH неинтерактивного ssh на маке — без Homebrew; npm tray/install.sh ищет сам
 # (find_tool в его маковской ветке). Signing uses the Mac's existing keychain;
 # an optional exact identity selector travels as one literal environment value.
