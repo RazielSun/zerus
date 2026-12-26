@@ -13,7 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 mod claude_gateway;
 mod picker_list;
 mod providers;
-#[cfg(test)]
 pub(super) use providers::registered as registered_catalogs;
 
 // Original ID Effort/Settings custody. The borrowed facade remains separate;
@@ -83,18 +82,24 @@ fn profile_directory(record: &Value, native_directory: &str) -> PathBuf {
     }
 }
 
-// Machine sources are selected by the host. A lookup never starts a provider
-// or consults the session's agent_home, even if its cache is unavailable.
-#[derive(Clone, Copy)]
-enum MachineCache {
-    Antigravity,
+// These are host functions, never passed to a decoder. Session readers
+// only use cached choices. The settings host admits an explicit refresh.
+pub(crate) struct MachineCatalog {
+    pub cached: fn(&crate::config::Config) -> Option<Value>,
+    pub refresh: fn(&crate::config::Config) -> Value,
+    pub resolve: fn(&str, &str, Option<&Value>) -> String,
 }
 
-fn machine_catalog(cache: MachineCache) -> Option<Value> {
-    let config = crate::config::Config::load().ok()?;
-    match cache {
-        MachineCache::Antigravity => crate::accounts::agy_catalog::cached_models_json(&config),
+pub(crate) fn machine_catalog(agent: &str) -> Option<&'static MachineCatalog> {
+    match providers::source(agent)? {
+        providers::Source::Machine { store, .. } => Some(store),
+        providers::Source::Profile { .. } => None,
     }
+}
+
+fn cached_catalog(store: &MachineCatalog) -> Option<Value> {
+    let config = crate::config::Config::load().ok()?;
+    (store.cached)(&config)
 }
 
 fn event_settings(agent: &str, event: &Value) -> Option<(String, String)> {
@@ -640,7 +645,7 @@ fn provider_catalog(record: &Value) -> providers::Snapshot {
             read,
             ..
         }) => read(&profile_directory(record, native_directory)),
-        Some(providers::Source::Machine { cache, decode, .. }) => machine_catalog(cache)
+        Some(providers::Source::Machine { store, decode, .. }) => cached_catalog(store)
             .as_ref()
             .map(decode)
             .unwrap_or_default(),
@@ -2458,9 +2463,11 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     {
         return Err("pending settings changed; refresh before applying".into());
     }
-    if string(&record, "agent") == "agy" && provider_catalog(&record).models.is_empty() {
-        if let Ok(config) = crate::config::Config::load() {
-            let _ = crate::accounts::agy_catalog::models(&config);
+    if let Some(store) = machine_catalog(string(&record, "agent")) {
+        if provider_catalog(&record).models.is_empty() {
+            if let Ok(config) = crate::config::Config::load() {
+                let _ = (store.refresh)(&config);
+            }
         }
     }
     let (model, effort) = requested_model(&record, &request)?;
@@ -2743,15 +2750,9 @@ pub(super) fn resume_argv(record: &Value, mut args: Vec<String>) -> Vec<String> 
         }
         args = clean;
         let effort = settings["effort"].as_str().filter(|v| valid_for(agent, v));
-        let resolved = (agent == "agy").then(|| {
-            let catalog = crate::config::Config::load()
-                .ok()
-                .and_then(|c| crate::accounts::agy_catalog::cached_models_json(&c));
-            crate::accounts::agy_catalog::resolve_cli_model(
-                model,
-                effort.unwrap_or_default(),
-                catalog.as_ref(),
-            )
+        let resolved = machine_catalog(agent).map(|store| {
+            let catalog = cached_catalog(store);
+            (store.resolve)(model, effort.unwrap_or_default(), catalog.as_ref())
         });
         if set_speed {
             args.extend(["-c".into(), format!("service_tier=\"{speed}\"")]);

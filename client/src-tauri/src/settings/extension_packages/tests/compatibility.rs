@@ -114,6 +114,7 @@ fn prior_store(temp: &TempDir, now: &Preview, previous: &Preview) -> Packages {
     let mut other = Installed::from(Preview::parse(EXAMPLE).unwrap());
     other.enabled = true;
     let bytes = Snapshot {
+        incidents: None,
         revision: 7,
         packages: vec![item, other],
     }

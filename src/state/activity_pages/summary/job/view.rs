@@ -7,6 +7,8 @@ use super::*;
 pub(super) struct View {
     pub(super) run_id: String,
     pub(super) conversation_id: String,
+    #[serde(default)]
+    pub(super) independent: bool,
     #[serde(default, deserialize_with = "present_value")]
     pub(super) expected: Option<String>,
 }
@@ -54,7 +56,7 @@ pub(super) fn selection(request: &Request) -> String {
     format!("{:x}", Sha256::digest(identity.to_string()))
 }
 
-fn owns(request: &Request, job: &Job) -> bool {
+pub(super) fn owns(request: &Request, job: &Job) -> bool {
     job.selection == selection(request)
         && job.package_digest.as_deref() == request.package.as_ref().map(Projection::digest)
 }

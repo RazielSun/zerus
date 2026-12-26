@@ -62,7 +62,7 @@ export function SavedActivityReport(props: Props) {
     if (!event.currentTarget.open) { confirm(undefined); job.reset(); }
   }}>
     <summary>{tr("Saved history report")}</summary>
-    <p>{tr("One extension report per computer. Each run counts up to %1 entries in the background and saves its position. Resume manually.", 4096)}</p>
+    <p>{tr("Reports are saved separately for each run and package version. Each step reads up to %1 entries. Resume manually.", 4096)}</p>
     <div class="ipkg-window">{tr("Source")} <bdi>{props.id}</bdi></div>
     <div aria-live="polite">
       <Show when={job.value()} fallback={
@@ -75,6 +75,9 @@ export function SavedActivityReport(props: Props) {
         <div class="ipkg-window">{tr("Entries read: %1, pages: %2", value().rows, value().pages)}</div>
       </>}</Show>
       <Show when={job.error()}>{error => <div class="warn">{failure(error())}</div>}</Show>
+      <Show when={job.value()?.status === "other"}>
+        <p class="warn">{tr("All 16 report slots are in use. Starting a new report replaces a different saved report.")}</p>
+      </Show>
     </div>
     <Show when={job.error() !== "unsupported"}>
       <div class="ipkg-snapshot-actions">

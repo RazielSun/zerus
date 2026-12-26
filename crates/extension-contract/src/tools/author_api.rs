@@ -95,6 +95,13 @@ pub(super) fn describe() -> Result<Value> {
             "trust":"Run from trusted upstream main with the proposal commit fetched. Preflight cannot grant approval.",
             "independentReview":true
         },
+        "fleet":{
+            "apiVersion":1,"guide":["hgs","guide","extension-fleet"],"readOnly":true,
+            "snapshot":"fleet snapshot DEVICE","profileSchema":2,
+            "compare":"fleet compare PROFILE FLEET [--page N SHA]",
+            "plan":"fleet plan PROFILE FLEET GROUP",
+            "maxDevices":256,"pageSize":16,"maxPilot":16,"maxAgeSeconds":86400,
+        },
         "index":{
             "apiVersion":1,"guide":["hgs","guide","extension-index"],
             "reviewedPublication":"catalog/publish.py","operator":"catalog/pages.py",
@@ -107,6 +114,13 @@ pub(super) fn describe() -> Result<Value> {
             "maxPublishers":zerus_extension_contract::MAX_INDEX_PUBLISHERS,"maxItemsPerSection":zerus_extension_contract::MAX_INDEX_ITEMS,
             "checkpoint":"Keep one exact signed file hash and sequence per trusted source and key. Never advance on a partial read.",
             "authority":"Publisher keys are independently trusted. Frozen and retired listings are for audit only."
+        },
+        "incidents":{
+            "apiVersion":1,"help":["hgs","extension","incidents","--help"],
+            "actions":["status","sign","seal","review","apply"],"maxEvents":128,
+            "root":"two independently trusted operator and reviewer keys",
+            "commit":"reviewed file SHA-256 and exact package revision",
+            "recovery":"read status after an uncertain result, never replay"
         },
         "delivery":{
             "apiVersion":1,"guide":["hgs","guide","extension-delivery"],

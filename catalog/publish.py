@@ -13,6 +13,7 @@ import time
 
 import github_review as github
 import publishers
+import qualification
 import release
 import review
 
@@ -168,10 +169,23 @@ def send(args, signed_path, pin):
     return expected
 
 
+def public_check(repo, args, binding):
+    """Existing private and independent publishing stays separate."""
+    path = getattr(args, "public_qualification", None)
+    expected = getattr(args, "expect_qualification_sha256", None)
+    if path is None and expected is None:
+        return
+    if (path is None or expected is None or not path.is_absolute()
+            or path.resolve().is_relative_to(repo.resolve())):
+        raise ValueError("use a private qualification record outside the checkout and pin its digest")
+    binding["qualificationSha256"] = qualification.require(path, expected, binding)
+
+
 def run(repo, args):
     validate(repo, args)
     evidence = snapshot(repo, args)
     binding, catalog = approved(repo, args, evidence)
+    public_check(repo, args, binding)
     directory = args.evidence
     directory.mkdir(mode=0o700)
     sync_directory(directory.parent)
@@ -179,6 +193,7 @@ def run(repo, args):
     store(raw, catalog)
     if snapshot(repo, args) != evidence:
         raise ValueError("the PR, reviews or main changed before signing")
+    public_check(repo, args, binding)
     store(directory / "reviewed.json", binding)
     try:
         signed = invoke(args.hgs, "sign", raw, "--namespace", args.namespace, "--key", args.key,
@@ -193,7 +208,9 @@ def run(repo, args):
     store(directory / "signed-proof.json", {**proof, "status": "signed"})
     if snapshot(repo, args) != evidence:
         raise ValueError("signed but withheld because the PR, reviews or main changed")
+    public_check(repo, args, binding)
     store(directory / "publishing.json", {**proof, "status": "publishing"})
+    public_check(repo, args, binding)
     try:
         receipt = send(args, output, proof["signedSha256"])
         result = {**proof, "status": "published", "receipt": receipt}
@@ -207,7 +224,7 @@ class Unknown(Exception):
     """An external helper may already have acted."""
 
 
-def main(argv=None, repo=None):
+def main(argv=None, repo=None, *, public=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--head", required=True, help="approved PR head commit ID")
@@ -221,6 +238,8 @@ def main(argv=None, repo=None):
     parser.add_argument("--hgs", required=True, type=Path)
     parser.add_argument("--signer", required=True, type=Path)
     parser.add_argument("--evidence", required=True, type=Path, help="new, private run directory")
+    parser.add_argument("--public-qualification", required=public, type=Path, help="reviewed public launch evidence outside the checkout")
+    parser.add_argument("--expect-qualification-sha256", required=public, help="independently reviewed evidence digest")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--directory", type=Path, help="existing distribution directory")
     target.add_argument("--publisher", type=Path, help="trusted upload executable")

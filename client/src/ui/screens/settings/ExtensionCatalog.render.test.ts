@@ -87,10 +87,10 @@ function choose(file: File) {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-async function mount(initial: InstalledPackage[] = []) {
+async function mount(initial: InstalledPackage[] = [], incidents?: PackageSnapshot["incidents"]) {
   await settingsReady;
   vi.spyOn(bridge, "inTauri").mockReturnValue(true);
-  let snapshot: PackageSnapshot = { packages: initial, revision: 1 };
+  let snapshot: PackageSnapshot = { packages: initial, revision: 1, ...(incidents && { incidents }) };
   const writes: PackageChange[] = [];
   ipc.listen.mockResolvedValue(ipc.unsubscribe);
   ipc.online.mockReset().mockResolvedValue({ config: null, saved: null, checked: null, issue: null, cached: false });
@@ -2084,4 +2084,54 @@ it("keeps an unknown update outcome visible after the package reader reloads and
   expect(dialog()).toBeNull();
   expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_package_change")).toHaveLength(1);
   expect(writes).toEqual([]);
+});
+
+it("shows both exact safety holds after a restart without hiding disable or sending diagnostics", async () => {
+  const prior = sample("0.8.0"), current = sample("0.9.0");
+  const journal = { checkedAt: 200, issuedAt: 100, expiresAt: 300, events: [prior, current].map((p, index) => ({
+    at: 90, action: "block" as const, case: index + 10, reason: "privacy" as const, id: p.manifest.id,
+    version: p.manifest.version, digest: p.digest,
+  })) };
+  const writes = await mount([{ ...current, previous: prior, source: "local", enabled: true, publisherKey }], journal);
+  const external = vi.spyOn(bridge, "sessionFileExternal").mockResolvedValue();
+  const copy = vi.spyOn(bridge, "copyVerbatim").mockResolvedValue();
+  updatesTab().click();
+  const updates = updatesPanel();
+  expect(updates.textContent).toContain("Version 0.9.0 is blocked");
+  expect(updates.textContent).toContain("Rollback to 0.8.0 is blocked");
+  expect(updates.textContent).toContain("Still enabled");
+  click(updates, "Manage");
+  const row = host.querySelector<HTMLElement>(".pkg-installed")!;
+  if (row.dataset.expanded === "false") row.querySelector<HTMLButtonElement>(".extension-disclosure")!.click();
+  const buttons = [...row.querySelectorAll("button")];
+  expect(buttons.find(b => b.textContent === "Roll back…")?.disabled).toBe(true);
+  expect(buttons.find(b => b.textContent === "Disable")?.disabled).toBe(false);
+  const report = row.querySelector<HTMLDetailsElement>(".extension-report")!;
+  expect(report.querySelector("pre")).toBeNull();
+  report.open = true;
+  report.dispatchEvent(new Event("toggle"));
+  const text = report.querySelector("pre")!.textContent!;
+  expect(JSON.parse(text)).toEqual({ schema: 1, kind: "zerus-extension-report",
+    id: current.manifest.id, version: "0.9.0", digest: current.digest });
+  expect(copy).not.toHaveBeenCalled();
+  click(report, "Copy report");
+  expect(copy).toHaveBeenCalledWith(text);
+  expect(external).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  expect(ipc.online).not.toHaveBeenCalled();
+});
+
+it("blocks an unsafe offer in the catalog before native preview but leaves a cleared decision usable", async () => {
+  const item = installed("studio.inspector");
+  const other = installed("studio.groups");
+  const event = (p: InstalledPackage) => ({ at: 10, action: "block" as const, case: 11,
+    reason: "integrity" as const, id: p.manifest.id, version: p.manifest.version, digest: p.digest });
+  await mount([], { issuedAt: 20, checkedAt: 21, expiresAt: 30, events: [
+    event(item), event(other), { ...event(other), action: "clear", reason: "false-alarm", at: 15 },
+  ] });
+  filter("catalog").click();
+  expect(card(item.manifest.id).textContent).toContain("A safety decision blocks this exact copy");
+  expect(card(item.manifest.id).textContent).not.toContain("Review installation");
+  expect(card(other.manifest.id).textContent).toContain("Review installation");
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_package_preview")).toHaveLength(0);
 });

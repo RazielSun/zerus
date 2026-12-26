@@ -6,7 +6,7 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs self --json             identity and zerus:// reference
   hgs [@h] ls                 list sessions
   hgs [@h] inspect SESSION --summary     compact identity, activity and usage
-  hgs inspect 'zerus://session?...'   resolve a pasted session reference
+  hgs inspect 'zerus://session?...'   resolve a reference
   hgs guide send              message a session
   hgs guide wait              await another session's result
   hgs guide advisor           consult your Advisor
@@ -16,12 +16,13 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs guide extension         author extensions
   hgs guide extension-submit   submit a listing
   hgs guide extension-index    catalog releases
+  hgs guide extension-fleet    check a group
   hgs guide extension-delivery   sign, publish and install
   hgs guide tasks             file, report or send a project task
   hgs guide team              your role on a team
   hgs guide team-lead         leading a team
   hgs guide team-choices      ask the owner a design question
-  hgs guide team-planning     drafting and editing the lead's phase plan
+  hgs guide team-planning     edit the lead's phase plan
   hgs guide team-rework       correct team phases and keep acceptance gates
 
 Rules

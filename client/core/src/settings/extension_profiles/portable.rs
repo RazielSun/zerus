@@ -41,7 +41,7 @@ struct Profile {
     launcher_order: Option<Vec<String>>,
     plan_order: Vec<String>,
     overview: Overview,
-    packages: Vec<PackageRef>,
+    packages: Vec<ExtensionPackageRef>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,15 +54,27 @@ struct Overview {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PackageRef {
-    id: String,
-    version: String,
-    digest: String,
-    permissions: Vec<String>,
+pub struct ExtensionPackageRef {
+    pub id: String,
+    pub version: String,
+    pub digest: String,
+    pub permissions: Vec<String>,
 }
 
-impl PackageRef {
-    fn valid(&self) -> bool {
+impl ExtensionPackageRef {
+    /// Validate the portable envelope and package pins without opening any
+    /// settings store. Layout compatibility remains a desktop concern.
+    pub fn from_profile(text: &str) -> Option<Vec<Self>> {
+        if text.len() > V2_BYTES {
+            return None;
+        }
+        let profile: Profile = serde_json::from_str(text).ok()?;
+        let original: Value = serde_json::from_str(text).ok()?;
+        (profile.valid() && original == serde_json::to_value(&profile).ok()?)
+            .then_some(profile.packages)
+    }
+
+    pub fn valid(&self) -> bool {
         let label = |s: &str| {
             (1..=40).contains(&s.len())
                 && s.as_bytes()[0].is_ascii_lowercase()
@@ -92,6 +104,17 @@ impl PackageRef {
     }
 }
 
+impl Profile {
+    fn valid(&self) -> bool {
+        let mut ids = BTreeSet::new();
+        self.schema == 2
+            && !self.name.trim().is_empty()
+            && self.options.values().all(|v| v.is_boolean() || v.is_u64())
+            && (1..=16).contains(&self.packages.len())
+            && self.packages.iter().all(|p| p.valid() && ids.insert(&p.id))
+    }
+}
+
 pub(super) fn library(text: &str) -> Option<Value> {
     let data: Library = serde_json::from_str(text).ok()?;
     let mut names = BTreeSet::new();
@@ -99,20 +122,7 @@ pub(super) fn library(text: &str) -> Option<Value> {
         return None;
     }
     for profile in &data.profiles {
-        let mut ids = BTreeSet::new();
-        if profile.schema != 2
-            || profile.name.trim().is_empty()
-            || !names.insert(&profile.name)
-            || !profile
-                .options
-                .values()
-                .all(|v| v.is_boolean() || v.is_u64())
-            || !(1..=16).contains(&profile.packages.len())
-            || !profile
-                .packages
-                .iter()
-                .all(|p| p.valid() && ids.insert(&p.id))
-        {
+        if !profile.valid() || !names.insert(&profile.name) {
             return None;
         }
     }

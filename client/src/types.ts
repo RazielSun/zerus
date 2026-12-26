@@ -704,7 +704,19 @@ export interface Account {
   /** zerus-f0uz8: permissions kept per computer; members' model or permission settings differ. */
   permissions_per_computer?: boolean; model_differs?: boolean; permission_differs?: boolean;
 }
-export interface AccountHost { computer: ComputerId; name: string; label: string; online: boolean }
+/** Display-only facts from the last full account listing on this host. */
+export interface ProviderStatus {
+  contracts?: Record<string, { major: number; minor: number }>;
+  installed?: boolean;
+  enabled?: boolean;
+  sign_in?: "ready" | "key" | "out" | "expired" | "varies" | "unknown";
+  catalog?: ["machine_file" | "service" | "cache", number];
+  blocked: boolean;
+}
+export interface AccountHost {
+  computer: ComputerId; name: string; label: string; online: boolean;
+  provider_status?: { reported: boolean; stale: boolean; providers: Record<string, ProviderStatus> };
+}
 export interface BindingEvidence { host: ComputerId; provider: string; id: string; home: string; group: string }
 export type SubscriptionState = "no-key" | "checking" | "offline" | "ready" | "rate-limited" | "unavailable";
 /** A usage-plan key of one computer, with the plan's limits; `key_saved` tells whether the key is there. */

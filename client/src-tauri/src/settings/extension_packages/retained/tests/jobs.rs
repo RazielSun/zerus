@@ -1,6 +1,6 @@
 use super::*;
 
-const MARKER: &[u8] = b"hgs analytics --json --activity-summary --job (activity-package-jobs-v1)";
+const MARKER: &[u8] = b"hgs analytics --json --activity-summary --job (activity-package-jobs-v1, activity-package-jobs-v2)";
 
 fn request(input: &Value, action: &str) -> Value {
     let mut value = input.clone();
@@ -45,7 +45,7 @@ fn all_job_commands_pin_the_selected_view_and_use_only_the_installed_manifest() 
                 ["analytics", "--json", "--activity-summary", "--job", action]
             );
             assert_eq!(cap, LIMIT);
-            let mut view = json!({"run_id":"run","conversation_id":"active"});
+            let mut view = json!({"run_id":"run","conversation_id":"active","independent":true});
             if action != "inspect" {
                 view["expected"] = value["token"].clone();
             }
@@ -200,6 +200,10 @@ fn old_cli_exit_codes_and_mid_call_revocation_are_distinct() {
         })
     };
     assert_eq!(read(HELP, 0, b"", false), Err("unsupported"));
+    assert_eq!(
+        read(b"activity-package-jobs-v1", 0, b"", false),
+        Err("unsupported")
+    );
     assert_eq!(read(MARKER, 75, b"", false), Err("busy"));
     assert_eq!(read(MARKER, 75, b"private", false), Err(UNAVAILABLE));
     assert_eq!(read(MARKER, 76, b"", false), Err(STALE));

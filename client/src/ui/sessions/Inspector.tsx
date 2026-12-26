@@ -130,22 +130,25 @@ function PlanAgents() {
   };
   // A state or catalog update alone need not scan the same event window
   // again. The active follow is stable until the host changes the source.
-  const activityScope = createMemo(() => {
+  const historyScope = createMemo(() => {
     if (!sources()["package-activity"].length && !sources()["package-groups"].length) return;
     const data = observed("events");
-    if (!data || data.row.state === "archived" || data.row.status === "offline" ||
-        !activity.loaded() || activity.hasNewerNative()) return;
+    if (!data || data.row.state === "archived" || data.row.status === "offline") return;
     const target = activity.target();
     if (target?.runId === data.row.runId && target?.conversationId === data.row.conversationId) return target;
   });
   const retainedSelection = createMemo(() => {
     const row = s();
-    if (!activityScope() || row?.computer !== "" || !row.name || !row.sessionId || !row.runId || !row.conversationId) return;
+    if (!historyScope() || row?.computer !== "" || !row.name || !row.sessionId || !row.runId || !row.conversationId) return;
     return { name: row.name, session_id: row.sessionId, run_id: row.runId, conversation_id: row.conversationId };
   });
-  const remoteActivity = () => !!activityScope() && !!s()?.computer;
+  const remoteActivity = () => !!historyScope() && !!s()?.computer;
+  const liveScope = createMemo(() => {
+    const scope = historyScope();
+    if (scope && activity.loaded() && !activity.hasNewerNative()) return scope;
+  });
   const histogram = createMemo(() => {
-    const scope = activityScope();
+    const scope = liveScope();
     if (!scope) return;
     const events = activity.events();
     // Keep a verified empty selection distinct from a missing observation.

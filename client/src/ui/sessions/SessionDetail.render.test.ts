@@ -557,7 +557,7 @@ it("limits tool failure rates to the same current and identity-checked Activity 
   install([outcomeExample as packages.PackageManifest]);
   publish();
   replace([]);
-  expect(result()).toEqual(["Unavailable", "0", "0"]);
+  expect(result()).toEqual(["No data", "0", "0"]);
   replace([
     { seq: 1, type: "PostToolUse", inherited_from: "parent" },
     { seq: 2, type: "PostToolUseFailure", conversation_id: "other" },
@@ -599,6 +599,9 @@ it("keeps local history available after Clear and with only inherited events, wi
   const controls = () => [...host.querySelectorAll<HTMLDetailsElement>(".ipkg-retained, .ipkg-job")];
   install(manifests);
   publish();
+  // The host has confirmed run identity. No Activity window was loaded yet.
+  expect(controls()).toHaveLength(4);
+  expect(host.querySelector(".ipkg-activity-counts, .ipkg-group-value")).toBeNull();
   replace([]);
   expect(controls()).toHaveLength(4);
   controls().forEach(details => { details.open = true; });

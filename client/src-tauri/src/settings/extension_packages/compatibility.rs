@@ -103,9 +103,20 @@ struct InstalledView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SafetyView {
+    checked_at: u64,
+    issued_at: u64,
+    expires_at: u64,
+    events: Vec<zerus_extension_contract::incidents::Decision>,
+}
+
+#[derive(Serialize)]
 pub struct PackageView {
     revision: u64,
     packages: Vec<InstalledView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incidents: Option<SafetyView>,
 }
 
 impl Snapshot {
@@ -128,6 +139,12 @@ impl Snapshot {
         }
         Ok(PackageView {
             revision: self.revision,
+            incidents: self.incidents.map(|p| SafetyView {
+                checked_at: p.checked_at,
+                issued_at: p.document.bulletin.issued_at,
+                expires_at: p.document.bulletin.expires_at,
+                events: p.document.bulletin.events,
+            }),
             packages,
         })
     }

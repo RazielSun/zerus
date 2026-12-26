@@ -5,6 +5,8 @@ use std::process::ExitCode;
 
 mod delivery;
 mod desktop;
+mod fleet;
+mod incidents;
 mod index;
 mod publish;
 
@@ -39,9 +41,11 @@ Use - for one draft or manifest input from stdin. Authoring commands do not chan
 
 hgs guide extension-delivery                         delegate signing, publishing and installation
 hgs extension index --help                          sign or read a paged catalog snapshot
+hgs extension fleet --help                          compare desktop packages without changes
 hgs extension digest FILE                            SHA-256 of exact catalog file bytes
 hgs extension sign CATALOG ...                       sign via an authorized external signer
 hgs extension publish SIGNED ...                     release to a directory or trusted publisher
+hgs extension incidents --help                      review and apply two-signature safety decisions
 hgs extension installed                              show local packages and store revision
 hgs extension install|update|enable|disable ...       apply one exact desktop change
 Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.";
@@ -50,8 +54,14 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     let [cmd, rest @ ..] = args else {
         return Err(delivery::usage());
     };
+    if cmd == "incidents" {
+        return incidents::run(rest);
+    }
     if cmd == "index" {
         return index::run(rest);
+    }
+    if cmd == "fleet" {
+        return fleet::run(rest);
     }
     if matches!(rest, [flag] if flag=="--help" || flag=="-h") {
         return Ok(include_str!("agent_guide/extension-delivery.md")
@@ -78,8 +88,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Some(
             "digest"
                 | "index"
+                | "fleet"
                 | "sign"
                 | "publish"
+                | "incidents"
                 | "installed"
                 | "install"
                 | "update"

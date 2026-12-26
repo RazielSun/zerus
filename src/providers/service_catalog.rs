@@ -1,6 +1,5 @@
 //! A service catalog projector ranks already allowlisted models. Only the host
 //! fetches the snapshot, validates identities, and writes or refreshes a cache.
-#[cfg(test)]
 use super::{ApiVersion, Provider};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -8,16 +7,22 @@ use std::collections::HashSet;
 pub(crate) use super::opencode::CATALOG as OPENCODE;
 
 pub(crate) struct Adapter {
-    #[cfg(test)]
     pub(super) provider: Provider,
-    #[cfg(test)]
     pub(super) required: ApiVersion,
+    pub(crate) list: fn(Candidates<'_>) -> Options,
     pub(crate) project: fn(Selection<'_>) -> Options,
 }
 
-#[cfg(test)]
 pub(crate) fn registered() -> impl Iterator<Item = (Provider, ApiVersion)> {
     [OPENCODE].into_iter().map(|a| (a.provider, a.required))
+}
+
+/// The host filters eligibility and fields before yielding each row. This
+/// keeps native response bodies and credentials out of the list adapter.
+pub(crate) struct Candidates<'a> {
+    pub(crate) rows: &'a mut dyn Iterator<Item = Value>,
+    pub(crate) selected: Option<Value>,
+    pub(crate) limit: usize,
 }
 
 pub(crate) struct Selection<'a> {

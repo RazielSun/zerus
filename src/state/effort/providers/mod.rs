@@ -1,8 +1,7 @@
 //! Built-in provider extensions for local, read-only model discovery.
 //! The host supplies a profile directory or a machine cache projection.
 //! A reader never receives a session, transport, or model change operation.
-use super::{MachineCache, ModelOption};
-#[cfg(test)]
+use super::{MachineCatalog, ModelOption};
 use crate::providers::ApiVersion;
 use crate::providers::Provider;
 use serde_json::Value;
@@ -38,7 +37,7 @@ pub(super) enum Source {
         efforts: fn(&Path, &str) -> Vec<String>,
     },
     Machine {
-        cache: MachineCache,
+        store: &'static MachineCatalog,
         decode: fn(&Value) -> Snapshot,
         model_id: for<'a> fn(&'a [ModelOption], &str) -> Option<&'a str>,
     },
@@ -46,7 +45,6 @@ pub(super) enum Source {
 
 struct ModelCatalog {
     provider: Provider,
-    #[cfg(test)]
     required: ApiVersion,
     source: Source,
 }
@@ -55,17 +53,19 @@ const BUILTINS: &[ModelCatalog] = &[
     ModelCatalog {
         provider: Provider::AGY,
         // Catalog 1.2 accepts a machine cache and resolves native model aliases.
-        #[cfg(test)]
         required: ApiVersion::V1_2,
         source: Source::Machine {
-            cache: MachineCache::Antigravity,
+            store: &MachineCatalog {
+                cached: crate::accounts::agy_catalog::cached_models_json,
+                refresh: crate::accounts::agy_catalog::models,
+                resolve: crate::providers::agy::resolve_cli_model,
+            },
             decode: agy::decode,
             model_id: agy::model_id,
         },
     },
     ModelCatalog {
         provider: Provider::CLAUDE,
-        #[cfg(test)]
         required: ApiVersion::V1_1,
         source: Source::Profile {
             native_directory: ".claude",
@@ -75,7 +75,6 @@ const BUILTINS: &[ModelCatalog] = &[
     },
     ModelCatalog {
         provider: Provider::CODEX,
-        #[cfg(test)]
         required: ApiVersion::V1_0,
         source: Source::Profile {
             native_directory: ".codex",
@@ -85,7 +84,6 @@ const BUILTINS: &[ModelCatalog] = &[
     },
     ModelCatalog {
         provider: Provider::KIMI,
-        #[cfg(test)]
         required: ApiVersion::V1_0,
         source: Source::Profile {
             native_directory: ".kimi-code",
@@ -112,7 +110,6 @@ pub(super) fn model_id<'a>(agent: &str, models: &'a [ModelOption], raw: &str) ->
     }
 }
 
-#[cfg(test)]
 pub(in crate::state) fn registered() -> impl Iterator<Item = (Provider, ApiVersion)> {
     BUILTINS
         .iter()

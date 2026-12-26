@@ -6,6 +6,7 @@ use super::{Manifest, Packages, MAX_ID_BYTES, MAX_REVISION};
 use job::Job;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::State;
 use tokio::sync::{Mutex, MutexGuard};
@@ -14,7 +15,7 @@ use zerus_client_core::{
     creation::canonical_uuid,
     default_hgs,
     desktop::creation_launch::session_name,
-    run::run_limited,
+    run::{run_cancellable, run_limited},
 };
 
 const LIMIT: usize = 4096;
@@ -269,7 +270,7 @@ fn execute(
     let input = request.input(&manifest, &operation)?;
     let marker: &[u8] = match operation {
         Operation::Page(_) => b"activity-package-v2",
-        Operation::Job(_) => b"activity-package-jobs-v1",
+        Operation::Job(_) => b"activity-package-jobs-v2",
     };
     let mut call = Invocation {
         args: vec!["--help".into()],
@@ -327,6 +328,45 @@ fn reserve(slot: &Mutex<()>, blocked: bool, replay: bool) -> Read<MutexGuard<'_,
     slot.try_lock().map_err(|_| "busy")
 }
 
+// A batch can outlive its originating window. Only the one admitted data
+// reader watches the small local checkpoint. Never poll an idle report.
+fn while_granted<T>(
+    store: &Packages,
+    revision: u64,
+    read: impl FnOnce(&AtomicBool) -> Read<T>,
+) -> Read<T> {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::thread;
+    if !store.watch_revision(revision) {
+        return Err(STALE);
+    }
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let (done, wait) = channel::<()>();
+        let flag = &cancel;
+        let watch = thread::Builder::new()
+            .name("activity-grant".into())
+            .spawn_scoped(scope, move || {
+                while let Err(RecvTimeoutError::Timeout) =
+                    wait.recv_timeout(Duration::from_millis(100))
+                {
+                    if !store.watch_revision(revision) {
+                        flag.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+            })
+            .map_err(|_| UNAVAILABLE)?;
+        let result = read(&cancel);
+        drop(done);
+        watch.join().map_err(|_| UNAVAILABLE)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(STALE);
+        }
+        result
+    })
+}
+
 async fn run(store: Packages, request: Request, operation: Operation) -> Read<Value> {
     // Refuse contention before queueing work. The worker keeps the slot
     // until the child settles, even if the initiating view disappears.
@@ -335,8 +375,16 @@ async fn run(store: Packages, request: Request, operation: Operation) -> Read<Va
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let hgs = default_hgs();
+        let revision = request.revision;
+        let reads_events = !matches!(&operation, Operation::Job(job) if job.control());
         execute(&store, request, operation, |call, cap| {
-            run_limited(&hgs, call, &[], cap).map_err(|_| UNAVAILABLE)
+            if reads_events && call.stdin.is_some() {
+                while_granted(&store, revision, |cancel| {
+                    run_cancellable(&hgs, call, &[], cap, cancel).map_err(|_| UNAVAILABLE)
+                })
+            } else {
+                run_limited(&hgs, call, &[], cap).map_err(|_| UNAVAILABLE)
+            }
         })
     })
     .await
@@ -440,6 +488,26 @@ mod tests {
     }
 
     #[test]
+    fn revocation_stops_the_admitted_reader_and_refuses_new_work() {
+        let (_dir, store, request) = fixture(GROUPED);
+        let step = while_granted(&store, 2, |cancel| {
+            assert!(!cancel.load(Ordering::Acquire));
+            control(&store, &request, Action::Disable);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !cancel.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        });
+        assert_eq!(step, Err(STALE));
+        assert_eq!(
+            while_granted::<()>(&store, 2, |_| panic!("no second read")),
+            Err(STALE)
+        );
+    }
+
+    #[test]
     fn a_saved_grant_above_the_local_minor_cannot_start_an_activity_read() {
         use crate::settings::extension_packages::{Installed, Snapshot};
         use zerus_client_core::fsx;
@@ -457,6 +525,7 @@ mod tests {
         let saved = Snapshot {
             revision: 1,
             packages: vec![package],
+            ..Snapshot::default()
         }
         .encode()
         .unwrap();
