@@ -2447,6 +2447,14 @@ activity** returns to the live timeline. **Limited history searched**, **Some
 history unavailable** and excerpt labels describe incomplete coverage. Internal
 reasoning and system instructions are excluded.
 
+The local search cache grows on demand up to 1 GiB per state directory.
+The host can report that it is indexing, has evicted older entries at capacity,
+has partial history or cannot open the index. The latest search starts a
+bounded background catch-up if one is needed. A previously full 64 MiB cache
+can recover in place over several searches. During catch-up a zero count
+applies only to the searched subset. Eviction affects searchable copies only.
+See the [index limits and recovery protocol](../crates/content-search/README.md).
+
 The unindexed `hgs search --query TEXT` scan and the indexed search's fallback
 bound discovery before loading histories: at most 2,000 directory entries,
 500 record reads and 4 MiB of raw record bytes, with a 500 ms discovery deadline.

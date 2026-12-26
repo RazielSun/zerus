@@ -66,8 +66,12 @@ permissions, links and configuration mismatches still fail back to bounded
 search on a first page; a stale cursor requires a new query.
 
 `Index` uses Unicode simple-case-folded two-character postings, followed by the
-same literal regex match as current search. Queries visit at most 128 posting
-candidates, and return at most 200 hits and 2 MiB of payload. A query-bound
+same literal regex match as current search. A new search samples up to 12
+evenly spaced pairs, reading at most 16 timestamps from each of the ordinary
+and multipart posting lists per pair. It prefers a short list, then a prefix
+reaching further back in time. Every exact match contains the selected pair.
+The cursor pins that choice, with the first pair as the default for older
+cursors. Queries visit at most 128 posting candidates per page, and return at most 200 hits and 2 MiB of payload. A query-bound
 keyset cursor preserves its insertion high-water mark while new records arrive;
 even a page containing only nonmatches or retired sources advances the cursor.
 Callers must follow the cursor rather than treating an empty partial page as
@@ -84,13 +88,54 @@ The caller supplies cancellation, monotonic deadline, byte/file/row budgets and
 idle CPU/I/O priority. Indexing runs only on demand with bounded catch-up; the
 future G1 owner may call the same component without adding another daemon.
 
-The database defaults to a hard 64 MiB page cap. SQLite's DELETE journal is
+The database grows on demand up to a hard 1 GiB page cap per state directory.
+Normal writes stop 8 MiB below this ceiling so the next startup migration can
+allocate pages. Before a worker slice, less than 4 MiB of headroom under the
+normal limit triggers a separate, bounded eviction step. A query opening an
+initialized database needs no writer lock for setup. SQLite's DELETE journal is
 bounded by one database image plus page headers; status reports that combined
 disk ceiling. There is no WAL, disk temp store or automatic full VACUUM.
 `evict` deletes at most 32 oldest documents and marks coverage incomplete; freed
 pages are reused. A failed batch, including a full database, preserves the
 caller's input cursor. Catalog/indexing/unavailable/eviction coverage is explicit.
 Cold or incomplete coverage must retain today's bounded search fallback.
+
+When upgrading a v1 index that already lost payloads to the old cap, the
+worker pages through 32 saved input cursors at a time. It reopens affected
+queue entries, invalidates the Activity checkpoint and requests a replay.
+The old transcript stamp and offset survive until the existing source check
+permits a rewind. Each page commits with its resume key. Ordinary evictions
+at the new cap never start a replay loop. A downgrade to a reader with the
+old 64 MiB ceiling can fall back to bounded unindexed search once the file
+has grown beyond that ceiling.
+
+### Storage options for larger histories
+
+Keep public text, receipts, source proofs and retirement on the owning
+computer. Each desktop merges bounded replies. A separate service would
+need its own synchronization and deletion protocol. The first alternative
+to test is a compact postings table inside the same SQLite transaction.
+
+Run `python3 bench/search-postings.py` with SQLite FTS5 and dbstat to compare
+posting structures only. The prototype encodes each unique folded character
+pair as a hex token and omits positions. Built-in trigram tokenization alone
+cannot serve our two-character searches. Real candidates still need the same
+literal and source checks. On SQLite 3.55.0, 5,000 synthetic messages gave:
+
+| Message bodies | Two v1 B-trees | Contentless FTS5 |
+| --- | ---: | ---: |
+| Repeated sentences with a varying number | 36,466,688 B | 724,992 B |
+| Varied suffixes | 96,391,168 B | 1,818,624 B |
+
+These figures exclude message text, source metadata, cursors and journals.
+They do not estimate the reduction in total storage on a real computer.
+The final backdated insert demonstrates a correctness gap. A descending
+FTS rowid search returns message 5000 first, while message 4999 is newer.
+A production replacement needs bounded chronological iteration with ties,
+insertion and publication fences, deletion of retired terms, measured merge
+costs near the quota and an interruptible migration. Sorting every FTS hit
+before applying a limit would violate the read budget. The prototype stays
+outside the product until those contracts hold.
 
 `retire` excludes a source atomically before cleanup. `purge` securely deletes at
 most 32 documents per pass. The small hashed tombstone remains to reject delayed

@@ -131,6 +131,19 @@ describe("bounded public-content search", () => {
   });
 });
 
+it("distinguishes partial history, preparation, capacity and a failed index by machine", async () => {
+  const f = fixture();
+  f.search.configure("needle", [0, 1, 2, 3].map((n) => host(n)), true);
+  await vi.advanceTimersByTimeAsync(350);
+  ["partial", "indexing", "at_capacity", "index_unavailable"].forEach((search_notice, i) =>
+    f.answer(i, [hit(String(i))], { contents_unavailable: true, truncated: true, search_notice }));
+  await tick();
+  expect(f.search.errors()).toEqual(["machine-0: some history unavailable", "machine-1: indexing history…",
+    "machine-2: search index at capacity", "machine-3: search index unavailable"]);
+  expect(f.search.hits()).toHaveLength(4);
+  f.search.dispose();
+});
+
 it("shows mixed cold coverage inline and keeps fresh results available", async () => {
   const f = fixture(); f.search.configure("needle", [host(0)], true); await vi.advanceTimersByTimeAsync(350);
   f.answer(0, [hit("fresh")], { contents_unavailable: true }); await tick();

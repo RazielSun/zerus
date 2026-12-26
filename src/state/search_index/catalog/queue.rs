@@ -52,6 +52,41 @@ impl Store {
         Ok(())
     }
 
+    /// The old 64 MiB cache could lose messages while retaining the input
+    /// offsets and even marking an archive done. Rewind those receipts once,
+    /// not on every future eviction. The existing incomplete-v1 reader checks
+    /// the saved file identity and samples *before* it resets an offset.
+    fn capacity_replay_page(&self) -> rusqlite::Result<bool> {
+        let db = self.index.connection();
+        let tx = db.unchecked_transaction()?;
+        let after: String = tx.query_row(
+            "SELECT value FROM meta WHERE key='capacity_replay'", [], |r| r.get(0),
+        )?;
+        if after == "done" {
+            return Ok(false);
+        }
+        let keys = tx.prepare(
+            "SELECT source FROM input_cursors WHERE source>? ORDER BY source LIMIT 32",
+        )?.query_map([&after], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if after.is_empty() {
+            // New evictions after this transaction must remain visible.
+            tx.execute("UPDATE totals SET evicted=0,catalog_ready=0 WHERE id=1", [])?;
+        }
+        for key in &keys {
+            tx.execute("UPDATE input_cursors SET cursor=json_set(cursor,
+                '$.chunk_version',0,'$.incomplete',json('true'),'$.seq',0) WHERE source=?", [key])?;
+            tx.execute("DELETE FROM activity_heads WHERE source=?", [key])?;
+            tx.execute("UPDATE sources SET complete=0,unavailable=0 WHERE id=? AND active=1", [key])?;
+            tx.execute("UPDATE catalog_queue SET done=0,fallback=1 WHERE id IN
+                (SELECT id FROM catalog_queue INDEXED BY catalog_source WHERE source=? ORDER BY id LIMIT 16)", [key])?;
+        }
+        let next = if keys.len() == 32 { &keys[31] } else { "done" };
+        tx.execute("UPDATE meta SET value=? WHERE key='capacity_replay'", [next])?;
+        tx.commit()?;
+        Ok(next != "done")
+    }
+
     pub fn consume(
         &mut self,
         state: &Path,
@@ -91,6 +126,10 @@ impl Store {
             return Ok(progress);
         }
         self.catalog_schema()?;
+        if self.capacity_replay_page().map_err(|e| e.to_string())? {
+            progress.ingestion.stopped = true;
+            return Ok(progress);
+        }
         // Revisit older decoder refusals and seed the compact cache in bounded
         // batches. A failed parse in this decoder version remains unavailable.
         self.index.connection().execute("UPDATE catalog_queue SET done=0,skipped=0,identity=NULL WHERE id IN(SELECT id FROM (SELECT id,done,skipped,identity FROM catalog_queue WHERE reader_version<? ORDER BY reader_version,id LIMIT 32) WHERE done<>0 OR skipped<>0 OR identity IS NOT NULL)", [metadata_cache::VERSION]).map_err(|e| e.to_string())?;

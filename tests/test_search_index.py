@@ -59,6 +59,42 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(reply["coverage"]["state"], "cold")
         self.assertEqual(list(self.state.iterdir()), before)
 
+    def test_a_packed_legacy_index_upgrades_in_place_and_remains_readable_during_a_write(self):
+        identity, binding, transcript = self.fixture()
+        original = (binding.read_bytes(), transcript.read_bytes())
+        self.invoke("--index-step", dict(abi="content-search-index-v1", targets=[identity]))
+        path = self.state / "content-search-v1/index.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DROP TABLE activity_heads")
+            db.execute("DELETE FROM meta WHERE key='capacity_replay'")
+            db.execute("CREATE TABLE padding(n INTEGER PRIMARY KEY, payload BLOB)")
+            token = db.execute("SELECT value FROM meta WHERE key='identity'").fetchone()
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            pages = (64 << 20) // page_size
+            db.execute(f"PRAGMA max_page_count={pages}")
+            # One large overflow chain, then individual half-page rows until
+            # every page of the old hard limit is occupied.
+            for _ in range(32):
+                available = (pages - db.execute("PRAGMA page_count").fetchone()[0]
+                             + db.execute("PRAGMA freelist_count").fetchone()[0])
+                if available == 0:
+                    break
+                size = max(0, available - 4) * (page_size - 4) + page_size * 3 // 5
+                db.execute("INSERT INTO padding(payload) VALUES(zeroblob(?))", (size,))
+            db.commit()
+            self.assertEqual(db.execute("PRAGMA freelist_count").fetchone(), (0,))
+            self.assertEqual(path.stat().st_size, 64 << 20)
+        status = self.invoke("--index-status")["coverage"]
+        self.assertEqual(status["messages"], 1)
+        self.assertGreater(status["file_cap_bytes"], status["file_bytes"])
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='identity'").fetchone(), token)
+            self.assertIsNone(db.execute("SELECT 1 FROM activity_heads LIMIT 1").fetchone())
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.invoke("--index-status")["coverage"]["messages"], 1)
+            db.rollback()
+        self.assertEqual((binding.read_bytes(), transcript.read_bytes()), original)
+
     def test_step_uses_exact_target_and_preserves_authoritative_files(self):
         identity, binding, transcript = self.fixture()
         before = binding.read_bytes(), transcript.read_bytes()

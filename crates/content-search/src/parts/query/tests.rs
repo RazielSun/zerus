@@ -45,7 +45,7 @@ fn nonmatching_windows_continue_boundedly_without_changing_the_original_snapshot
         let text = if number == 0 {
             "ab needle......."
         } else {
-            "ab noise........"
+            "ab n.needle....."
         };
         assert_eq!(text.len(), 16);
         index
