@@ -55,7 +55,27 @@ need a full JSON tree. To compare release binaries on synthetic Linux or macOS
 transcripts, run `python3 bench/search-transcripts.py OLD NEW` from the repository
 root. The benchmark alternates the binaries, checks the same 21 hits and reports
 median wall and user CPU time. Add `--cold` to hold the worker launch lock
-without preparing the catalog.
+without preparing the catalog. Use `--indexed` to exercise fresh fallback
+through the index and report the first scan separately from subsequent runs.
+
+The indexed fallback can remember contiguous spans of Codex rows that
+decoded without a public event. Each scan still opens the original transcript
+and reads every possible message, correction and conversation marker. Bad or
+oversized lines remain visible to the coverage checks. A checksum binds the
+offsets to the decoder revision, session, run, conversation, archive, path
+and open file version, including native identity, length, modification and
+change times. A changed input or damaged map requires an ordinary scan.
+If the version changes during a skip, the affected transcript is unavailable
+for that pass. No result or query text is stored in the maps.
+
+Only windows of at least 4 MiB qualify. A request probes at most eight maps
+in the private index directory. Each of the 256 slots holds at most 2,048
+spans of at least 8 KiB and one checksum, up to 32,800 bytes in total per slot.
+Slot collisions cost a cold scan. A busy publisher can defer the map write.
+Skipped spans still count against the original per-file and total transcript
+budgets, preserving the order and set of covered histories. The optional
+`fallback.discovery.skipped_parse_bytes` counter reports logical bytes skipped
+by the decoder, including any bytes already prefetched by the reader.
 
 `hgs search --indexed --query TEXT --limit 1..100 [--cursor CURSOR]` keeps the
 `content-search-query-v1` response, exact navigation identities, insertion-bound

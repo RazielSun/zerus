@@ -122,7 +122,7 @@ pub(super) fn put(db: &Connection, path: &Path, stamp: &str, record: &Value) -> 
     Ok(())
 }
 
-pub(super) fn stamp(file: &fs::File) -> Result<String> {
+pub(in crate::state) fn stamp(file: &fs::File) -> Result<String> {
     let (id, meta) =
         crate::platform::FileIdentity::with_metadata(file).map_err(|e| e.to_string())?;
     #[cfg(unix)]

@@ -44,14 +44,14 @@ pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>) ->
         Err(error) => return Err(error),
     };
     if reply["index_coverage"]["state"] != "ready" {
-        reply["fallback"] = bounded_fallback(query, limit)?;
+        reply["fallback"] = bounded_fallback(query, limit, true)?;
         reply["truncated"] = json!(true);
     }
     Ok(reply)
 }
 
-fn bounded_fallback(query: &str, limit: usize) -> Result<Value> {
-    let mut reply = search::legacy(query, limit)?;
+fn bounded_fallback(query: &str, limit: usize, maps: bool) -> Result<Value> {
+    let mut reply = search::legacy(query, limit, maps)?;
     let Some(results) = reply["results"].as_array_mut() else {
         return Err("Invalid legacy search response".into());
     };
@@ -73,7 +73,7 @@ fn fallback_only(query: &str, limit: usize) -> Result<Value> {
     Ok(
         json!({"abi":QUERY_ABI,"query":query,"results":[],"next_cursor":null,
         "index_coverage":{"state":"unavailable"},"truncated":true,"unavailable_sessions":0,
-        "fallback":bounded_fallback(query,limit)?}),
+        "fallback":bounded_fallback(query,limit,false)?}),
     )
 }
 
