@@ -15,7 +15,7 @@ const mainPrompt = (event: ActivityEvent) => event.type === "UserPromptSubmit" &
 /** A multi-task Send has a local row, separate from the busy outbox. The
  * queue ID on the row only proves admission. Never infer consumption from
  * a nearby prompt, a reply, or absence from the bounded native snapshot. */
-export function taskQueueState(row: LocalMessage, summary?: Record<string, unknown>): "queued" | "consumed" | undefined {
+function taskQueueEvidence(row: LocalMessage, summary?: Record<string, unknown>): ActivityEvent | undefined {
   const states = summary?.codex_task_queue_states;
   if (!Array.isArray(states) || states.length > 100 || !summary || !uuid(row.id) || !uuid(row.codex_task_queue_id)
     || !row.run_id || !row.conversation_id || row.run_id !== summary.run_id || row.conversation_id !== summary.conversation_id
@@ -26,11 +26,17 @@ export function taskQueueState(row: LocalMessage, summary?: Record<string, unkno
   if (!state || !sameScope(state, summary) || state.request_id !== row.id
     || state.native_queued_message_id !== row.codex_task_queue_id || !uuid(state.codex_client_id)
     || states.some(other => other !== state && other?.codex_client_id === state.codex_client_id)) return;
-  if (state.native_queue_state === "queued" || state.native_queue_state === "consumed") return state.native_queue_state;
+  return state;
+}
+
+export function taskQueueState(row: LocalMessage, summary?: Record<string, unknown>): "queued" | "consumed" | undefined {
+  const state = taskQueueEvidence(row, summary)?.native_queue_state;
+  if (state === "queued" || state === "consumed") return state;
 }
 
 export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summary: Record<string, unknown> | undefined,
-  local: readonly LocalMessage[], validFiles: (request: string, files: unknown) => boolean, pending?: ReadonlySet<string>): readonly ActivityEvent[] {
+  local: readonly LocalMessage[], validFiles: (request: string, files: unknown) => boolean,
+  pending?: ReadonlySet<string>, boundTasks?: Set<string>): readonly ActivityEvent[] {
   const receipts = new Map<string, ActivityEvent>();
   const conflicted = new Set<string>();
   function add(row: ActivityEvent) {
@@ -58,6 +64,17 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
         && row.transport === "codex_queue" && row.message_id === row.request_id && sameScope(row, summary)) add(row);
     }
   }
+  // Ordinary Send in a multi-task process already has a local card. Apply
+  // the same identity checks without synthesizing another queue receipt.
+  const tasks = new Map<string, LocalMessage>();
+  for (const row of local) {
+    if (!row.codex_task_queue_id || (row.source !== "zerus_outbox" && row.source !== "zerus_terminal_status")) continue;
+    const state = taskQueueEvidence(row, summary);
+    if (state?.native_queue_state !== "consumed") continue;
+    if (receipts.has(row.id)) { conflicted.add(row.id); continue; }
+    tasks.set(row.id, row);
+    add({ ...state, detail: row.text, attachments: row.attachments as ActivityEvent["attachments"], at: row.submitted_at });
+  }
   if (!receipts.size) return events;
   const out: QueueReceiptEvent[] = events.slice();
   const byClient = new Map<string, number[]>(), byBody = new Map<string, number[]>();
@@ -83,6 +100,14 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
   const hidden = new Set<number>();
   for (const [request, receipt] of receipts) {
     if (pending?.has(request) || conflicted.has(request)) continue;
+    const task = tasks.get(request);
+    if (task) {
+      const owners = byBody.get(request);
+      if (owners?.length !== 1) continue;
+      const owner = events[owners[0]];
+      if (!(owner.type === "LocalMessage" && owner.local === task)
+        && !(owner.source === "hgs_delivery" && owner.activity_display_key === `local-${request}`)) continue;
+    }
     const reply = receipt.question_replies?.length === 1 ? receipt.question_replies[0] : undefined;
     const display = { activity_display_key: `local-${request}`, attachments: receipt.attachments,
       detail: reply ? `${reply.question}\n\n${reply.answer}` : receipt.detail,
@@ -117,6 +142,7 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
       const at = body?.at;
       const timed = receipt.native_queue_state === "consumed" && bodyId && typeof at === "number"
         && at > 0 && at <= 8.64e12 && claims.size === (echo === undefined ? 0 : 1);
+      if (task && (!timed || (task.submitted_text != null && task.submitted_text !== body?.detail))) continue;
       // The native user message binds both identities. Its client
       // selects this receipt and its turn selects the independent journal hook.
       // Keep ambiguous prompts visible, even when their text is identical.
@@ -133,6 +159,13 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
           && !hook.attachment_request_id && !hook.attachments?.length && !hook.activity_display_key) {
           hidden.add(hooks[0]);
         }
+      }
+      if (task) {
+        // Once the native input is known, never compact another similar
+        // prompt next to this send using the legacy proximity fallback.
+        boundTasks?.add(request);
+        if (echo !== undefined) hidden.add(echo);
+        continue;
       }
       const promptText = { ...display, message_text: display.detail, message_text_truncated: false };
       if (echo !== undefined) {
@@ -155,12 +188,13 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
         continue;
       }
     }
+    if (task) continue;
     const row: QueueReceiptEvent = { ...receipt, ...display, [CODEX_QUEUE_RECEIPT]: true };
     // Admission alone proves no current queue position.
     if (!stillQueued && row.native_queue_state === "queued") delete row.native_queue_state;
     inserted.push(row);
   }
-  if (!inserted.length) return out;
+  if (!inserted.length) return hidden.size ? out.filter((_, i) => !hidden.has(i)) : out;
   inserted.sort((a, b) => a.at! - b.at!);
   // Keep the journal order and insert receipts at the times their cards show.
   const merged: QueueReceiptEvent[] = [];

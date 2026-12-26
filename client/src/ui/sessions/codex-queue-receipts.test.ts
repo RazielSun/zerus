@@ -18,6 +18,96 @@ const local: LocalMessage = { ...scope, id: request, message_id: native, source:
   status: "sent", attachments: [file], uncertain: false, error: "", submitted_text: null, voice: null };
 const waiting: OutboxItem = { ...scope, handle: 1, request_id: request, preview: text, attachments: [file], state: "reserved" };
 
+describe("ordinary Send through a Codex task queue", () => {
+  const turn = "00000006-2222-4444-8888-000000000006";
+  const item = "00000007-2222-4444-8888-000000000007";
+  const image = { ...file, name: "pasted-image.png", mime: "image/png", reference: "[Image #1]" };
+  const authored = "[Image #1] Check the wording";
+  const raw = '[Image #1] (Inspect the attached image at "/fixture/attachments/message-testing/01-pasted-image.png") Check the wording';
+  const send = { ...local, source: "zerus_outbox", message_id: request, codex_task_queue_id: native,
+    text: authored, submitted_text: raw, attachments: [image] };
+  const state = { ...scope, request_id: request, native_queued_message_id: native, codex_client_id: client, native_queue_state: "consumed" };
+  const hook = { type: "UserPromptSubmit", seq: 10, at: 8, run_id: scope.run_id, codex_activity_turn: turn,
+    detail: raw, message_text: raw, message_text_truncated: false };
+  const body = { type: "UserMessageBody", source: "codex_transcript", conversation_id: scope.conversation_id,
+    message_id: item, codex_client_id: client, codex_activity_turn: turn, at: 8.03, detail: raw, message_text_truncated: false };
+  const files = { type: "UserPromptSubmit", source: "hgs_delivery", message_id: request, at: 5,
+    detail: authored, submitted_text: raw, attachments: [image] };
+  // Codex can publish a second transcript body without the queue client or turn.
+  const plain = { ...body, message_id: "msg_" + item, codex_client_id: undefined, codex_activity_turn: undefined };
+  const snapshot = { ...scope, codex_task_queue_states: [state], user_message_bodies: [plain, body], attachment_messages: [files] };
+  const original = { id, kind: "user", body: authored, attachments: [{ request_id: request, index: 0, name: image.name }] };
+
+  it.each(["zerus_outbox", "zerus_terminal_status"])("keeps the original image instead of the expanded path for %s", source => {
+    const p = createTranscriptProjection();
+    const row = { ...send, source };
+    expect(p.build([], scope, [row])).toMatchObject([original]);
+    expect(p.build([hook], { ...snapshot, attachment_messages: [] }, [row])).toMatchObject([
+      { ...original, local: { codexQueueState: "consumed" } },
+    ]);
+    expect(p.build([hook], snapshot, [row])).toMatchObject([original]);
+    expect(p.build([hook], snapshot, [])).toMatchObject([original]);
+    p.reset();
+    expect(p.build([hook], snapshot, [])).toMatchObject([{ body: authored, attachments: original.attachments }]);
+    expect(buildTranscript([hook], snapshot, [row])).toMatchObject([original]);
+  });
+
+  it("keeps the submitted file path collapsed while the native body is still arriving", () => {
+    const p = createTranscriptProjection();
+    const build = (state: Record<string, unknown>, events = [hook], row = send) =>
+      p.build(events, { ...scope, ...state }, [row], [], [], { terminalScope: scope });
+    expect(build({})).toMatchObject([original, { id: "s10", compactNativeInput: "codex" }]);
+    expect(build(snapshot)).toMatchObject([original]);
+    const manual = { ...hook, seq: 11, codex_activity_turn: second };
+    const two = build(snapshot, [hook, manual]);
+    expect(two.map(row => row.id)).toEqual([id, "s11"]);
+    expect(two[1]).not.toHaveProperty("compactNativeInput");
+    for (const events of [[hook, manual], [{ ...hook, message_text_truncated: true }], [{ ...hook, message_text: "unrelated" }]]) {
+      expect(build({}, events).some(row => "compactNativeInput" in row)).toBe(false);
+    }
+    expect(build({}, [hook], { ...send, attachments: [{ ...image, request_id: second }] })[1]).not.toHaveProperty("compactNativeInput");
+  });
+
+  it("uses the consumed turn across intervening replies and preserves an independent identical prompt", () => {
+    const manual = { ...hook, seq: 6, codex_activity_turn: second };
+    const before = { type: "AgentMessage", seq: 7, at: 30, detail: "Before" };
+    const rows = createTranscriptProjection().build([manual, before, { ...hook, at: 80 }],
+      { ...snapshot, user_message_bodies: [{ ...body, at: 80.03 }] }, [send]);
+    expect(rows.map(row => row.id)).toEqual([id, "s6", "s7"]);
+  });
+
+  it("keeps both originals when two ordinary sends have the same text", () => {
+    const another = "00000008-2222-4444-8888-000000000008";
+    const next = { ...state, request_id: second, native_queued_message_id: another,
+      codex_client_id: "00000009-2222-4444-8888-000000000009" };
+    const first = { ...send, text, submitted_text: text, attachments: [] };
+    const repeat = { ...first, id: second, message_id: second, codex_task_queue_id: another, submitted_at: 6 };
+    const prompt = { ...hook, detail: text, message_text: text };
+    const inputs = [prompt, { ...prompt, seq: 11, codex_activity_turn: second }];
+    const bodies = [{ ...body, detail: text }, { ...body, detail: text, message_id: another,
+      codex_activity_turn: second, codex_client_id: next.codex_client_id }];
+    const rows = createTranscriptProjection().build(inputs,
+      { ...scope, codex_task_queue_states: [state, next], user_message_bodies: bodies }, [first, repeat]);
+    expect(rows.map(row => row.id)).toEqual([id, `local-${second}`]);
+  });
+
+  it("retains the independent hook when identity, scope or complete native text is not unique", () => {
+    const build = (extra: Record<string, unknown>, event = hook, row = send) =>
+      createTranscriptProjection().build([event], { ...snapshot, ...extra }, [row]).map(item => item.id);
+    for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { native_queue_state: "queued" },
+      { request_id: second }, { native_queued_message_id: second }, { codex_client_id: second }]) {
+      expect(build({ codex_task_queue_states: [{ ...state, ...change }] })).toEqual([id, "s10"]);
+    }
+    expect(build({ codex_task_queue_states: [state, state] })).toEqual([id, "s10"]);
+    expect(build({ user_message_bodies: [body, { ...body, message_id: second }] })).toEqual([id, "s10"]);
+    expect(build({}, { ...hook, message_text_truncated: true })).toEqual([id, "s10"]);
+    expect(build({}, { ...hook, message_text: "unrelated" })).toEqual([id, "s10"]);
+    expect(build({}, hook, { ...send, submitted_text: "different" })).toEqual([id, "s10"]);
+    expect(build({}, hook, { ...send, uncertain: true })).toEqual([id, "s10"]);
+    expect(build({}, hook, { ...send, attachments: [{ ...image, request_id: second }] })).toEqual([id, "s10"]);
+  });
+});
+
 describe("Codex queue acceptance in Activity", () => {
   it("shows a queued answer without its native envelope and keeps the answer on consumption", () => {
     const reply = { question: "Which option?", answer: "Two" };

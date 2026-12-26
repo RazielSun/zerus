@@ -130,6 +130,32 @@ async function run() {
     check(input && !input.querySelector(".act-body"), "no duplicate body");
     input?.querySelector("button")?.click(); await sleep(130);
     check(input?.querySelector(".act-body")?.textContent?.includes(message), "native record remains accessible");
+
+    // An ordinary image send can also use the task queue. The complete hook
+    // arrives first, followed by the queue state and the native body.
+    const task = "e887a488-48e8-487e-9279-1a19bab29ad3", turn = "fdf3b364-d4c2-4954-93b0-8d81b1a6c417";
+    const state = { ...scope, request_id: task, native_queued_message_id: "351dfa2e-afda-4b88-8425-95e899edc111",
+      codex_client_id: "856009e8-6c2f-4de6-87a2-e690ca490107", native_queue_state: "consumed" };
+    const sent = { ...scope, source: "zerus_outbox", id: task, message_id: task, text, submitted_text: echo,
+      attachments: receipt.attachments.map(file => ({ ...file, request_id: task })), submitted_at: 500,
+      status: "sent", error: "", uncertain: false, codex_task_queue_id: state.native_queued_message_id };
+    const hook = { type: "UserPromptSubmit", seq: 102, at: 503, run_id: scope.run_id, codex_activity_turn: turn,
+      detail: echo, message_text: echo, message_text_truncated: false };
+    const completed = { type: "UserMessageBody", source: "codex_transcript", conversation_id: scope.conversation_id,
+      message_id: "92c7bf43-84b2-4179-9e08-25aed171e682", at: 503.04, detail: echo, message_text_truncated: false,
+      codex_activity_turn: turn, codex_client_id: state.codex_client_id };
+    batch(() => { setLocal([sent]); setSummary(scope); setEvents(history); });
+    await sleep(300);
+    const imageCard = host.querySelector("#item-local-" + task)!;
+    setEvents([...history, hook]); await sleep(140);
+    check(host.querySelector("#item-s102.act-transport-receipt") && !host.textContent?.includes("Inspect the attached"),
+      "no visible image path before native confirmation");
+    setSummary({ ...scope, codex_task_queue_states: [state], user_message_bodies: [completed] });
+    await sleep(200);
+    check(imageCard.isConnected && imageCard.querySelectorAll(".att-card").length === 2
+      && imageCard.textContent?.includes("Received by Codex"), "consumption preserves the original and its images");
+    check(!host.querySelector("#item-s102") && !host.textContent?.includes("Inspect the attached"),
+      "consumption leaves no second image prompt");
   } finally {
     cancelAnimationFrame(frame);
     dispose();

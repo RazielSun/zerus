@@ -913,10 +913,12 @@ function detachedHistory(summary?: Record<string, unknown>, detailed = true): Tr
 export function buildTranscript(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [], routes: readonly RouteActivity[] = []): TranscriptItem[] {
   const detached = detachedHistory(summary);
   if (detached) return detached;
-  const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary));
+  // Keep the original file owner until the native task turn is verified.
+  const tasks = new Set(local.filter(row => row.codex_task_queue_id).map(row => row.id));
+  const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary, undefined, tasks));
   const directClaude = directClaudeAttachmentReceipts(summary);
   const withLocal = local.length ? mergeLocal(provider, local, [], false, new Set(directClaude.map(receipt => receipt.message_id))) : provider;
-  const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(withLocal, summary), directClaude, summary);
+  const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(withLocal, summary, undefined, tasks), directClaude, summary);
   const events = mergeRoutes(files, routes);
   const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
   const items = groupCodexActivity(transcriptItems(verified, summary, !provider.length), verified, summary);
@@ -1336,9 +1338,9 @@ function compactTransportCopies(items: TranscriptItem[], events: readonly Activi
     || (!receipts.length && !local.length)) return items;
   const pending = new Map(receipts.map(receipt => ["local-" + receipt.request_id, receipt]));
   const sent = new Map(local.filter(row => row.status === "sent" && !row.uncertain && !!row.id && row.message_id === row.id
-    && !row.attachments.length && !row.claude_native_input && (row.codex_task_queue_id
+    && !row.claude_native_input && (row.codex_task_queue_id
       ? row.source === OUTBOX_SOURCE || row.source === "zerus_terminal_status"
-      : (!row.source || row.source === OUTBOX_SOURCE) && (row.submitted_text == null || row.submitted_text === row.text)))
+      : !row.attachments.length && (!row.source || row.source === OUTBOX_SOURCE) && (row.submitted_text == null || row.submitted_text === row.text)))
     .map(row => [row.id, row]));
   if (!pending.size && !sent.size) return items;
   type Original = { id: string; at: number; kind: "queue" | "direct" | "terminal"; next?: string };
@@ -1347,16 +1349,26 @@ function compactTransportCopies(items: TranscriptItem[], events: readonly Activi
   for (const [i, item] of items.entries()) {
     if (item.kind !== "user") continue;
     shown.add(item.id);
-    if (!item.body || item.codexBusyMatch || item.attachments?.length) continue;
+    if (!item.body || item.codexBusyMatch) continue;
     const original = item.local && sent.get(item.local.id);
     const receipt = terminalReceipt(item) ? pending.get(item.id) : undefined;
     const source = original ?? receipt;
     const at = original?.submitted_at ?? receipt?.queued_at;
     if (!source || source.run_id !== scope.run_id || source.conversation_id !== scope.conversation_id
-      || source.attachments.length || source.text !== item.body || typeof at !== "number" || !Number.isFinite(at) || at <= 0) continue;
+      || source.text !== item.body || typeof at !== "number" || !Number.isFinite(at) || at <= 0) continue;
+    let matchText = item.body;
+    if (source.attachments.length || item.attachments?.length) {
+      // While the queue proof is still arriving, keep the full native input
+      // inspectable without printing a host path as a second message.
+      if (!original?.codex_task_queue_id || !original.submitted_text
+        || !receiptFiles(original.id, original.attachments) || !echoMatchesFiles(original.submitted_text, original.attachments)
+        || item.attachments?.length !== original.attachments.length
+        || item.attachments.some((file, i) => file.request_id !== original.id || file.index !== i)) continue;
+      matchText = original.submitted_text;
+    }
     const entry: Original = { id: item.id, at, kind: original?.codex_task_queue_id ? "queue" : original ? "direct" : "terminal", next: items[i + 1]?.id };
-    const same = originals.get(item.body);
-    if (same) same.push(entry); else originals.set(item.body, [entry]);
+    const same = originals.get(matchText);
+    if (same) same.push(entry); else originals.set(matchText, [entry]);
   }
   if (!originals.size) return items;
   const unique = new Map<Original, { id: string; kimi: boolean; at: number } | null>();
@@ -1852,7 +1864,8 @@ export function createTranscriptProjection() {
         directClaude, summary, scope, remember, cached, prior);
       const timeline = mergeRoutes(files, routes);
       const originals = [...local, ...missing];
-      const verified = mergeCodexQueueReceipts(timeline, summary, originals, receiptFiles);
+      const boundTasks = new Set<string>();
+      const verified = mergeCodexQueueReceipts(timeline, summary, originals, receiptFiles, undefined, boundTasks);
       const items = transcriptItems(verified, summary, !provider.length, detailed);
       // Waiting entries appear at the live end in FIFO order. Legacy
       // entries without a timestamp keep their place as well.
@@ -1908,7 +1921,8 @@ export function createTranscriptProjection() {
       const grouped = groupCodexActivity(placed, verified, summary, scope, discarded);
       const projected = hideProvenClaudeCopies(grouped, verified, summary, originals, scope, remember);
       trimBindings();
-      return compactTransportCopies(projected, verified, terminalOnly, originals, detailed, summary, scope);
+      return compactTransportCopies(projected, verified, terminalOnly,
+        boundTasks.size ? originals.filter(row => !boundTasks.has(row.id)) : originals, detailed, summary, scope);
     },
   };
 }
