@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "kiln.shift-handoff",
+  "version": "1.0.0",
+  "defaultLocale": "en",
+  "locales": {
+    "en": {
+      "name": "Shift Handoff",
+      "description": "Pick up a session from a teammate. Check the plan, subagent status and a breakdown of recent activity in the side panel.",
+      "dataUse": "Zerus displays plan progress, subagent activity and counts by event type for the selected session."
+    }
+  },
+  "license": "MIT",
+  "support": "https://github.com/ufna/zerus/issues",
+  "history": [
+    { "version": "1.0.0", "summary": "Added plan, subagent and activity summaries." }
+  ]
+}

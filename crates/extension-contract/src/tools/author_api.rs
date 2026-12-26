@@ -86,6 +86,15 @@ pub(super) fn describe() -> Result<Value> {
             "stderr":"JSON error, with path and hint for authoring commands. Never execute input strings.",
             "exit":{"0":"success","1":"rejected input or I/O error","2":"usage","3":"output for inspection only, newer slot minor required"}
         },
+        "submission":{
+            "apiVersion":1,"guide":["hgs","guide","extension-submit"],
+            "repository":"ufna/zerus","registry":"catalog/publishers.json",
+            "listing":"catalog/NAMESPACE/listings/PACKAGE.json",
+            "preflight":["python3","-B","catalog/review.py","--head","SHA","--actor","LOGIN","--actor-id","ID","--hgs","ABS"],
+            "verify":["python3","-B","catalog/review.py","--pr","NUMBER","--hgs","ABS"],
+            "trust":"Run from trusted upstream main with the proposal commit fetched. Preflight cannot grant approval.",
+            "independentReview":true
+        },
         "delivery":{
             "apiVersion":1,"guide":["hgs","guide","extension-delivery"],
             "prefix":["hgs","extension"],

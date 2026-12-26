@@ -342,8 +342,13 @@ for offline signing and key changes. Never submit a private key.
 
 Use the [extension PR template](PULL_REQUEST_TEMPLATE/extension.md)
 and [review process](../CONTRIBUTING.md#extension-submissions).
-For a listing, include your source files and reproducible
-[catalog release](../catalog/README.md). For an update, attach the output
+For a repository listing, run `hgs guide extension-submit`. First
+[register your namespace](../catalog/PUBLISHERS.md) in a separate PR.
+Include a [card](../catalog/LISTINGS.md) for each active package,
+source files and a reproducible [catalog release](../catalog/README.md).
+Follow [submission review](../catalog/README.md#review-a-submission)
+to check the protected history or correct a returned proposal.
+For an update, attach the output
 of `hgs extension diff OLD NEW` and explain why each new permission is needed.
 
 For an API request, describe a result the current queries cannot express.

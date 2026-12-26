@@ -3,17 +3,18 @@ Zerus agent coordination (hgs guide)
 SSH peers use @alias (hgs machine ls).
 Names use provider/project/tag. [@h] means optional @alias.
 
-  hgs self --json             your name, run, conversation and zerus:// reference
-  hgs [@h] ls                 sessions here and on peers
+  hgs self --json             identity and zerus:// reference
+  hgs [@h] ls                 list sessions
   hgs [@h] inspect SESSION --summary     compact identity, activity and usage
   hgs inspect 'zerus://session?...'   resolve a pasted session reference
   hgs guide send              message a session and read its reply
   hgs guide wait              await another session's result
-  hgs guide advisor           consult your assigned Advisor
+  hgs guide advisor           consult your Advisor
   hgs guide launch            start a session, here or on a peer
   hgs guide delegate          another model
   hgs guide stop              interrupt, pause, kill or archive
   hgs guide extension         author extensions
+  hgs guide extension-submit   submit a listing
   hgs guide extension-delivery   sign, publish and install
   hgs guide tasks             file, report or send a project task
   hgs guide team              your part in an Agent Teams team

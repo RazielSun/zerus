@@ -405,6 +405,34 @@ jobs:
           ref: ${{ needs.source.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+      # Use the protected base's Python and Rust tools before running any
+      # build step from the proposed tree. This check grants no approval.
+      - name: Check extension proposals against the base registry
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PROPOSAL: ${{ github.event.pull_request.head.sha }}
+          SUBMITTER: ${{ github.event.pull_request.user.login }}
+          ACCOUNT_ID: ${{ github.event.pull_request.user.id }}
+        run: |
+          set -euo pipefail
+          ancestor=$(git merge-base "$BASE" "$PROPOSAL")
+          if git diff --quiet "$ancestor" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json'; then exit 0; fi
+          if [[ "$BASE" == cae2b6a9656ad09dbae1201b93e3f94170895624 ]]; then
+            echo '::warning::No base publisher registry yet. Bootstrap requires separate manual review.'
+            exit 0
+          fi
+          sandbox=$(mktemp -d "$RUNNER_TEMP/extension-review.XXXXXXXX")
+          trap 'git worktree remove --force "$sandbox/base" || true; rm -rf -- "$sandbox"' EXIT
+          git worktree add --quiet --detach "$sandbox/base" "$BASE"
+          (
+            cd "$sandbox/base"
+            export CARGO_TARGET_DIR="$sandbox/target" RUSTUP_TOOLCHAIN=1.100.1
+            rustup toolchain install 1.100.1 --profile minimal
+            cargo fetch --locked --manifest-path crates/extension-contract/Cargo.toml
+            python3 -EBs catalog/review.py --head "$PROPOSAL" --actor "$SUBMITTER" --actor-id "$ACCOUNT_ID"
+          )
       - name: Reclaim unused hosted Ubuntu tools
         run: python3 scripts/ci/ubuntu-disk.py prepare
       - name: Linux tmux build dependencies
@@ -504,6 +532,10 @@ jobs:
           cargo +1.100.1 test --locked --manifest-path crates/extension-contract/Cargo.toml --target-dir target
           CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/check.py
           CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/catalog.py
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B -m unittest discover -s catalog -p 'test_review*.py'
+          python3 -B catalog/test_publishers.py
+          python3 -B catalog/test_listing.py
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B catalog/review.py --audit
           cargo +1.100.1 fmt --check --manifest-path crates/extension-repository/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target
