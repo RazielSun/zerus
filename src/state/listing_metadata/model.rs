@@ -106,7 +106,9 @@ impl Seed {
             return Self::deferred(key, record);
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if public["_listing"]["live_public"] == true {
+        if public["_listing"]["live_public"] == true
+            || public["_listing"]["finished_children_digest"].is_string()
+        {
             use process_index::pins::{FIELD, Pin};
             if let Some(pin) = Pin::display_seed(record) {
                 public[FIELD] = serde_json::to_value(pin)?;
@@ -119,10 +121,9 @@ impl Seed {
             // This optional evidence must never invalidate a previously
             // representable seed. Keep the legacy shape at the byte boundary.
             public.as_object_mut().unwrap().remove(FIELD);
-            public["_listing"]
-                .as_object_mut()
-                .unwrap()
-                .remove("process_pin_checked");
+            let classification = public["_listing"].as_object_mut().unwrap();
+            classification.remove("process_pin_checked");
+            classification.remove("finished_children_digest");
         }
         let encoded = Self::envelope(&public)?;
         if encoded.len() > SEED_BYTES {
@@ -271,10 +272,7 @@ impl Seed {
         ]
         .iter()
         .any(|key| record.get(*key).is_some());
-        out.insert("_listing".into(),json!({
-            // This is a public display classification, not native/action proof.
-            // Unknown and private shapes retain the original canonical path.
-            "live_public":matches!(string(record,"agent"),"claude"|"codex")
+        let live = matches!(string(record,"agent"),"claude"|"codex")
                 && matches!(string(record,"phase"),"idle"|"working"|"tool")
                 && matches!(string(record,"activity"),"idle"|"busy")
                 && !string(record,"conversation_id").is_empty()
@@ -286,8 +284,11 @@ impl Seed {
                 && !recovery_needs_canonical && !private_transition && !resume_input::pending(record) && !resume_input::fork_pending(record)
                 && !["pending_approval","pending_approval_at","pending_child_approvals","child_approval_overflow","exited_at","session_end","permissions_pending","startup_choice"]
                     .iter().any(|key|record.get(*key).is_some())
-                && (record["pending_questions"].is_null() || record["pending_questions"].as_object().is_some_and(|questions|questions.is_empty()))
-                && (record["subagents"].is_null() || record["subagents"].as_object().is_some_and(|children|children.is_empty())),
+                && (record["pending_questions"].is_null() || record["pending_questions"].as_object().is_some_and(|questions|questions.is_empty()));
+        out.insert("_listing".into(),json!({
+            // A parent always needs the original canonical overlay, even if
+            // its own progress can be published within the same generation.
+            "live_public":live && (record["subagents"].is_null() || record["subagents"].as_object().is_some_and(|children|children.is_empty())),
             "requires_canonical":recovery_needs_canonical || private_transition || resume_input::pending(record) || resume_input::fork_pending(record)
                 || record["agent"]=="kimi" || record["subagents"].as_object().is_some_and(|children|children.values().any(|child| ["working","finished"].contains(&string(child,"state")))),
             "system_prompt":journal::system_prompt(string(record,"prompt")).is_some(),
@@ -429,6 +430,12 @@ impl Seed {
             classification["requires_canonical"] = json!(true);
             classification["live_public"] = json!(false);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if live && !child_detail_needs_canonical && record["agent"] == "codex" {
+            if let Some(digest) = finished_children_digest(record) {
+                out.get_mut("_listing").unwrap()["finished_children_digest"] = json!(digest);
+            }
+        }
         let mut public = Value::Object(out);
         // These two legacy repairs are pure and bounded by the compact roster.
         // Native child/process reconciliation requires the selected canonical
@@ -518,6 +525,31 @@ impl Seed {
 }
 
 const ROSTERS: [&str; 3] = ["active_tools", "subagents", "subagent_groups"];
+
+/// Include even fields omitted by the display projection in the equality
+/// check. The compact roster count was checked before reaching this point.
+/// Failure to fit this optional evidence leaves the usual canonical seed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn finished_children_digest(record: &Value) -> Option<String> {
+    let children = record["subagents"].as_object()?;
+    let groups = &record["subagent_groups"];
+    if children.is_empty() || !(groups.is_null() || groups.as_object().is_some_and(|v| v.is_empty())) {
+        return None;
+    }
+    let mut remaining = SEED_BYTES;
+    for (id, child) in children {
+        if id.is_empty() || child["state"] != "finished"
+            || !child["display_state"].is_null() || !child["attention_id"].is_null()
+            || !child["pending_approval"].is_null() || !child["pending_questions"].is_null()
+        {
+            return None;
+        }
+        remaining = remaining.checked_sub(id.len())?;
+        charge(child, &mut remaining)?;
+    }
+    let bytes = serde_json::to_string(children).ok()?;
+    (bytes.len() <= SEED_BYTES).then(|| storage::label_key(&bytes))
+}
 
 pub(super) fn deferred(record: &Value) -> bool {
     let classification = &record["_listing"];

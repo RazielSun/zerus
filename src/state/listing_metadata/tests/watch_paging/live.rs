@@ -366,3 +366,118 @@ fn a_legacy_certificate_still_allows_reads_but_cannot_anchor_a_burst() {
     let stamps = BTreeMap::from([(key.0.as_str(), stamp.as_str())]);
     assert!(reader.point_fence(&cut, &stamps).unwrap().is_none());
 }
+
+#[test]
+fn finished_children_keep_parent_activity_in_place_but_require_the_canonical_overlay() {
+    let mut fixture = Fixture::new(85);
+    let name = fixture.names.first().unwrap().clone();
+    let mut parent = live(&fixture, &name);
+    let key = Key::at(&fixture.state, &fixture.binding(&name)).unwrap();
+    parent["subagents"] = json!({});
+    for n in 0..22 {
+        parent["subagents"][format!("child-{n}")] = json!({
+            "state":"finished", "detail":"done".repeat(220), "conversation_id":"private-child-id"
+        });
+    }
+    write(&fixture, &parent);
+    fixture.publish(0);
+    let mut cut = fixture.reader().active_cut().unwrap().unwrap();
+    for step in 0..4 {
+        let seen = WatchCut::observe(&fixture.state).unwrap();
+        parent["updated"] = json!(step);
+        parent["last_event_at"] = json!(step);
+        parent["last_main_progress_at"] = json!(step);
+        parent["activity"] = json!("busy");
+        if step % 2 == 0 {
+            parent["phase"] = json!("tool");
+            parent["active_tools"] = json!({"a":{"name":"Read","detail":"fixture","started":step}});
+        } else {
+            parent["phase"] = json!("working");
+            parent["active_tools"] = json!({});
+        }
+        write(&fixture, &parent);
+        cut = fixture.publish_point(&cut);
+        assert!(matches!(
+            seen.saved_change(&fixture.state).unwrap(),
+            watch::SavedChange::Regular
+        ));
+        let stored: String = fixture
+            .reader()
+            .db
+            .query_row(
+                "SELECT seed FROM snapshots WHERE generation=?1 AND source=?2",
+                params![cut.generation, key.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, Seed::encode(&key, &parent).unwrap());
+        assert!(!stored.contains("private-child-id"));
+        let seed = Seed::decode(&key, &stored).unwrap();
+        assert_eq!(seed["record"]["_listing"]["live_public"], false);
+        assert_eq!(seed["record"]["_listing"]["requires_canonical"], true);
+    }
+    // Even a child field omitted from the compact display must break equivalence.
+    parent["subagents"]["child-0"]["conversation_id"] = json!("replacement");
+    write(&fixture, &parent);
+    assert!(fixture.publish(cut.generation).0 > cut.generation);
+}
+
+#[test]
+fn parent_points_require_the_same_complete_finished_roster_and_launch() {
+    let mut fixture = Fixture::new(0);
+    let name = fixture.add(0);
+    let mut base = live(&fixture, &name);
+    let key = Key::at(&fixture.state, &fixture.binding(&name)).unwrap();
+    base["subagents"] = json!({"a":{"state":"finished","conversation_id":"first","detail":"done"}});
+    let encode = |row: &Value| Seed::encode(&key, row).unwrap();
+    let mut active = base.clone();
+    active["phase"] = json!("tool");
+    active["activity"] = json!("busy");
+    active["active_tools"] = json!({"a":{"name":"Read"}});
+    let eligible = |before: &Value, after: &Value| {
+        matches!(
+            repair::point_change(&key, &encode(before), &encode(after)).unwrap(),
+            Some(repair::PointChange::Live)
+        )
+    };
+    assert!(eligible(&base, &active));
+    for (field, value) in [
+        ("conversation_id", json!("other")),
+        ("run_id", json!("other")),
+        ("prompt", json!("changed")),
+        ("reply_id", json!("new")),
+        ("last_message", json!("changed")),
+        ("pane", json!("%8")),
+        ("subagents", json!({})),
+        ("subagent_groups", json!({"team":{}})),
+        ("pending_approval", json!({"id":"approval"})),
+        ("pending_questions", json!({"q":{}})),
+        ("pending_child_approvals", json!({"a":{}})),
+        ("terminating", json!({})),
+        ("starting", json!(true)),
+        ("rename_shadow", json!(true)),
+    ] {
+        let mut changed = active.clone();
+        changed[field] = value;
+        assert!(!eligible(&base, &changed), "{field}");
+    }
+    for (field, value) in [
+        ("state", json!("working")),
+        ("state", json!("unknown")),
+        ("attention_id", json!("request")),
+        ("display_state", json!("approval")),
+        ("pending_questions", json!({"q":{}})),
+        ("detail", json!("x".repeat(17000))),
+        ("private", json!("x".repeat(17000))),
+    ] {
+        let mut before = base.clone();
+        let mut after = active.clone();
+        before["subagents"]["a"][field] = value.clone();
+        after["subagents"]["a"][field] = value;
+        assert!(!eligible(&before, &after), "{field}");
+    }
+    for value in [&mut active, &mut base] {
+        value.as_object_mut().unwrap().remove(pins::FIELD);
+    }
+    assert!(!eligible(&base, &active));
+}
