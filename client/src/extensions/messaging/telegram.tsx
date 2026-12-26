@@ -1,7 +1,7 @@
 import { lazy } from "solid-js";
 import { trNoop } from "../../i18n";
 import { LazyBoundary } from "../../ui/lazy-boundary";
-import { Group, SectionHead } from "../../ui/screens/settings/ui";
+import { SectionHead } from "../../ui/screens/settings/ui";
 import { extensionEnabled, extensions, type ExtensionFor } from "../registry";
 
 const id = "messaging.telegram" satisfies ExtensionFor<"messaging.adapter">;
@@ -20,7 +20,7 @@ export const telegram = {
     // Search needs its anchor immediately, even on the first lazy import.
     component: () => <>
       <SectionHead title={extensions[id].label} />
-      <Group anchor="telegram"><LazyBoundary><TelegramForm /></LazyBoundary></Group>
+      <div data-setting="telegram"><LazyBoundary><TelegramForm /></LazyBoundary></div>
     </>,
     topics: [{ label: trNoop("Bot token"), anchor: "telegram", aliases: trNoop("External Chat") },
       { label: trNoop("Topic groups"), anchor: "telegram", aliases: trNoop("Automatic export") }],
