@@ -12636,11 +12636,13 @@ subset, up to 20 such rows can refresh together on that pulse. Pending
 scans, terminal probes, ambiguous identities and mixed batches keep the
 ordinary schedule. A pending publication retry can still refresh a small
 verified live batch. Even at the faster 250 ms cadence, row refreshes stay at least
-four times the previous cost apart. On macOS, if a successful live refresh
-blocked on another state writer, Watch shifts the pacing origin by that
-wait and multiplies only the remaining work. The minimum spacing still
-applies from the shifted origin. Opening the lock, recovery and failed
-reads retain their full cost. See the [status timings](benchmarks/2026-12-20-mac-frames.md).
+four times the previous cost apart. On Linux and macOS, if a successful
+live refresh blocked on another state writer, Watch shifts the pacing
+origin by that wait and multiplies only the remaining work. The minimum
+spacing still applies from the shifted origin. Opening the lock, recovery
+and failed reads retain their full cost. See the
+[Linux contention measurements](benchmarks/2026-12-27-watch-queue.md)
+and [macOS timings](benchmarks/2026-12-20-mac-frames.md).
 
 Concurrent hooks still serialize session changes under the state writer
 lock. On macOS, reopening the existing private `process-index`
@@ -12658,12 +12660,15 @@ publication race can use one early full
 retry. The next early retry requires a start after two normal intervals.
 Periodic checks and partial refreshes keep their regular spacing.
 
-On tmux a refresh of 2–20 rows can read plain screens for display in a
-single call after releasing the session lock. Each screen must match its
-pane ID, live flag, run marker and exact row count. The group has a 100 ms
-lifetime and a 4 MiB output limit. A malformed group falls back to individual
-observations. Approval reconciliation, Kimi completion and terminal input
-keep their own reads. No screen survives the refresh.
+On tmux a refresh of 2–20 rows can read plain screens for display together
+after releasing the session lock. Each screen must match its pane ID,
+live flag, run marker and exact row count. Each request has a 4 MiB output
+limit and its screens expire 100 ms after the request starts. If a valid
+group expires during row processing, Watch can request the remaining
+screens together once more when at least two are left. A timeout,
+malformed response or second expiry falls back to individual observations.
+Approval reconciliation, Kimi completion and terminal input keep their
+own reads. No screen survives the refresh.
 
 Process summaries index parent links once per sample and verify each owner's
 candidates independently. On Linux, Watch can obtain the topology from

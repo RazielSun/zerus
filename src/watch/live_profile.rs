@@ -57,8 +57,8 @@ impl Focus {
         if self.refresh == refresh {
             self.start_us = timing.start_us;
             self.finish_us = timing.finish_us;
-            // storage::watch_lock measures contention only on macOS.
-            self.wait_us = cfg!(target_os = "macos").then_some(wait.as_micros());
+            self.wait_us = cfg!(any(target_os = "linux", target_os = "macos"))
+                .then_some(wait.as_micros());
         }
     }
 }
@@ -95,7 +95,7 @@ mod tests {
             (1, 2, Some(true))
         );
         assert_eq!((focus.start_us, focus.finish_us), (40, 60));
-        assert_eq!(focus.wait_us, cfg!(target_os = "macos").then_some(4));
+        assert_eq!(focus.wait_us, cfg!(any(target_os = "linux", target_os = "macos")).then_some(4));
         for n in 0..12 {
             focus.polled(n, n + 1, 42);
         }

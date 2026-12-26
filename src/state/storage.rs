@@ -227,10 +227,10 @@ impl HookLockTiming {
 /// Time only a contended acquisition. Opening the lock and performing
 /// recovery are work even when another process was holding the file.
 pub(super) fn watch_lock() -> Result<(Guard, std::time::Duration)> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     return Ok((lock(None)?, std::time::Duration::ZERO));
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut wait = std::time::Duration::ZERO;
         let guard = lock_with(None, |file| match file.try_lock_exclusive() {

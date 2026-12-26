@@ -79,10 +79,10 @@ def distribution(samples):
 
 
 @contextlib.contextmanager
-def hold_publisher(fixture, milliseconds):
-    """Force one gate collision in the private fixture, outside startup."""
+def hold_gate(path, milliseconds):
+    """Release a private fixture lock independently of Watch delivery."""
     import fcntl
-    with (fixture.root / "state/listing-metadata/writer.lock").open("r+b") as gate:
+    with path.open("r+b") as gate:
         fcntl.flock(gate, fcntl.LOCK_EX)
         release = threading.Timer(milliseconds / 1000, fcntl.flock, (gate, fcntl.LOCK_UN))
         release.start()
@@ -357,9 +357,16 @@ def transitions(args, fixture, names, times, after_group=None, before_group=None
         stall = i == 2 and args.hold_publisher_ms
         if before_group:
             before_group(i)
-        with hold_publisher(fixture, stall) if stall else contextlib.nullcontext():
+        with contextlib.ExitStack() as locks:
+            if stall:
+                locks.enter_context(hold_gate(fixture.root / "state/listing-metadata/writer.lock", stall))
             start = now()
             fixture.t(*command)
+            if args.hold_state_ms and activity == "busy":
+                # Let the start hooks commit first. A writer can then
+                # block Watch without delaying the hooks themselves.
+                wait_for(lambda: len(journal.read(len(names))[0]) == len(names), [])
+                locks.enter_context(hold_gate(fixture.root / "state/.lock", args.hold_state_ms))
             yield i, activity, status, start
         verify_tools(tool_paths, activity, i)
         if args.journal:
@@ -763,7 +770,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
                               publishers=publishers, unrelated_writes=writes,
-                              hold_publisher_ms=args.hold_publisher_ms, idle_before=args.idle_before,
+                              hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
+                              idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
                               history_events=args.history_events, watch_cpu=cpu, worker_cpu=worker_cpu,
                               idle_after=args.idle_after,
@@ -1034,6 +1042,8 @@ def main():
     parser.add_argument("--trace-publishers", action="store_true", help="Count publisher retries and gaps.")
     parser.add_argument("--hold-publisher-ms", type=int, default=0,
                         help="Hold the fixture writer gate once at the third round, up to 1000 ms.")
+    parser.add_argument("--hold-state-ms", type=int, default=0,
+                        help="Hold the fixture state lock after each group of tool starts, up to 1000 ms.")
     parser.add_argument("--idle-before", type=int, default=0,
                         help="Measure idle and active Watch CPU after startup. Supply the idle interval in seconds.")
     parser.add_argument("--idle-after", type=int, default=0,
@@ -1070,6 +1080,11 @@ def main():
         parser.error("--trace-publishers requires Linux or macOS")
     if args.hold_publisher_ms and (not args.trace_publishers or args.events < 3 or not 1 <= args.hold_publisher_ms <= 1000):
         parser.error("--hold-publisher-ms requires --trace-publishers, at least 3 events and 1–1000 ms")
+    if args.hold_state_ms and not (sys.platform in ("linux", "darwin") and args.watch_only and args.stages
+                                  and args.journal and args.tool_events and not args.hold_publisher_ms
+                                  and args.events % 2 == 0 and 1 <= args.hold_state_ms <= 1000):
+        parser.error("--hold-state-ms requires Linux or macOS, --watch-only --stages --journal --tool-events, "
+                     "paired events, no --hold-publisher-ms and 1–1000 ms")
     if args.idle_before and (not args.watch_only or args.idle_before < 0):
         parser.error("--idle-before requires --watch-only and positive seconds")
     if args.idle_after and (not args.watch_only or args.idle_after < 0):

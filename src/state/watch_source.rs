@@ -6,7 +6,7 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) use super::provider_messages::{Tail as TranscriptTail, TailRead};
 pub(crate) use super::scan_cache::enter_listing_worker;
@@ -298,7 +298,7 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     let (sessions, ids) = terminal()?;
     // As in a listing: the panes and the bindings are read under the lock, so
     // a rename is seen before it began or after it finished (zerus-gd02).
-    let (snapshot, mut names, records, wait) = {
+    let (snapshot, mut names, mut records, wait) = {
         let (_guard, wait) = storage::watch_lock()?;
         let (snapshot, names) = live_sessions()?;
         let mut records = Vec::with_capacity(wanted.len());
@@ -328,8 +328,7 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     let question_routing = question_routing::load();
     let route_outcomes = question_route_outcomes::Reader::load();
     let replies = ListingReplies::default();
-    let until = std::time::Instant::now() + Duration::from_millis(100);
-    let mut screens = watch_screens(&records, &snapshot, until);
+    let mut screens = WatchScreens::new(|until| watch_screens(&records, &snapshot, 0, until));
     let shared = Shared {
         mobile: false,
         replies: &replies,
@@ -344,27 +343,29 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     };
     let mut process_work = processes::WorkSample::watch();
     let mut rows = Vec::with_capacity(records.len());
-    for (index, record) in records.into_iter().enumerate() {
+    for index in 0..records.len() {
+        let record = &records[index];
         if record["backend"] == "agy" {
-            rows.push(retired_agy::row(&record, None));
+            rows.push(retired_agy::row(record, None));
             continue;
         }
         // Its row is its own terminal's (P3b), listed under its label.
-        let terminal = terminal_name(&record);
+        let terminal = terminal_name(record);
         let Some(session) = sessions.iter().find(|session| string(session, "name") == terminal) else {
             return Ok(None);
         };
-        if !matches(&record, panes_of(&snapshot, &record)) {
+        if !matches(record, panes_of(&snapshot, record)) {
             return Ok(None);
         }
         let mut session = session.clone();
-        label_row(&mut session, &record);
-        workspace::relabel(&mut names, terminal, string(&record, "name"));
+        label_row(&mut session, record);
+        workspace::relabel(&mut names, terminal, string(record, "name"));
         session
             .as_object_mut()
             .ok_or("invalid session")?
             .extend(telemetry::unavailable().as_object().unwrap().clone());
-        let screen = screens.remove(&index).filter(|_| std::time::Instant::now() < until);
+        let screen = screens.take(index, |until| watch_screens(&records, &snapshot, index, until));
+        let record = records[index].take();
         if reconcile {
             live_row_with_screen(&mut session, record, &shared, &mut process_work, screen)?;
         } else {
@@ -376,15 +377,47 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     Ok(Some((rows, shape, wait)))
 }
 
+// A process sample or slow row can outlive a whole batch of plain screens.
+// Refresh the unconsumed suffix once, without extending any screen's lifetime.
+struct WatchScreens {
+    pending: BTreeMap<usize, Vec<u8>>,
+    until: Instant,
+    can_retry: bool,
+}
+
+impl WatchScreens {
+    fn new(capture: impl FnOnce(Instant) -> BTreeMap<usize, Vec<u8>>) -> Self {
+        let until = Instant::now() + Duration::from_millis(100);
+        let pending = capture(until);
+        Self { pending, until, can_retry: Instant::now() < until }
+    }
+
+    fn take(&mut self, index: usize, capture: impl FnOnce(Instant) -> BTreeMap<usize, Vec<u8>>) -> Option<Vec<u8>> {
+        if !self.pending.contains_key(&index) {
+            return None;
+        }
+        if Instant::now() >= self.until {
+            let retry = self.can_retry && self.pending.len() >= 2;
+            self.pending.clear();
+            if !retry {
+                return None;
+            }
+            *self = Self::new(capture);
+            self.can_retry = false;
+        }
+        self.pending.remove(&index).filter(|_| Instant::now() < self.until)
+    }
+}
+
 fn watch_screens(
-    records: &[Value], snapshot: &Snapshot, until: std::time::Instant,
+    records: &[Value], snapshot: &Snapshot, start: usize, until: Instant,
 ) -> BTreeMap<usize, Vec<u8>> {
     if !(2..=LIVE_REFRESH_LIMIT).contains(&records.len()) {
         return BTreeMap::new();
     }
     // Keep approval reconciliation and Kimi completion on the original
     // path. They may change the record before the display observation.
-    let (indices, panes): (Vec<_>, Vec<_>) = records.iter().enumerate().filter(|(_, record)| {
+    let (indices, panes): (Vec<_>, Vec<_>) = records.iter().enumerate().skip(start).filter(|(_, record)| {
         !matches!(string(record, "agent"), "kimi" | "cursor")
             && record["backend"] != "agy" && record["phase"] != "approval"
             && matches(record, panes_of(snapshot, record))
@@ -523,6 +556,28 @@ pub(crate) fn binding_identity(path: &Path) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_group_renews_only_once_and_never_uses_old_bytes() {
+        let screens = |value| BTreeMap::from([(1, vec![value]), (3, vec![value]), (4, vec![value])]);
+        let mut batch = WatchScreens { pending: screens(1), until: Instant::now(), can_retry: true };
+        assert_eq!(batch.take(0, |_| panic!("ineligible pane")), None);
+        assert_eq!(batch.take(1, |_| screens(2)), Some(vec![2]));
+        assert_eq!(batch.take(1, |_| panic!("already delivered")), None);
+        batch.until = Instant::now();
+        assert_eq!(batch.take(3, |_| panic!("second renewal")), None);
+        assert_eq!(batch.take(4, |_| panic!("second renewal")), None);
+
+        let mut failed = WatchScreens { pending: screens(1), until: Instant::now(), can_retry: true };
+        assert_eq!(failed.take(1, |_| BTreeMap::new()), None);
+        assert_eq!(failed.take(3, |_| panic!("invalid replacement")), None);
+        let mut single = WatchScreens {
+            pending: BTreeMap::from([(1, vec![1])]), until: Instant::now(), can_retry: true,
+        };
+        assert_eq!(single.take(1, |_| panic!("single pane")), None);
+        let mut timeout = WatchScreens { pending: screens(1), until: Instant::now(), can_retry: false };
+        assert_eq!(timeout.take(1, |_| panic!("first capture timed out")), None);
+    }
 
     #[test]
     fn journal_bounds_seek_the_retained_endpoints_even_with_holes() {
