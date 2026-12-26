@@ -153,17 +153,17 @@ fn a_partial_page_keeps_one_cursor_identity_and_does_not_skip_unconsumed_hits() 
 fn common_grams_and_hidden_rows_cannot_scan_beyond_a_page() {
     let mut index = index();
     let key = index.register(&target("one", false)).unwrap();
-    fill(&mut index, &key, 1, 300, "ab unrelated");
-    let first = index.query("ab missing", 100, None).unwrap();
+    fill(&mut index, &key, 1, 300, "ab ac ab");
+    let first = index.query("ab ab", 100, None).unwrap();
     assert_eq!(first.candidates, CANDIDATES);
     assert!(first.hits.is_empty());
     let second = index
-        .query("ab missing", 100, first.next_cursor.as_deref())
+        .query("ab ab", 100, first.next_cursor.as_deref())
         .unwrap();
     assert_eq!(second.candidates, CANDIDATES);
     index.retire(&key).unwrap();
     let last = index
-        .query("ab missing", 100, second.next_cursor.as_deref())
+        .query("ab ab", 100, second.next_cursor.as_deref())
         .unwrap();
     assert!(last.hits.is_empty());
     assert_eq!(last.candidates, 44);
@@ -339,7 +339,7 @@ fn large_catalog_plans_bound_candidate_source_and_purge_lookups() {
     assert!(purge_plan
         .iter()
         .any(|line| line.contains("COVERING INDEX messages_source (source=?)")));
-    let page = index.query("common absent", 100, None).unwrap();
+    let page = index.query("commmon", 100, None).unwrap();
     assert_eq!(page.candidates, CANDIDATES);
     assert!(page.next_cursor.is_some());
 }
@@ -511,4 +511,53 @@ fn an_out_of_range_part_receipt_cannot_complete_a_delivery() {
     assert!(index.consume(&key, original, &mut retry).is_err());
     assert_eq!(retry.used(), 0);
     assert_eq!(index.status().unwrap().messages, 0);
+}
+
+#[test]
+fn selective_pair_finds_an_old_phrase_behind_thousands_of_common_prefixes() {
+    let mut index = index();
+    let key = index.register(&target("one", false)).unwrap();
+    fill(&mut index, &key, 1, 2, "Боты Думдога");
+    fill(&mut index, &key, 3, 3000, "Боты для поиска");
+    let page = index.query("боты думдога", 1, None).unwrap();
+    assert_eq!(page.candidates, 1);
+    assert_eq!(page.hits[0].message.id, "message-2");
+    let cursor = page.next_cursor.unwrap();
+    // Inserting more postings must not change this cursor's anchor.
+    fill(&mut index, &key, 3003, 20, "Думдога");
+    let page = index.query("боты думдога", 1, Some(&cursor)).unwrap();
+    assert_eq!(page.hits[0].message.id, "message-1");
+    assert_eq!(page.candidates, 1);
+    assert_eq!(index.query("боты ㊙", 1, None).unwrap().candidates, 0);
+}
+
+#[test]
+fn ordinary_writes_cannot_consume_the_startup_schema_reserve() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("index.sqlite3");
+    let open = || Index::new(Connection::open(&path).unwrap(), MIN_FILE_BYTES).unwrap();
+    let mut index = open();
+    index.finish_schema().unwrap();
+    let key = index.register(&target("one", false)).unwrap();
+    let large = "public needle ".repeat(6000);
+    for id in 0..100 {
+        if index.ingest(&key, &[message(id, &large)]).is_err() {
+            break;
+        }
+    }
+    let status = index.status().unwrap();
+    assert!(status.file_bytes <= index.data_limit());
+    assert!(status.messages > 0);
+    drop(index);
+    let mut index = open();
+    index
+        .db
+        .execute_batch("CREATE TABLE new_heads(id TEXT PRIMARY KEY, version INTEGER)")
+        .unwrap();
+    index.finish_schema().unwrap();
+    assert_eq!(index.status().unwrap().messages, status.messages);
+    assert!(index.reclaim_if_needed().unwrap());
+    assert!(!index.reclaim_if_needed().unwrap());
+    index.ingest(&key, &[message(1000, &large)]).unwrap();
+    assert!(index.status().unwrap().file_bytes <= MIN_FILE_BYTES);
 }

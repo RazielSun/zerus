@@ -116,6 +116,11 @@ fn workload(
                 lower_priority();
                 background = true;
             }
+            if current.index.reclaim_if_needed().map_err(|e| e.to_string())? {
+                // Commit only one bounded eviction batch per slice, outside
+                // the source transaction that might need the freed pages.
+                return Ok(json!({"discovery":"pending"}));
+            }
             step(current, state, &cancel)?;
             current.catalog_status()
         })();
@@ -138,6 +143,7 @@ fn workload(
             Err(error) => return Err(error),
         };
         if status["discovery"] == "complete"
+            && status["replay_pending"] != true
             && status["pending_paths"] == 0
             && status["decoder_pending"] != true
         {

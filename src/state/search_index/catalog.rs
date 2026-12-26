@@ -130,6 +130,9 @@ impl Store {
         } else {
             (paths, paths > 0, false)
         };
+        let replay_pending: bool = self.index.connection()
+            .query_row("SELECT value<>'done' FROM meta WHERE key='capacity_replay'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
         let decoder_pending: bool = self
             .index
             .connection()
@@ -152,7 +155,7 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         Ok(
-            json!({"invalidation_overflow":overflow,"discovery":if fresh{"complete"}else if complete{"stale"}else{"incomplete"},"queued_paths":paths,"pending_paths":pending,
+            json!({"replay_pending":replay_pending,"invalidation_overflow":overflow,"discovery":if fresh{"complete"}else if complete{"stale"}else{"incomplete"},"queued_paths":paths,"pending_paths":pending,
             "fallback_sources":fallback,"unknown_metadata":unknown,"decoder_pending":decoder_pending,"invalid_metadata":invalid,"unsupported_native":unsupported_native}),
         )
     }

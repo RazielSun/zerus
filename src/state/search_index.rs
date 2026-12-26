@@ -223,21 +223,9 @@ impl Store {
         let parent = crate::platform::canonical(directory.parent().ok_or("Invalid index path")?)
             .map_err(|e| e.to_string())?;
         let configuration = format!("{:x}", Sha256::digest(parent.to_string_lossy().as_bytes()));
-        index
-            .connection()
-            .execute(
-                "INSERT OR IGNORE INTO meta VALUES('configuration',?)",
-                [&configuration],
-            )
-            .map_err(|e| e.to_string())?;
-        let saved: String = index
-            .connection()
-            .query_row(
-                "SELECT value FROM meta WHERE key='configuration'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
+        let saved = zerus_content_search::metadata(index.connection(), "configuration", || {
+            Ok(configuration.clone())
+        }).map_err(|e| e.to_string())?;
         if saved != configuration {
             return Err(
                 "Search index belongs to another state directory; dispose and rebuild it".into(),
@@ -246,6 +234,13 @@ impl Store {
         index.connection().execute_batch("CREATE TABLE IF NOT EXISTS input_cursors(source TEXT PRIMARY KEY,cursor TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS activity_heads(source TEXT PRIMARY KEY,seq INTEGER NOT NULL,scope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS purge_queue(source TEXT PRIMARY KEY)").map_err(|e|e.to_string())?;
+        zerus_content_search::metadata(index.connection(), "capacity_replay", || {
+            index.connection().query_row(
+                "SELECT CASE WHEN evicted=1 THEN '' ELSE 'done' END FROM totals WHERE id=1",
+                [], |r| r.get(0),
+            )
+        }).map_err(|e| e.to_string())?;
+        index.finish_schema().map_err(|e| e.to_string())?;
         Ok(Self {
             directory: directory.to_owned(),
             index,
@@ -1256,13 +1251,10 @@ mod lock_regressions {
         // The second round is a restart: every earlier connection is gone.
         for round in 0..2 {
             let live = Store::open(&directory).unwrap();
-            // A writer's transaction: opening again during it is refused as
-            // busy and must never drop the writer's lock. (A reader's shared
-            // lock is not used here: the refused writer's own downgrade takes
-            // a shared lock again and would hide its loss.)
+            // A new reader must neither compete for nor release the writer's lock.
             live.index.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
             assert!(foreign_lock_refused(&path), "round {round}: the writer holds its lock");
-            drop(Store::open(&directory));
+            drop(Store::open(&directory).unwrap());
             assert!(foreign_lock_refused(&path), "round {round}: another open kept the lock");
             live.index.connection().execute_batch("COMMIT").unwrap();
             drop(live);

@@ -22,9 +22,12 @@ pub const BATCH_GRAMS: usize = 32_768;
 pub const CANDIDATES: usize = 128;
 pub const PAGE_BYTES: usize = 2 << 20;
 pub const PURGE_ROWS: usize = 32;
-pub const DEFAULT_FILE_BYTES: u64 = 64 << 20;
+// Demand-paged, not preallocated. Adapter DDL can use the last 8 MiB even
+// after ordinary writes have reached their connection limit.
+pub const DEFAULT_FILE_BYTES: u64 = 1 << 30;
+const SCHEMA_RESERVE: u64 = 8 << 20;
 const MIN_FILE_BYTES: u64 = 1 << 20;
-const MAX_FILE_BYTES: u64 = 256 << 20;
+const MAX_FILE_BYTES: u64 = DEFAULT_FILE_BYTES;
 
 // The MATERIALIZED boundary applies LIMIT before joins/visibility/snapshot
 // filtering. Even a common gram, retired source or many backdated insertions
@@ -167,6 +170,9 @@ struct Cursor {
     database: String,
     query: String,
     upper: i64,
+    // V1 cursors before selective lookup always used the first pair.
+    #[serde(default)]
+    anchor: u8,
     at: f64,
     id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +183,23 @@ pub struct Index {
     db: Connection,
     identity: String,
     cap: u64,
+}
+
+/// Concurrent initializers must both read the winning value.
+pub fn metadata(
+    db: &Connection,
+    key: &str,
+    initial: impl FnOnce() -> rusqlite::Result<String>,
+) -> rusqlite::Result<String> {
+    let read = || db.query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get(0));
+    if let Some(value) = read().optional()? {
+        return Ok(value);
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO meta VALUES(?,?)",
+        params![key, initial()?],
+    )?;
+    read()
 }
 
 impl Index {
@@ -207,13 +230,23 @@ impl Index {
             ["delete", "memory"].contains(&mode.as_str()),
             "index must not use WAL"
         );
+        let page_size: u64 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let page_count: u64 = db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let max_pages = file_cap_bytes / page_size;
+        ensure!(
+            page_count <= max_pages,
+            "index is above its cap; dispose and rebuild it"
+        );
+        let actual: u64 = db.query_row(&format!("PRAGMA max_page_count={max_pages}"), [], |r| {
+            r.get(0)
+        })?;
+        ensure!(actual <= max_pages, "index cap was not applied");
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
             PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2048;
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK(id=1),
                 sources INTEGER NOT NULL, messages INTEGER NOT NULL, pending INTEGER NOT NULL,
                 unavailable INTEGER NOT NULL, evicted INTEGER NOT NULL, catalog_ready INTEGER NOT NULL);
-            INSERT OR IGNORE INTO totals VALUES(1,0,0,0,0,0,0);
             CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,target TEXT NOT NULL,
                 active INTEGER NOT NULL CHECK(active IN(0,1)),
                 complete INTEGER NOT NULL CHECK(complete IN(0,1)),
@@ -239,29 +272,46 @@ impl Index {
                 UPDATE totals SET messages=messages+1 WHERE id=1; END;
             CREATE TRIGGER IF NOT EXISTS message_delete AFTER DELETE ON messages BEGIN
                 UPDATE totals SET messages=messages-1 WHERE id=1; END;")?;
-        let page_size: u64 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        let page_count: u64 = db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-        let max_pages = file_cap_bytes / page_size;
-        ensure!(
-            page_count <= max_pages,
-            "index is above its cap; dispose and rebuild it"
-        );
-        let actual: u64 = db.query_row(&format!("PRAGMA max_page_count={max_pages}"), [], |r| {
-            r.get(0)
-        })?;
-        ensure!(actual <= max_pages, "index cap was not applied");
-        db.execute(
-            "INSERT OR IGNORE INTO meta VALUES('identity',?)",
-            [uuid::Uuid::new_v4().to_string()],
-        )?;
-        let identity = db.query_row("SELECT value FROM meta WHERE key='identity'", [], |r| {
-            r.get(0)
-        })?;
+        // Even an ignored INSERT takes a writer lock. Opening an initialized
+        // index for a query must coexist with the worker's BEGIN IMMEDIATE.
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM totals WHERE id=1)", [], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            db.execute("INSERT OR IGNORE INTO totals VALUES(1,0,0,0,0,0,0)", [])?;
+        }
+        let identity = metadata(&db, "identity", || Ok(uuid::Uuid::new_v4().to_string()))?;
         Ok(Self {
             db,
             identity,
             cap: max_pages * page_size,
         })
+    }
+
+    /// Finish the adapter's startup migration before admitting normal writes.
+    /// SQLite cannot lower the limit below the current file length. In that case
+    /// let the next background slice reclaim pages, never delete from a reader.
+    pub fn finish_schema(&self) -> Result<()> {
+        let size: u64 = self.db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let limit = self.data_limit() / size;
+        let actual: u64 =
+            self.db
+                .query_row(&format!("PRAGMA max_page_count={limit}"), [], |r| r.get(0))?;
+        ensure!(actual * size <= self.cap, "index cap was not applied");
+        Ok(())
+    }
+
+    fn data_limit(&self) -> u64 {
+        self.cap - SCHEMA_RESERVE.min(self.cap / 8)
+    }
+
+    /// The worker checks this before each slice, including metadata-only
+    /// writes. Leave room for forward progress after a full transaction.
+    pub fn reclaim_if_needed(&mut self) -> Result<bool> {
+        let low_water = self.data_limit() - (4 << 20).min(self.cap / 16);
+        if self.status()?.used_bytes < low_water {
+            return Ok(false);
+        }
+        Ok(self.evict()? > 0)
     }
 
     /// A successful complete discovery pass is evidence supplied by the caller,
@@ -463,19 +513,21 @@ impl Index {
             (2..=256).contains(&query.chars().count()) && (1..=200).contains(&limit),
             "invalid indexed search query or limit"
         );
-        let cursor = self.cursor(hash(&serde_json::to_vec(&(query, limit))?))?;
+        let cursor = self.cursor(query, hash(&serde_json::to_vec(&(query, limit))?))?;
         Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?))
     }
 
-    fn cursor(&self, query: String) -> Result<Cursor> {
+    fn cursor(&self, text: &str, query: String) -> Result<Cursor> {
         // Capture both insertion bounds in one SQLite read snapshot.
         let _read = self
             .db
             .is_autocommit()
             .then(|| self.db.unchecked_transaction())
             .transpose()?;
+        let parts = self.parts_position()?;
         Ok(Cursor {
             version: 1,
+            anchor: self.anchor(text, parts.is_some())?,
             database: self.identity.clone(),
             query,
             upper: self
@@ -483,8 +535,52 @@ impl Index {
                 .query_row("SELECT COALESCE(MAX(id),0) FROM messages", [], |r| r.get(0))?,
             at: f64::MAX,
             id: i64::MAX,
-            parts: self.parts_position()?,
+            parts,
         })
+    }
+
+    // Every match must contain every adjacent folded pair. Estimate the
+    // sparsest stream with fixed-size, covering primary-key probes. Even if
+    // all samples fill, the one reaching furthest back is often much sparser.
+    // Never COUNT a whole posting list. Pin the choice across continuations.
+    fn anchor(&self, text: &str, parts: bool) -> Result<u8> {
+        const PROBES: usize = 12;
+        const SAMPLE: usize = 16;
+        let chars: Vec<char> = fold(text).chars().collect();
+        let probes = PROBES.min(chars.len() - 1);
+        if probes == 1 {
+            return Ok(0);
+        }
+        let mut native = self.db.prepare_cached(
+            "SELECT count(*),min(at) FROM (SELECT at FROM grams WHERE gram=? ORDER BY at DESC LIMIT ?)",
+        )?;
+        let mut windows = parts.then(|| self.db.prepare_cached(
+            "SELECT count(*),min(at) FROM (SELECT at FROM part_grams WHERE gram=? ORDER BY at DESC LIMIT ?)",
+        )).transpose()?;
+        let mut best = (usize::MAX, f64::MAX, 0);
+        let mut seen = BTreeSet::new();
+        for n in 0..probes {
+            let at = n * (chars.len() - 2) / (probes - 1);
+            let pair: String = chars[at..at + 2].iter().collect();
+            if !seen.insert(pair.clone()) {
+                continue;
+            }
+            let mut count = 0;
+            let mut oldest = 0_f64;
+            for statement in std::iter::once(&mut native).chain(windows.iter_mut()) {
+                let (rows, time): (usize, Option<f64>) =
+                    statement.query_row(params![pair, SAMPLE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                count += rows;
+                oldest = oldest.max(time.unwrap_or_default());
+            }
+            if (count, oldest) < (best.0, best.1) {
+                best = (count, oldest, at as u8);
+            }
+            if count == 0 {
+                break;
+            }
+        }
+        Ok(best.2)
     }
 
     pub fn query(&self, query: &str, limit: usize, cursor: Option<&str>) -> Result<Page> {
@@ -526,10 +622,15 @@ impl Index {
                 );
                 decoded
             }
-            None => self.cursor(fingerprint)?,
+            None => self.cursor(query, fingerprint)?,
         };
         let folded = fold(query);
-        let gram: String = folded.chars().take(2).collect();
+        let gram: String = folded
+            .chars()
+            .skip(position.anchor as usize)
+            .take(2)
+            .collect();
+        ensure!(gram.chars().count() == 2, "invalid search cursor");
         let pattern = RegexBuilder::new(&regex::escape(query))
             .case_insensitive(true)
             .build()?;

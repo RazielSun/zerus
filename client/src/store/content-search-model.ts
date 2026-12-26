@@ -13,7 +13,18 @@ export interface SearchHit {
   at: number; role: string; snippet: string; event: ActivityEvent; content_truncated: boolean;
   session: ViewRow | null; group: string;
 }
-export interface SearchReply { query: string; results: SearchHit[]; truncated: boolean; unavailable_sessions: number; contents_unavailable?: boolean }
+export interface SearchReply { query: string; results: SearchHit[]; truncated: boolean; unavailable_sessions: number; contents_unavailable?: boolean;
+  search_notice?: "index_unavailable" | "at_capacity" | "indexing" | "partial";
+}
+function coverageNotice(reply: SearchReply): string {
+  switch (reply.search_notice) {
+    case "index_unavailable": return tr("search index unavailable");
+    case "at_capacity": return tr("search index at capacity");
+    case "indexing": return tr("indexing history…");
+    case "partial": return tr("some history unavailable");
+    default: return "contents unavailable";
+  }
+}
 export interface SearchHost { computer: string; machine: string; online: boolean }
 export interface FoundHit { computer: string; machine: string; hit: SearchHit }
 export interface SearchPort {
@@ -50,7 +61,7 @@ export function createContentSearch(port: SearchPort) {
         batch(() => {
           setLimited((old) => old || reply.truncated || reply.results.length > room);
           setUnavailable((old) => Math.min(1_000_000, old + reply.unavailable_sessions));
-          if (reply.contents_unavailable || reply.unavailable_sessions) setErrors((old) => [...old, `${host.machine}: contents unavailable`].slice(0, SEARCH_HOSTS));
+          if (reply.contents_unavailable || reply.unavailable_sessions) setErrors((old) => [...old, `${host.machine}: ${coverageNotice(reply)}`].slice(0, SEARCH_HOSTS));
           setHits((old) => [...old, ...reply.results.slice(0, room).map((hit) => ({ computer: host.computer, machine: host.machine, hit }))]);
         });
       }).catch((error) => {

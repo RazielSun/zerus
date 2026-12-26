@@ -39,6 +39,14 @@ pub struct Hit {
     #[serde(default)]
     pub group: String,
 }
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchNotice {
+    IndexUnavailable,
+    Indexing,
+    AtCapacity,
+    Partial,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Reply {
     pub query: String,
@@ -49,6 +57,8 @@ pub struct Reply {
     pub unavailable_sessions: u64,
     #[serde(default)]
     pub contents_unavailable: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub search_notice: Option<SearchNotice>,
 }
 fn empty_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
@@ -101,7 +111,26 @@ pub fn decode(query: &str, value: Value) -> Result<Reply, ReadError> {
         Value::String(cursor) if !cursor.is_empty() && printable(cursor, 1024) => true,
         _ => return Err(invalid()),
     };
-    let value_coverage_incomplete = value["index_coverage"]["state"] != "ready";
+    let coverage = &value["index_coverage"];
+    let value_coverage_incomplete = coverage["state"] != "ready";
+    // A drained live catalog still reports "indexing" when it relies on
+    // fresh fallback. Do not promise more background progress in that case.
+    let pending = value["catalog"]["pending_paths"].as_u64();
+    let notice = if coverage["state"] == "unavailable" {
+        SearchNotice::IndexUnavailable
+    } else if value["catalog"]["replay_pending"] == true {
+        SearchNotice::Indexing
+    } else if coverage["evicted"] == true {
+        SearchNotice::AtCapacity
+    } else if coverage["state"] == "cold"
+        || pending.is_some_and(|count| count > 0)
+        || (coverage["state"] == "indexing" && pending.is_none())
+        || value["catalog"]["decoder_pending"] == true
+    {
+        SearchNotice::Indexing
+    } else {
+        SearchNotice::Partial
+    };
     let incomplete = value_coverage_incomplete || has_cursor;
     let fallback = value.get("fallback").cloned().ok_or_else(invalid)?;
     let mut reply = decode_channel(query, value)?;
@@ -143,6 +172,9 @@ pub fn decode(query: &str, value: Value) -> Result<Reply, ReadError> {
         }
     }
     reply.contents_unavailable |= value_coverage_incomplete && !complete_fallback;
+    if reply.contents_unavailable || reply.unavailable_sessions > 0 {
+        reply.search_notice = Some(notice);
+    }
     Ok(reply)
 }
 fn same_hit(a: &Hit, b: &Hit) -> bool {
@@ -367,6 +399,7 @@ mod tests {
         )
         .unwrap();
         assert!(!reply.contents_unavailable);
+        assert_eq!(reply.search_notice, None);
         assert!(!reply.truncated);
         let reply = decode(
             "needle",
@@ -379,6 +412,28 @@ mod tests {
         )
         .unwrap();
         assert!(reply.contents_unavailable);
+        assert_eq!(reply.search_notice, Some(SearchNotice::Indexing));
+    }
+    #[test]
+    fn coverage_explains_the_gap_without_trusting_peer_display_text() {
+        let mut live = indexed(Vec::new(), Value::Null);
+        live["catalog"] = json!({"pending_paths":0,"fallback_sources":10});
+        assert_eq!(
+            decode("needle", live).unwrap().search_notice,
+            Some(SearchNotice::Partial)
+        );
+        for (state, evicted, replay, notice) in [
+            ("unavailable", false, false, SearchNotice::IndexUnavailable),
+            ("partial", true, true, SearchNotice::Indexing),
+            ("partial", true, false, SearchNotice::AtCapacity),
+            ("partial", false, false, SearchNotice::Partial),
+        ] {
+            let mut value = indexed(Vec::new(), Value::Null);
+            value["index_coverage"] = json!({"state":state,"evicted":evicted});
+            value["catalog"] = json!({"replay_pending":replay});
+            value["search_notice"] = json!("untrusted");
+            assert_eq!(decode("needle", value).unwrap().search_notice, Some(notice));
+        }
     }
     #[test]
     fn indexed_channels_are_validated_independently_and_keep_one_bounded_sorted_page() {

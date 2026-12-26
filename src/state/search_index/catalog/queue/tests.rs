@@ -826,3 +826,40 @@ fn large_private_history_does_not_remain_permanently_pending() {
     }
     panic!("large irrelevant job output permanently fences a healthy transcript");
 }
+
+#[test]
+fn old_evictions_replay_once_without_trusting_a_replaced_transcript() {
+    for replace in [false, true] {
+        let (_temp, state, mut store) = fixture(true);
+        discover(&store, &state);
+        consume_until(&mut store, &state, |store| totals(store) == (0, 0));
+        assert_eq!(store.index.evict().unwrap(), 6);
+        store.index.connection().execute_batch(
+            "DELETE FROM meta WHERE key='capacity_replay'; DROP TABLE activity_heads",
+        ).unwrap();
+        drop(store);
+        if replace {
+            let path = fs::read_dir(state.parent().unwrap()).unwrap()
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .find(|path| path.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
+            let replacement = path.with_extension("new");
+            fs::copy(&path, &replacement).unwrap();
+            fs::rename(replacement, path).unwrap();
+        }
+        let open = || Store::open(&state.join("content-search-v1")).unwrap();
+        let mut store = open();
+        assert_eq!(store.catalog_status().unwrap()["replay_pending"], true);
+        consume_until(&mut store, &state, |store| {
+            store.catalog_status().unwrap()["replay_pending"] == false && totals(store).0 == 0
+        });
+        let hits = store.index.query("needle", 100, None).unwrap().hits;
+        assert_eq!(hits.len(), if replace { 0 } else { 6 });
+        if !replace {
+            assert_eq!(store.index.evict().unwrap(), 6);
+            drop(store);
+            let store = open();
+            assert!(store.index.status().unwrap().evicted);
+            assert_eq!(store.catalog_status().unwrap()["replay_pending"], false);
+        }
+    }
+}
