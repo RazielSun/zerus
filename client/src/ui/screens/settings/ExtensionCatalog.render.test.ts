@@ -12,6 +12,7 @@ import { packages, type InstalledPackage, type PackageChange, type PackagePrevie
 import { bus } from "../../../store/notices";
 import { settingsReady, setSetting } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
+import { SECTIONS } from "./sections";
 
 const ipc = vi.hoisted(() => ({ online: vi.fn(), invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux" }));
 vi.mock("../../../store/shortcuts", async original => ({
@@ -132,6 +133,20 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("keeps local profiles available alongside five extension destinations without device administration", async () => {
+  const writes = await mount();
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>(".extension-areas button")];
+  expect(tabs.map(tab => tab.dataset.area ?? tab.dataset.filter))
+    .toEqual(["manage", "catalog", "updates", "publishers", "sources"]);
+  const anchors = SECTIONS.find(section => section.id === "extensions")!.topics.map(topic => topic.anchor);
+  expect(anchors).not.toContain("extension-fleet");
+  expect(anchors).toContain("extension-profiles");
+  click(host, "Profiles…");
+  expect(dialog().querySelector("h2")?.textContent).toBe("Extension profiles");
+  expect(dialog().textContent).toContain("Save current");
+  expect(writes).toEqual([]);
 });
 
 it("separates management from browsing and keeps developer tools and file actions opt-in", async () => {

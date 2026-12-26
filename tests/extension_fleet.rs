@@ -66,6 +66,9 @@ fn discovery_and_mixed_roster_keep_unsupported_and_stale_clients_visible() {
     let dir = temp.path();
     let spec: Value = serde_json::from_str(&run(dir, &["extension", "describe"], 0)).unwrap();
     assert_eq!(spec["fleet"]["readOnly"], true);
+    assert_eq!(spec["fleet"]["compatibilityOnly"], true);
+    assert!(!run(dir, &["guide"], 0).contains("extension-fleet"));
+    assert!(!run(dir, &["extension", "--help"], 0).contains("extension fleet"));
     assert_eq!(
         run(dir, &["guide", "extension-fleet"], 0),
         run(dir, &["extension", "fleet", "--help"], 0)
@@ -115,22 +118,8 @@ fn discovery_and_mixed_roster_keep_unsupported_and_stale_clients_visible() {
     assert_eq!(pilot["readOnly"], true);
     assert_eq!(pilot["selected"], 6);
     assert_eq!(pilot["devices"].as_array().unwrap().len(), 6);
-    let roster = fs::read_to_string(dir.join("fleet.json")).unwrap();
-    for (cli, group) in [(&report, None), (&pilot, Some("pilot"))] {
-        let mut desktop = zerus_client_core::extension_fleet::report_with_groups(
-            PROFILE,
-            &roster,
-            group,
-            1,
-            None,
-            cli["evaluatedAt"].as_u64().unwrap(),
-            zerus_extension_contract::valid_publisher_key,
-        )
-        .unwrap();
-        assert_eq!(desktop["groups"], json!({"others":2,"pilot":6}));
-        desktop.as_object_mut().unwrap().remove("groups");
-        assert_eq!(&desktop, cli);
-    }
+    assert!(report.get("groups").is_none());
+    assert!(pilot.get("groups").is_none());
     assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
 }
 

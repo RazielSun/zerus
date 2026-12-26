@@ -1,4 +1,4 @@
-Compare desktop package references (hgs guide extension-fleet)
+Legacy offline package comparison (hgs guide extension-fleet)
 
 Export one schema 2 profile with package references in Settings > Extensions > Profiles.
 On each authorized desktop, use a unique local alias and a fresh private output file.

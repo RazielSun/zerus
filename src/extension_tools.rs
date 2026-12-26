@@ -41,7 +41,6 @@ Use - for one draft or manifest input from stdin. Authoring commands do not chan
 
 hgs guide extension-delivery                         delegate signing, publishing and installation
 hgs extension index --help                          sign or read a paged catalog snapshot
-hgs extension fleet --help                          compare desktop packages without changes
 hgs extension digest FILE                            SHA-256 of exact catalog file bytes
 hgs extension sign CATALOG ...                       sign via an authorized external signer
 hgs extension publish SIGNED ...                     release to a directory or trusted publisher

@@ -29,7 +29,7 @@ fn reject_key(_: &str) -> bool {
 }
 
 #[test]
-fn desktop_group_counts_cover_all_pages_and_preserve_cli_output() {
+fn cli_pages_and_pilot_keep_their_original_shape() {
     let text = devices(18);
     let desired = profile();
     let first = report(&desired, &text, None, 1, None, 100, reject_key).unwrap();
@@ -41,16 +41,10 @@ fn desktop_group_counts_cover_all_pages_and_preserve_cli_output() {
         (None, 2, pin, 18, 2),
         (Some("trial"), 1, None, 1, 1),
     ] {
-        let mut desktop =
-            report_with_groups(&desired, &text, group, page, digest, 100, reject_key).unwrap();
-        assert_eq!(desktop["groups"], json!({"lab":17,"trial":1}));
-        assert_eq!(desktop["selected"], selected);
-        assert_eq!(desktop["pageCounts"]["hold"], visible);
-        desktop.as_object_mut().unwrap().remove("groups");
-        assert_eq!(
-            desktop,
-            report(&desired, &text, group, page, digest, 100, reject_key).unwrap()
-        );
+        let page = report(&desired, &text, group, page, digest, 100, reject_key).unwrap();
+        assert_eq!(page["selected"], selected);
+        assert_eq!(page["pageCounts"]["hold"], visible);
+        assert!(page.get("groups").is_none());
     }
 }
 
@@ -58,8 +52,7 @@ fn desktop_group_counts_cover_all_pages_and_preserve_cli_output() {
 fn reports_enforce_limits_without_cli_parsing_or_file_io() {
     let text = devices(18);
     let desired = profile();
-    let view =
-        |group, page, pin| report_with_groups(&desired, &text, group, page, pin, 100, reject_key);
+    let view = |group, page, pin| report(&desired, &text, group, page, pin, 100, reject_key);
     let wrong = "1".repeat(64);
     assert_eq!(view(None, 0, None), Err("usage"));
     assert_eq!(view(None, 2, None), Err("usage"));

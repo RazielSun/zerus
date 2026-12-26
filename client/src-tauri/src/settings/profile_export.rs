@@ -1,5 +1,5 @@
-//! Export a saved preference profile, package kit or local device snapshot.
-//! The native picker owns the path and all exports share the same guard.
+//! Export one saved preference profile, optionally with its exact packages.
+//! The native picker owns the path and both exports share the same guard.
 use super::{extension_packages::Packages, Store};
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
@@ -40,7 +40,7 @@ pub async fn save_extension_kit_file(
     .await
 }
 
-pub(super) async fn save(
+async fn save(
     app: AppHandle,
     filename: &'static str,
     prepare: impl Fn() -> Result<Vec<u8>, &'static str> + Send + 'static,

@@ -96,7 +96,7 @@ pub(super) fn describe() -> Result<Value> {
             "independentReview":true
         },
         "fleet":{
-            "apiVersion":1,"guide":["hgs","guide","extension-fleet"],"readOnly":true,
+            "apiVersion":1,"guide":["hgs","guide","extension-fleet"],"readOnly":true,"compatibilityOnly":true,
             "snapshot":"fleet snapshot DEVICE","profileSchema":2,
             "compare":"fleet compare PROFILE FLEET [--page N SHA]",
             "plan":"fleet plan PROFILE FLEET GROUP",

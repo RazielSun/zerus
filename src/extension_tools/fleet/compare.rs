@@ -4,7 +4,6 @@
 //! Callers supply the extension contract's publisher and bulletin verifiers.
 //! No filesystem access, desktop settings, private journal or transport is
 //! needed to compare a roster of redacted snapshots.
-use crate::settings::ExtensionPackageRef;
 use serde::{
     de::{SeqAccess, Visitor},
     Deserialize, Deserializer, Serialize,
@@ -12,9 +11,10 @@ use serde::{
 use serde_json::{json, value::RawValue, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use zerus_client_core::settings::ExtensionPackageRef;
 
-pub const MAX_PROFILE_BYTES: usize = 16 << 10;
-pub const MAX_FLEET_BYTES: usize = 4 << 20;
+pub(super) const MAX_PROFILE_BYTES: usize = 16 << 10;
+pub(super) const MAX_FLEET_BYTES: usize = 4 << 20;
 type VerifyKey = fn(&str) -> bool;
 type VerifyBulletin = fn(&str, &str, &str, u64) -> bool;
 const PAGE: usize = 16;
@@ -35,7 +35,7 @@ fn fingerprint(value: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-pub fn label(s: &str) -> bool {
+pub(super) fn label(s: &str) -> bool {
     (1..=40).contains(&s.len())
         && s.as_bytes()[0].is_ascii_lowercase()
         && !s.ends_with('-')
@@ -318,7 +318,7 @@ fn incident_inventory(
 }
 
 /// Check an incident status, review or apply receipt before matching it to a request.
-pub fn valid_incident_reply(
+pub(super) fn valid_incident_reply(
     reply: &Value,
     valid_publisher_key: VerifyKey,
     verify: VerifyBulletin,
@@ -348,7 +348,7 @@ fn parse_snapshot(raw: &str, valid_publisher_key: VerifyKey) -> Option<Snapshot>
 /// Capture one native incidentstatus response. Only active blocks and
 /// public package metadata enter the snapshot. Supply valid_publisher_key
 /// and incidents::verified_at from the extension contract.
-pub fn snapshot(
+pub(super) fn snapshot(
     reply: Value,
     device: &str,
     now: u64,
@@ -516,23 +516,7 @@ impl Target {
 
 /// Compare at most one page against exact profile and roster bytes. A
 /// pilot must fit one page. Pass the extension contract's valid_publisher_key.
-pub fn report(
-    profile: &str,
-    text: &str,
-    pilot: Option<&str>,
-    page: usize,
-    pin: Option<&str>,
-    now: u64,
-    valid_publisher_key: VerifyKey,
-) -> Result<Value, &'static str> {
-    let mut result = report_with_groups(profile, text, pilot, page, pin, now, valid_publisher_key)?;
-    result.as_object_mut().ok_or("fleet")?.remove("groups");
-    Ok(result)
-}
-
-/// Desktop variant including the size of every group in the validated
-/// roster, even when the visible rows belong to one page or pilot.
-pub fn report_with_groups(
+pub(super) fn report(
     profile: &str,
     text: &str,
     pilot: Option<&str>,
@@ -583,7 +567,6 @@ pub fn report_with_groups(
         }
     }
     let target = Target { packages, pins };
-    let mut groups = BTreeMap::new();
     let mut ids = BTreeSet::new();
     let mut devices = Vec::new();
     for raw in fleet.devices {
@@ -595,7 +578,6 @@ pub fn report_with_groups(
         {
             return Err("fleet");
         }
-        *groups.entry(device.group.clone()).or_insert(0usize) += 1;
         if pilot.is_none_or(|group| device.group == group) {
             devices.push(device);
         }
@@ -628,7 +610,7 @@ pub fn report_with_groups(
         "apiVersion":1, "readOnly":true, "scope":"packageReferences", "pilot":pilot,
         "evaluatedAt":now, "profileSha256":profile_sha, "fleetSha256":fleet_sha, "sha256":digest,
         "maxAgeSeconds":fleet.max_age_seconds, "publisherPins":target.pins,
-        "groups":groups, "selected":devices.len(), "page":page, "nextPage":next,
+        "selected":devices.len(), "page":page, "nextPage":next,
         "pageCounts":{"match":count("match"),"review":count("review"),"hold":count("hold")},
         "pageReview":{"missing":pending("missing"),"older":pending("older"),"disabled":pending("disabled")},
         "devices":rows

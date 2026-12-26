@@ -116,5 +116,6 @@ local verification time, decisions and affected copies. These are local
 observations. Refresh before expiry and when a client reconnects. Expiry
 prevents new admission and never removes an existing block. Removing a
 package, changing its publisher key or importing a profile cannot clear
-the journal. Check the [fleet report](extension-fleet.md) for missing
-updates, offline clients and unknown outcomes.
+the journal. After reconnecting, check the last verification time in
+**Updates**. For an unknown outcome, read `hgs extension incidents status`
+on this computer before considering another action.

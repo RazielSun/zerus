@@ -2,7 +2,6 @@
 //! same verified writer. Applying JSON never invokes a provider or task.
 mod advisories;
 mod compatibility;
-mod fleet;
 mod incidents;
 mod kit;
 mod operation;
@@ -14,7 +13,6 @@ mod storage;
 mod tests;
 
 pub use compatibility::*;
-pub use fleet::*;
 pub(crate) use operation::operation;
 pub use release::*;
 pub use repository::*;
