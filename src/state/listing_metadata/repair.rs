@@ -1166,12 +1166,10 @@ fn point_delivery(
     let extra = changes.drain(STEP_ENTRIES - batch.entries)?;
     #[cfg(target_os = "macos")]
     let extra = changes.point_barrier(STEP_ENTRIES - batch.entries, _until)?;
-    // The Darwin sentinel itself is an event. Every source event, even
-    // a duplicate of a staged key, still invalidates the transaction.
-    #[cfg(target_os = "macos")]
+    // Both inotify and the Darwin barrier can report unrelated files.
+    // Callers still require a complete drain, no restart and unchanged
+    // directories, coverage, gap and source stamps before publication.
     let quiet = extra.keys.is_empty();
-    #[cfg(target_os = "linux")]
-    let quiet = extra.entries == 0;
     extend_batch(batch, extra);
     // A replacement may have arrived after the sentinel was written.
     // Require a new delivery barrier for the enlarged set before retrying.
@@ -1368,6 +1366,10 @@ fn try_point(
         } else {
             CloneReason::StageEvent
         }));
+    }
+    #[cfg(target_os = "linux")]
+    if quiet && !batch.caught_up {
+        return Ok(PointResult::Rejected(CloneReason::FeedBehind));
     }
     if !stable || watch::WatchIndexDisabled::observed(&store.root.path) {
         return Ok(PointResult::Rejected(CloneReason::StageEvent));

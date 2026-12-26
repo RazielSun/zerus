@@ -12617,6 +12617,14 @@ of requested delay. A busy open or a pinned WAL keeps the collected
 events. The worker drains again after acquiring the gate. Resetting the
 feed discards the batch and requires a fresh census.
 
+An [unrelated in-place write](benchmarks/2026-12-26-listing-events.md)
+in a watched directory consumes the same inotify budget but does not
+invalidate a staged update on its own. Every binding event, including a
+duplicate, still forces a fresh observation. Publication requires a
+complete drain without a restart, matching directory and gap witnesses,
+valid writer coverage and unchanged source stamps. Control changes,
+overflow and incomplete delivery keep their recovery paths.
+
 On macOS a native binding event starts a 32 ms quiet period outside the
 writer gate. Repeated events for one key can extend this wait up to
 320 ms from the first observation. A second distinct key within that

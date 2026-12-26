@@ -1533,6 +1533,56 @@ fn missing_manifest_or_active_replacement_row_is_a_hard_watch_error() {
 }
 
 #[test]
+fn non_binding_writes_after_staging_still_require_a_complete_drain_and_unchanged_controls() {
+    for case in ["noise", "budget", "control", "duplicate"] {
+        let mut fixture = Fixture::new(4);
+        let noise = fixture.state.join("unrelated");
+        let labels = fixture.state.join("labels");
+        fs::create_dir_all(&labels).unwrap();
+        fs::write(&noise, "a").unwrap();
+        fixture.publish(0);
+        let before = fixture.reader().active_cut().unwrap().unwrap();
+        let name = fixture.names.first().unwrap();
+        fixture.replace_prompt(name, "A real edit");
+        let binding = fixture.binding(name);
+        let size = fs::metadata(&binding).unwrap().len() as usize;
+        fixture.stage_next_point();
+        fixture.work.as_mut().unwrap().before_point_commit = Some(Box::new(move || {
+            // Alternating IN_MODIFY and IN_CLOSE_WRITE avoids coalescing.
+            for _ in 0..if case == "budget" { 256 } else { 1 } {
+                fs::write(&noise, "b")?;
+            }
+            match case {
+                "control" => fs::write(labels.join("changed"), "x")?,
+                "duplicate" => drop(fs::OpenOptions::new().append(true).open(binding)?),
+                _ => (),
+            }
+            Ok(())
+        }));
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(fixture.work.as_ref().unwrap().before_point_commit.is_none());
+        assert!(step.started.is_none() && step.entries <= 256, "{case} {step:?}");
+        if matches!(case, "noise" | "duplicate") {
+            // An event on the staged source itself always forces a new
+            // observation, even if its stamp did not actually change.
+            assert_eq!(step.bytes, if case == "noise" { size } else { 2 * size });
+            let cut = step.published_cut.unwrap();
+            assert_eq!((cut.generation, cut.high_water), (before.generation, before.high_water + 1));
+            assert!(fixture.reader().covers(&cut));
+        } else {
+            assert!(step.published_cut.is_none() && !step.complete);
+            assert_eq!(fixture.reader().active_cut().unwrap().unwrap(), before);
+            if case == "budget" {
+                assert!(step.continuing);
+                assert_eq!(step.entries, 256);
+            } else {
+                assert!(!step.continuing);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_late_prompt_retries_the_entire_batch_but_structural_changes_and_disable_still_stop_it() {
     for late in ["prompt", "rewrite", "structural", "disable"] {
         let mut fixture = Fixture::new(2);

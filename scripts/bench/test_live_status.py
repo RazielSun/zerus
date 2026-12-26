@@ -14,6 +14,20 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_unrelated_writes_keep_the_directory_and_file_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "bench-noise"
+            path.write_bytes(b"a")
+            directory = root.stat()
+            inode = path.stat().st_ino
+            with bench["unrelated_writes"](path, 1) as stats:
+                bench["wait_for"](lambda: stats["writes"] >= 2, [])
+            self.assertEqual(root.stat().st_mtime_ns, directory.st_mtime_ns)
+            self.assertEqual(path.stat().st_ino, inode)
+            self.assertEqual(path.read_bytes(), b"x")
+            self.assertGreater(stats["seconds"], 0)
+
     def test_worker_accounting_matches_one_interval_and_accepts_legacy(self):
         delta = bench["accounting_delta"]
         old = dict(worker_started_at=10, cloned_rows=100, clones={"gap": 1}, censuses={"stream_start": 1})
