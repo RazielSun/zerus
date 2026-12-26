@@ -380,6 +380,29 @@ downgrading** to a client without publisher or edition support, remove
 packages using unsupported fields with a compatible client. Older clients
 reject the entire list if they encounter an unknown field.
 
+#### Inspect catalog sources
+
+Open **Settings → Extensions → Sources**. **Browse catalog** goes to the
+packages and kits shipped with Zerus. **Import…** opens the file controls.
+When a catalog is already open, **Review catalog** returns to that catalog
+and clears the search filter. Viewing Sources keeps the open catalog and
+its withdrawal notices intact. Importing a file never saves a repository.
+
+On Linux and macOS the local test repository card reads the saved profile
+and the private test server descriptor on a native worker. **Reload local
+details** repeats only those local reads. An address identifies the server
+configuration. It cannot tell you whether the server is running. The card
+shows the publisher key only when the descriptor matches the saved identity.
+Without a descriptor you can still inspect the saved fingerprint and edition.
+
+**Last successful check** and **Edition expires** describe a past
+verification. An older client or a change to the verification history can
+leave the time unknown. An expired edition, a clock earlier than the check,
+and a changed server identity have separate warnings. The last failed check
+in these settings can appear alongside the same saved checkpoint. Opening
+the repository and confirming a package change each require live verification.
+There is no background polling or public URL entry.
+
 #### Try the local test repository
 
 Linux and macOS developers can start a disposable mirror in a separate
@@ -389,8 +412,10 @@ terminal from the Zerus checkout with Rust, Python 3.11 or later and `uv`.
 bash crates/extension-contract/repository-lab/run.sh serve
 ```
 
-1. Wait for `ready`. In **Settings → Extensions → Catalog → Import…**, choose
-   **Examples and developer tools → Test repository… → Open repository**. Look for `orbit.active` version
+1. Wait for `ready`. In **Settings → Extensions → Sources**, choose
+   **Set up test repository… → Open repository**. The same panel is available
+   under **Catalog → Import… → Examples and developer tools → Test repository…**.
+   Look for `orbit.active` version
    `0.1.40`. Opening the catalog makes no package changes.
 2. Review the requested Overview counter permission before installing.
    The native client fetches the catalog again before committing a confirmed
@@ -428,7 +453,7 @@ This fixture can serve the same signed releases across restarts for
 test source per profile. Its verification history lasts until explicitly
 forgotten, even if the server is offline or the fixture expires.
 
-1. Choose **Import… → Examples and developer tools → Test repository… → Open repository → Remember source…**.
+1. Choose **Sources → Set up test repository… → Open repository → Remember source…**.
    Compare the **entire** fingerprint with `source` printed by the server.
    Only confirm a match. Zerus rechecks the exact catalog before saving
    its verified history. This does not install a package.
@@ -444,8 +469,8 @@ forgotten, even if the server is offline or the fixture expires.
    A failed download can advance verified metadata without advancing
    the accepted publisher edition.
 
-To disconnect, close the catalog, open **Import… → Examples and developer tools → Test repository…** and choose
-**Forget source…**. Check the fingerprint and last edition before confirming.
+To disconnect, close the catalog, then choose **Sources → Manage source… →
+Forget source…**. Check the fingerprint and last edition before confirming.
 This clears the saved binding and verification history, including rollback
 protection across server restarts. The current server can still have
 temporary verification history until it stops. Installed packages keep
@@ -462,8 +487,8 @@ fixture and start the independent replacement.
 bash crates/extension-contract/repository-lab/run.sh serve-recovery
 ```
 
-1. Try to open the saved source. A changed identity stops the request
-   before any download. Choose **Recover source…**.
+1. Choose **Sources → Manage source… → Open repository**. A changed identity
+   stops the request before any download. Choose **Recover source…**.
 2. Enter all 64 lowercase hexadecimal characters of the replacement
    fingerprint. For the test, use `source` from the terminal you control.
    Real recovery requires independent authentication of that fingerprint.
@@ -488,6 +513,11 @@ With Zerus closed, preserve each complete set in the client data directory.
   `.extension-repository-v1.writer.lock` and `.extension-repository-v1.head`.
 * Installed packages use `extension-packages-v1.json`,
   `extension-packages-v1.lock` and `extension-packages-v1.checkpoint`.
+
+The optional `extension-repository-v1/last-check.json` holds display data
+only. It must match the enrollment, full checkpoint revision, edition and
+catalog digest. A missing or unreadable receipt leaves the time unknown.
+It cannot grant access, restore history or override a failed check.
 
 The first use upgrades intact legacy records. A writer prepares the
 previous and next digests before replacing a document. On restart only

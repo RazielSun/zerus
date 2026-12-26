@@ -6,7 +6,7 @@ import background from "./examples/background.json";
 import exampleText from "./examples/catalogs/kiln.json?raw";
 import {
   catalogBlockReason, forgetRepository, MAX_CATALOG_BYTES, previewRecovery, readCatalogFile, readRepositoryCatalog,
-  readReleaseCatalog, recoverRepository, rememberRepository, repositoryStatus, withdrawalMatches, withdrawalState,
+  readReleaseCatalog, recoverRepository, rememberRepository, repositoryDetails, repositoryStatus, withdrawalMatches, withdrawalState,
 } from "./catalogFile";
 import { extensionCatalog } from "./extensionCatalog";
 import type { PackageManifest, PackagePreview, PackageSnapshot } from "./packages";
@@ -488,6 +488,57 @@ it("reads only the saved source and exact floor locally, rejecting malformed or 
   await expect(forgetRepository(saved)).rejects.toBe("storage");
   invoke.mockRejectedValueOnce("changed");
   await expect(forgetRepository(saved)).rejects.toBe("changed");
+});
+
+it("inspects saved and live sources independently and preserves expired receipts for display", async () => {
+  const invoke = setup();
+  const saved = { source, lastAccepted: edition.sequence, revision };
+  const checked = { issuedAt: 1, verifiedAt: 1, expiresAt: 1 + 30 * 86400, digest: item.digest };
+  const empty = { saved: null, port: null, matches: null, publisherKey: null, checked: null };
+  const offline = { ...empty, saved, checked };
+  const changed = { ...offline, port: 1024, matches: false };
+  const current = { ...changed, port: 65535, matches: true, publisherKey: publicKey };
+  for (const raw of [empty, { ...empty, port: 1024 }, { ...empty, saved }, offline, changed, current,
+    { ...current, checked: null }, { ...current, checked: { ...checked, verifiedAt: checked.expiresAt - 1 } },
+  ]) {
+    invoke.mockResolvedValueOnce(raw);
+    const result = await repositoryDetails();
+    expect(result).toStrictEqual(raw);
+    expect(Object.isFrozen(result)).toBe(true);
+    if (result.saved) expect(Object.isFrozen(result.saved)).toBe(true);
+    if (result.checked) expect(Object.isFrozen(result.checked)).toBe(true);
+  }
+  expect(invoke.mock.calls.every(([cmd, args]) =>
+    cmd === "extension_repository_details" && Object.keys(args ?? {}).length === 0)).toBe(true);
+});
+
+it("rejects ambiguous repository details and never retries a failed local inspection", async () => {
+  const invoke = setup();
+  const saved = { source, lastAccepted: edition.sequence, revision };
+  const checked = { issuedAt: 10, verifiedAt: 11, expiresAt: 20, digest: item.digest };
+  const valid = { saved, port: 1024, matches: true, publisherKey: publicKey, checked };
+  for (const bad of [
+    null, [], {}, { saved, port: 1024, matches: true, publisherKey: publicKey }, { ...valid, url: "file:custom" },
+    { ...valid, saved: { ...saved, revision: "" } }, { ...valid, saved: null, matches: null, publisherKey: null },
+    { ...valid, saved: null, checked: null }, { ...valid, port: null }, { ...valid, matches: false },
+    { ...valid, matches: null, publisherKey: null }, { ...valid, matches: "true" },
+    { ...valid, publisherKey: null }, { ...valid, publisherKey: publicKey.toUpperCase() },
+    ...[1023, 65536, 1024.5, "1024", undefined].map(port => ({ ...valid, port })),
+    ...[
+      { digest: "bad" }, { signature: "extra" }, { issuedAt: 0 }, { issuedAt: 9.5 },
+      { verifiedAt: 9 }, { verifiedAt: 11.5 }, { verifiedAt: 20 }, { verifiedAt: "12" },
+      { expiresAt: 11 + 30 * 86400 }, { expiresAt: 20.5 },
+      { issuedAt: 253_402_300_798, verifiedAt: 253_402_300_799, expiresAt: 253_402_300_800 },
+    ].map(fields => ({ ...valid, checked: { ...checked, ...fields } })),
+  ]) {
+    invoke.mockClear().mockResolvedValueOnce(bad);
+    await expect(repositoryDetails()).rejects.toBe("storage");
+    expect(invoke).toHaveBeenCalledOnce();
+  }
+  invoke.mockClear().mockRejectedValueOnce("busy").mockRejectedValueOnce("private local error");
+  await expect(repositoryDetails()).rejects.toBe("busy");
+  await expect(repositoryDetails()).rejects.toBe("unavailable");
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it("remembers only a reviewed test source and carries the saved binding into later package proofs", async () => {

@@ -1,7 +1,9 @@
 //! Fixed-source repository verification. No package installation authority.
 mod local;
 mod metadata;
+pub use local::Details;
 use serde::Serialize;
+pub use storage::Checked;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,7 +126,7 @@ impl Client {
     /// failing a target check must not make an older timestamp admissible.
     pub fn refresh(&self) -> Result<Review> {
         let (writer, mut state) = State::writer(&self.cache, self.source)?;
-        let text = self.verify(&mut state, &self.cache)?;
+        let (text, _) = self.verify(&mut state, &self.cache)?;
         Ok(self.review(text, false, state.revision()?, writer))
     }
 
@@ -140,7 +142,7 @@ impl Client {
         }
     }
 
-    fn verify(&self, state: &mut State, dir: &Path) -> Result<String> {
+    fn verify(&self, state: &mut State, dir: &Path) -> Result<(String, Checked)> {
         let mut session = Session::new(self.port)?;
         let previous = state.history.clone();
         let result = metadata::resolve(&mut state.history, &self.bootstrap, &mut |path| {
@@ -181,6 +183,14 @@ impl Client {
             state.accept(edition.sequence, target.sha256);
             state.save(dir)?;
         }
-        Ok(text)
+        Ok((
+            text,
+            Checked {
+                verified_at: now,
+                issued_at: edition.issued_at,
+                expires_at: edition.expires_at,
+                digest: hex::encode(target.sha256),
+            },
+        ))
     }
 }

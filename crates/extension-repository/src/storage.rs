@@ -1,8 +1,10 @@
 //! Each fixture or saved source uses one non-blocking writer and one
 //! atomic checkpoint for repository metadata and publisher history.
 mod ledger;
+mod receipt;
 use super::{Error, Result};
 use crate::metadata::History;
+pub use receipt::Checked;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};

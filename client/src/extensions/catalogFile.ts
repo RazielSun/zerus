@@ -50,14 +50,18 @@ function exact(value: unknown, ...keys: string[]) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
+function validEditionWindow(issuedAt: number, expiresAt: number) {
+  return Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt) &&
+    issuedAt >= 1 && expiresAt <= 253_402_300_799 && expiresAt > issuedAt && expiresAt - issuedAt <= 30 * 86400;
+}
+
 // Native checks time at verification and again at the actual write.
 function checkedEdition(value: CatalogEdition | undefined, publisherKey: string): CatalogEdition {
   if (!value) invalid();
   const handover = Object.hasOwn(value, "nextKey");
   if (!exact(value, "sequence", "issuedAt", "expiresAt", ...(handover ? ["nextKey"] : []))) invalid();
   const { sequence, issuedAt, expiresAt, nextKey } = value;
-  if (!validPublisherSequence(sequence) || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) ||
-      issuedAt < 1 || expiresAt > 253_402_300_799 || expiresAt <= issuedAt || expiresAt - issuedAt > 30 * 86400 ||
+  if (!validPublisherSequence(sequence) || !validEditionWindow(issuedAt, expiresAt) ||
       (handover && (!validPublisherKey(nextKey) || nextKey === publisherKey))) invalid();
   return Object.freeze({ ...value });
 }
@@ -168,6 +172,13 @@ export async function readReleaseCatalog(): Promise<CatalogFile> {
 }
 
 export type SavedRepository = { source: string; lastAccepted: number; revision: string };
+export type RepositoryDetails = Readonly<{
+  saved: Readonly<SavedRepository> | null;
+  port: number | null;
+  matches: boolean | null;
+  publisherKey: string | null;
+  checked: Readonly<{ verifiedAt: number; issuedAt: number; expiresAt: number; digest: string }> | null;
+}>;
 export type RepositoryRecovery = Readonly<{ source: string; lastAccepted: number; digest: string; publicKey: string }>;
 export const validReplacement = (saved: SavedRepository, replacement: string) =>
   validDigest(replacement) && replacement !== saved.source;
@@ -192,6 +203,25 @@ function savedRepository(raw: SavedRepository): SavedRepository {
 export async function repositoryStatus(): Promise<SavedRepository | null> {
   const raw = await repositoryCommand<SavedRepository | null>("extension_repository_status");
   return raw === null ? null : savedRepository(raw);
+}
+
+// Local diagnostics only. A past check remains useful after expiry and
+// while the descriptor is missing. It cannot authorize a package change.
+export async function repositoryDetails(): Promise<RepositoryDetails> {
+  const raw = await repositoryCommand<RepositoryDetails>("extension_repository_details");
+  if (!exact(raw, "saved", "port", "matches", "publisherKey", "checked")) throw "storage";
+  const saved = raw.saved === null ? null : savedRepository(raw.saved);
+  const { port, matches, publisherKey, checked } = raw;
+  if (port !== null && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw "storage";
+  if (saved && port !== null ? typeof matches !== "boolean" : matches !== null) throw "storage";
+  if (matches ? !validPublisherKey(publisherKey) : publisherKey !== null) throw "storage";
+  if (checked !== null) {
+    if (!saved || !exact(checked, "verifiedAt", "issuedAt", "expiresAt", "digest")) throw "storage";
+    const { verifiedAt, issuedAt, expiresAt, digest } = checked;
+    if (!validDigest(digest) || !validEditionWindow(issuedAt, expiresAt) ||
+        !Number.isSafeInteger(verifiedAt) || verifiedAt < issuedAt || verifiedAt >= expiresAt) throw "storage";
+  }
+  return Object.freeze({ saved, port, matches, publisherKey, checked: checked && Object.freeze({ ...checked }) });
 }
 
 export async function rememberRepository(file: CatalogFile): Promise<SavedRepository> {

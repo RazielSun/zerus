@@ -1,5 +1,5 @@
 import exampleCatalog from "../../../extensions/examples/catalogs/kiln.json?raw";
-import { For, Show, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { For, Show, batch, createContext, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
 import {
   MAX_CATALOG_BYTES, forgetRepository, previewRecovery, readCatalogFile, readReleaseCatalog, readRepositoryCatalog, recoverRepository,
   rememberRepository, repositoryStatus, validReplacement, withdrawalMatches, withdrawalState,
@@ -52,13 +52,16 @@ export function useCatalogFile(claimReview: () => () => boolean) {
   const [file, setFile] = createSignal<CatalogFile>();
   const [expired, setExpired] = createSignal(false);
   const [repository, setRepository] = createSignal<RepositoryState>();
+  const [refusal, setRefusal] = createSignal<{ revision: string; error: string }>();
   onCleanup(() => setRepository(undefined));
   function open(next?: CatalogFile) {
+    if (next?.repository) setRefusal(undefined);
     setExpired(false);
     setFile(next);
     setRepository(undefined);
   }
   function panel(state: RepositoryState) {
+    if (state.saved && state.error) setRefusal({ revision: state.saved.revision, error: state.error });
     setRepository(state);
     setExpired(false);
     setFile(undefined);
@@ -87,7 +90,7 @@ export function useCatalogFile(claimReview: () => () => boolean) {
       ? { source: shown.repositoryProof.repositorySource, lastAccepted: shown.edition.sequence, revision: shown.repositoryRevision }
       : null;
   }
-  async function checkRepository() {
+  async function checkRepository(opened?: () => void) {
     const saved = reviewedSource();
     if (repository()?.pending || repository()?.recovery || saved === undefined) return;
     const ticket = claimReview();
@@ -101,7 +104,7 @@ export function useCatalogFile(claimReview: () => () => boolean) {
       const proof = verified.repositoryProof;
       if (!proof || proof.repositorySaved !== !!saved || (saved && (saved.source !== proof.repositorySource ||
           !verified.edition || verified.edition.sequence < saved.lastAccepted))) throw "changed";
-      if (current()) open(verified);
+      if (current()) batch(() => { open(verified); opened?.(); });
     } catch (reason) {
       if (!current()) return;
       // A refused download may have committed verified metadata, including
@@ -110,7 +113,10 @@ export function useCatalogFile(claimReview: () => () => boolean) {
       if (saved && ["metadata", "publisher", "delegation", "download", "limits", "expired"].includes(String(reason))) {
         try {
           const latest = await repositoryStatus();
-          if (current()) panel({ saved: latest, error: repositoryError(reason) });
+          if (current()) {
+            if (latest?.source === saved.source) panel({ saved: latest, error: repositoryError(reason) });
+            else panel({ error: repositoryError("changed") });
+          }
         } catch (statusError) {
           if (current()) panel({ error: repositoryError(statusError) });
         }
@@ -125,7 +131,10 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     panel(request);
     try {
       const saved = await change();
-      if (repository() === request) panel({ saved });
+      if (repository() === request) {
+        setRefusal(undefined);
+        panel({ saved });
+      }
     } catch (reason) {
       // The write may have completed. Require a fresh local status before
       // offering further changes, including another Forget.
@@ -203,12 +212,12 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     check();
   });
   return {
-    file, expired, open, repository, showRepository, checkRepository, cancelRepository, remember, forget,
+    file, expired, open, repository, refusal, showRepository, checkRepository, cancelRepository, remember, forget,
     beginRecovery, cancelRecovery, checkReplacement, recover,
   };
 }
 
-function repositoryError(reason: unknown) {
+export function repositoryError(reason: unknown) {
   switch (reason) {
     case "metadata": return tr("Could not verify the repository metadata. Check the computer clock and the test server.");
     case "publisher": return tr("Could not verify the publisher or the signed catalog.");
@@ -312,11 +321,13 @@ function RecoveryForm(props: { source: ReturnType<typeof useCatalogFile>; saved:
   </div>;
 }
 
-export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFile> }) {
+export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFile>; opened?(): void; back?(): void }) {
   const state = props.source.repository;
   const [forget, setForget] = createSignal<SavedRepository>();
   return <section class="ec-repository ec-publisher" aria-label={tr("Local test repository")}>
-    <h4>{tr("Local test repository")}</h4>
+    <h4 tabindex="-1" ref={el => {
+      if (props.back) queueMicrotask(() => { if (el.isConnected) el.focus(); });
+    }}>{tr("Local test repository")}</h4>
     <Show when={state()?.pending !== "write" && state()?.saved} keyed>{saved =>
       <div class="ec-source">
         <SourceFingerprint value={saved.source} saved />
@@ -364,11 +375,13 @@ export function RepositoryPanel(props: { source: ReturnType<typeof useCatalogFil
       <p>{tr("Zerus contacts only the local test server. Opening the catalog does not install packages.")}</p>
       <div class="ec-contents">
         <button class="btn small primary" type="button" disabled={!!state()?.pending || state()?.saved === undefined}
-          onClick={() => void props.source.checkRepository()}>
+          onClick={() => void props.source.checkRepository(props.opened)}>
           {state()?.pending === "write" ? tr("Saving…") : state()?.pending ? tr("Checking repository…") : tr("Open repository")}
         </button>
         <button class="btn small" type="button" disabled={state()?.pending === "write"}
-          onClick={props.source.cancelRepository}>{tr("Cancel")}</button>
+          onClick={() => props.back ? props.back() : props.source.cancelRepository()}>
+          {props.back ? tr("Back to sources") : tr("Cancel")}
+        </button>
       </div>
     </Show>
   </section>;

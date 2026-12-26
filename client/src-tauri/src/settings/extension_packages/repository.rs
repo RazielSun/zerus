@@ -4,7 +4,7 @@ use super::{Change, Error, Packages, MAX_CATALOG_BYTES, WORK};
 use std::path::{Path, PathBuf};
 use tauri::State;
 use zerus_extension_repository::{
-    Client, Error as RepositoryError, Replacement, Result, Review, Saved,
+    Client, Details, Error as RepositoryError, Replacement, Result, Review, Saved,
 };
 
 fn home() -> Result<PathBuf> {
@@ -35,6 +35,14 @@ async fn background<T: Send + 'static>(
 #[tauri::command]
 pub async fn extension_repository_status(packages: State<'_, Packages>) -> Result<Option<Saved>> {
     background(&packages, Client::status).await
+}
+
+#[tauri::command]
+pub async fn extension_repository_details(packages: State<'_, Packages>) -> Result<Details> {
+    background(&packages, |store| {
+        Client::details(std::env::home_dir().as_deref(), store)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -168,6 +176,10 @@ mod tests {
         assert_ne!(left, right);
         for path in [left, right] {
             assert!(Client::status(path).unwrap().is_none());
+            assert!(Client::details(Some(dir.path()), path)
+                .unwrap()
+                .saved
+                .is_none());
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }

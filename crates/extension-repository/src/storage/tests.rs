@@ -9,6 +9,123 @@ fn sandbox() -> tempfile::TempDir {
 }
 
 #[test]
+fn details_compare_a_private_descriptor_without_connecting_or_enrolling() {
+    let home = sandbox();
+    let store = home.path().join("store");
+    let lab = home.path().join(".zerus-extension-lab");
+    let details = || Client::details(Some(home.path()), &store);
+    assert_eq!(
+        serde_json::to_value(details().unwrap()).unwrap(),
+        serde_json::json!({
+            "saved": null, "port": null, "matches": null, "publisherKey": null, "checked": null,
+        })
+    );
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+
+    fs::create_dir(&lab).unwrap();
+    fs::set_permissions(&lab, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = lab.join("connection.json");
+    let key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    let descriptor = |bootstrap: &str, port: u16| {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": 1, "port": port, "bootstrap": bootstrap, "publisherKey": key
+        }))
+        .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        Client::from_config(&lab, &bytes).unwrap().source
+    };
+    let source = descriptor("1234", 1245);
+    let before = details().unwrap();
+    assert_eq!(before.port, Some(1245));
+    assert!(before.saved.is_none() && before.matches.is_none() && before.publisher_key.is_none());
+    assert!(!store.exists());
+
+    let (writer, _) = binding(&store, true).unwrap().unwrap();
+    let (_guard, mut state) = State::writer(&lab, source).unwrap();
+    state.accept(40, [9; 32]);
+    state.enroll(&store).unwrap();
+    assert!(matches!(details(), Err(Error::Busy)));
+    drop(writer);
+
+    descriptor("1234", 1246);
+    let current = details().unwrap();
+    assert_eq!(current.port, Some(1246));
+    assert_eq!(current.matches, Some(true));
+    assert_eq!(current.publisher_key.as_deref(), Some(key));
+    assert!(current.checked.is_none());
+    descriptor("1235", 1246);
+    let other = details().unwrap();
+    assert_eq!(other.matches, Some(false));
+    assert!(other.publisher_key.is_none());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let unavailable = details().unwrap();
+    assert!(unavailable.port.is_none() && unavailable.matches.is_none());
+    assert_eq!(unavailable.saved, current.saved);
+}
+
+#[test]
+fn details_require_an_intact_receipt_for_the_exact_saved_revision_and_target() {
+    let dir = sandbox();
+    let store = dir.path().join("store");
+    let receipt = store.join("last-check.json");
+    let (writer, _) = binding(&store, true).unwrap().unwrap();
+    let fixture = sandbox();
+    let (_guard, mut state) = State::writer(fixture.path(), [1; 32]).unwrap();
+    state.accept(40, [9; 32]);
+    state.enroll(&store).unwrap();
+    drop(writer);
+    let saved = Client::status(&store).unwrap().unwrap();
+    let check = || Checked {
+        verified_at: 20,
+        issued_at: 10,
+        expires_at: 30,
+        digest: hex::encode([9; 32]),
+    };
+    let details = || Client::details(None, &store).unwrap();
+    check().record(&store, &saved);
+    assert_eq!(
+        serde_json::to_value(details().checked).unwrap(),
+        serde_json::json!({
+            "verifiedAt": 20, "issuedAt": 10, "expiresAt": 30, "digest": hex::encode([9; 32]),
+        })
+    );
+    let original = fs::read(&receipt).unwrap();
+    assert!(original.len() <= 512);
+    assert_eq!(
+        fs::metadata(&receipt).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let mut broken = serde_json::from_slice::<serde_json::Value>(&original).unwrap();
+    broken["checked"]["verifiedAt"] = 21.into();
+    fs::write(&receipt, broken.to_string()).unwrap();
+    assert!(details().checked.is_none());
+    Checked {
+        digest: hex::encode([8; 32]),
+        ..check()
+    }
+    .record(&store, &saved);
+    assert!(details().checked.is_none());
+    fs::remove_file(&receipt).unwrap();
+    assert!(details().checked.is_none());
+    fs::create_dir(&receipt).unwrap();
+    check().record(&store, &saved);
+    assert!(details().checked.is_none());
+    assert_eq!(details().saved.as_ref(), Some(&saved));
+    fs::remove_dir(&receipt).unwrap();
+    check().record(&store, &saved);
+
+    // Same identity, edition and digest, but a new enrollment generation.
+    let (writer, _) = binding(&store, false).unwrap().unwrap();
+    state.enroll(&store).unwrap();
+    drop(writer);
+    let next = details();
+    assert!(next.checked.is_none());
+    Client::forget(&store, &next.saved.unwrap()).unwrap();
+    assert!(!receipt.exists());
+}
+
+#[test]
 fn state_is_exclusive_bound_to_the_source_and_required_after_initialization() {
     let dir = sandbox();
     let path = dir.path();
@@ -197,6 +314,10 @@ fn partial_store_loss_or_corruption_never_reinitializes_the_binding() {
             _ => unreachable!(),
         }
         assert_eq!(Client::status(&store), Err(Error::Storage), "{fault}");
+        assert!(
+            matches!(Client::details(None, &store), Err(Error::Storage)),
+            "{fault}"
+        );
         assert!(
             matches!(binding(&store, true), Err(Error::Storage)),
             "{fault}"
