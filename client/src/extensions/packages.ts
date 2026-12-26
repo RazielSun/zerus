@@ -1,3 +1,4 @@
+import type { SafetyJournal } from "./incidentDecisions";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { batch, createSignal, onCleanup, onMount } from "solid-js";
@@ -37,7 +38,7 @@ export interface InstalledPackage extends PackagePreview {
   incompatible?: SlotMismatch & { wasEnabled: boolean };
   rollbackIncompatible?: SlotMismatch;
 }
-export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
+export interface PackageSnapshot { revision: number; packages: InstalledPackage[]; incidents?: SafetyJournal }
 export type RepositoryProof = {
   text: string; publicKey: string; repository: true; repositorySource: string; repositorySaved: boolean;
 } & ({ repositoryMirror?: never; repositoryRevision?: never } |
@@ -167,6 +168,18 @@ export function checkPreview(value: PackagePreview) {
 function checkSnapshot(value: PackageSnapshot) {
   if (!Number.isSafeInteger(value?.revision) || value.revision < 0 ||
       !Array.isArray(value.packages) || value.packages.length > MAX_INSTALLED_PACKAGES) throw "storage";
+  if ("incidents" in value) {
+    const j = value.incidents;
+    const time = (t: number) => Number.isSafeInteger(t) && t > 0 && t <= 253402300799;
+    if (!j || !time(j.checkedAt) || !time(j.issuedAt) || !time(j.expiresAt) ||
+        j.issuedAt > j.checkedAt || j.checkedAt >= j.expiresAt ||
+        !Array.isArray(j.events) || !j.events.length || j.events.length > 128 ||
+        j.events.some(row => !row || !time(row.at) || !validPublisherSequence(row.case) ||
+          !validPackageId(row.id) || !validPublisherKey(row.digest) || typeof row.version !== "string" ||
+          !/^[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}$/.test(row.version) ||
+          (row.action === "block" ? !["safety", "privacy", "integrity"].includes(row.reason) :
+            row.action !== "clear" || !["false-alarm", "resolved"].includes(row.reason)))) throw "storage";
+  }
   const seen = new Set<string>();
   for (const item of value.packages) {
     const { id } = checkPreview(item).manifest;

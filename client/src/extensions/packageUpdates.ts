@@ -1,3 +1,4 @@
+import { blockedCopy, safetyBlock } from "./incidentDecisions";
 import { catalogBlockReason, withdrawalMatches, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "./catalogFile";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
 import type { InstalledPackage, PackageSnapshot } from "./packages";
@@ -14,7 +15,7 @@ export type Update = {
   source?: CatalogFile;
   withdrawn: boolean;
 } & (
-  | { entry: Listing; unavailable?: never; reason: ReturnType<typeof catalogBlockReason> | "conflict";
+  | { entry: Listing; unavailable?: never; reason: ReturnType<typeof catalogBlockReason> | "conflict" | "safety";
       key: string; added: string[]; removed: string[] }
   | { entry?: never; unavailable: UnavailablePackage; reason: "api"; key?: never }
 );
@@ -38,7 +39,7 @@ export function packageUpdates(snapshot: PackageSnapshot | undefined, file?: Cat
   if (!snapshot) return [];
   const result: Update[] = [];
   const byId = new Map(snapshot.packages.map(p => [p.manifest.id, p]));
-  const warned = (p: InstalledPackage) => !!p.advisories?.some(n => n.digest === p.digest) ||
+  const warned = (p: InstalledPackage) => !!blockedCopy(snapshot.incidents, p) || !!p.advisories?.some(n => n.digest === p.digest) ||
     !!file?.withdrawn.some(w => withdrawalMatches(w, p));
   function offer(entry: Listing, source?: CatalogFile) {
     const current = byId.get(entry.reference.id);
@@ -46,7 +47,7 @@ export function packageUpdates(snapshot: PackageSnapshot | undefined, file?: Cat
     const comparison = comparePackage(entry.reference, snapshot);
     const conflict = comparison.status === "permissions" || comparison.status === "different";
     if (comparison.status !== "older" && !conflict) return;
-    const reason = catalogBlockReason(entry, current) ?? (conflict ? "conflict" : undefined);
+    const reason = safetyBlock(snapshot?.incidents, entry.reference) ? "safety" : catalogBlockReason(entry, current) ?? (conflict ? "conflict" : undefined);
     const before = current.manifest.permissions, after = entry.reference.permissions;
     result.push({
       current, source, entry, reason, key: keyFor(entry, current), version: entry.reference.version,

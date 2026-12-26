@@ -151,6 +151,49 @@ class Delivery(unittest.TestCase):
             publish.run(self.repo, self.args)
         self.assertEqual(self.calls.count("sign"), 1)
 
+    def qualify(self):
+        import test_qualification
+        record = test_qualification.sample()
+        record.update(main=self.main, catalogSha256=self.args.expect_sha256,
+                      publisherKey=self.args.key, sequence=self.args.sequence,
+                      issuedAt=self.args.issued_at, expiresAt=self.args.expires_at)
+        path = self.args.evidence.parent / "review.json"
+        path.write_text(json.dumps(record))
+        self.args.public_qualification = path
+        self.args.expect_qualification_sha256 = publish.digest(path.read_bytes())
+        return path
+
+    def test_public_release_pins_pilot_evidence(self):
+        self.qualify()
+        outcome = publish.run(self.repo, self.args)
+        self.assertEqual(outcome["qualificationSha256"], self.args.expect_qualification_sha256)
+
+    def test_qualification_lost_after_signing_withholds_delivery(self):
+        path = self.qualify()
+        original = publish.verify_signed
+        def withdraw(*args):
+            original(*args)
+            path.write_text("{}")
+        with patch.object(publish, "verify_signed", withdraw):
+            with self.assertRaisesRegex(ValueError, "held"):
+                publish.run(self.repo, self.args)
+        self.assertEqual(self.calls, ["sign", "catalog"])
+        self.assertFalse((self.args.evidence / "publishing.json").exists())
+
+    def test_approval_lost_while_syncing_intent_withholds_delivery(self):
+        path = self.qualify()
+        original = publish.store
+
+        def withdraw(target, content):
+            original(target, content)
+            if target.name == "publishing.json":
+                path.write_text("{}")
+
+        with patch.object(publish, "store", withdraw), patch.object(publish, "send") as send:
+            with self.assertRaisesRegex(ValueError, "held"):
+                publish.run(self.repo, self.args)
+            send.assert_not_called()
+
     def test_uploader(self):
         self.args.directory = None
         self.args.publisher = Path(sys.executable)

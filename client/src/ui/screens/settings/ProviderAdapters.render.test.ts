@@ -7,6 +7,8 @@ import * as accounts from "../../../store/accounts";
 import { agentPreviews } from "../../../store/agyPreview";
 import * as preferences from "../../../store/settings";
 import { page, setPage } from "../../../store/ui";
+import { emptyAccounts, type AccountHost } from "../../../types";
+import { adapterSupport } from "./ProviderHosts";
 import { ProviderAdapters, providerRequirements, providerSummary } from "./ProviderAdapters";
 import { openSettings } from "./sections";
 
@@ -18,6 +20,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   document.body.replaceChildren();
+  accounts.setAccountsPage(emptyAccounts());
   setPage("sessions");
 });
 
@@ -115,4 +118,52 @@ it("keeps unavailable preferences distinct from a visible launcher", async () =>
   expect(visibility.getAttribute("aria-checked")).toBe("false");
   open("codex");
   expect(row("codex").querySelector(".adapter-info")).not.toBeNull();
+});
+
+it("compares the selected CLI's advertised slots independently of its program and sign-in", async () => {
+  await preferences.settingsReady;
+  const load = vi.spyOn(accounts, "loadAccounts");
+  const loadFilters = vi.spyOn(accounts, "loadAccountFilters");
+  const version = { major: 1, minor: 0 };
+  const current: AccountHost = {
+    computer: "", name: "workstation", label: "Workstation", online: true,
+    provider_status: { reported: true, stale: false, providers: {
+      agy: { installed: true, enabled: true, blocked: false, sign_in: "ready",
+        catalog: ["machine_file", 1700000000], contracts: {
+          catalog: { major: 1, minor: 2 }, defaults: version, launch: version, history: version,
+        } },
+      opencode: { installed: true, blocked: false, catalog: ["cache", 1700000000],
+        contracts: { binding: version, catalog: { major: 1, minor: 2 } } },
+    } },
+  };
+  const peer: AccountHost = {
+    computer: "studio", name: "studio", label: "Studio", online: false,
+    provider_status: { reported: false, stale: true, providers: {
+      agy: { installed: false, enabled: false, blocked: false, sign_in: "ready" },
+    } },
+  };
+  accounts.setAccountsPage({ ...emptyAccounts(), hosts: [current, peer] });
+  const change = mount();
+  open("agy");
+  const panel = row("agy").querySelector<HTMLElement>(".adapter-hosts")!;
+  expect(panel.textContent).toContain("All required features reported");
+  expect(panel.textContent).toContain("Machine cache file modified");
+  expect(panel.textContent).toContain("Signed in");
+  const select = panel.querySelector<HTMLButtonElement>(".set-select")!;
+  select.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  expect(panel.textContent).toContain("Not installed");
+  expect(panel.textContent).toContain("Preview disabled");
+  expect(panel.textContent).toContain("Current status unavailable");
+  expect(panel.textContent).not.toContain("Signed in");
+  expect(panel.textContent).not.toContain("Machine cache file modified");
+  accounts.setAccountsPage({ ...emptyAccounts(), hosts: [current] });
+  expect(panel.textContent).toContain("Choose a computer to see its setup.");
+  open("opencode");
+  expect(row("opencode").textContent).toContain("Different adapter capabilities");
+  expect(row("opencode").textContent).toContain("Last known catalog from");
+  expect(adapterSupport(providerAdapters[0], current)).toBe("Adapter not available");
+  expect(adapterSupport(providerAdapters[0], peer)).toBe("Not reported");
+  expect(change).not.toHaveBeenCalled();
+  expect(load).not.toHaveBeenCalled();
+  expect(loadFilters).not.toHaveBeenCalled();
 });

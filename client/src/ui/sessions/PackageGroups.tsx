@@ -1,33 +1,15 @@
 import { createMemo, For, Show } from "solid-js";
 import { ACTIVITY_WINDOW_LIMIT, type ActivityHistogram } from "../../extensions/activityBreakdown";
-import { validActivityRules } from "../../extensions/activityRules";
-import { activityDisplayNames, toolFailureExplanation } from "../../extensions/inspectorSlots";
+import { TOOL_FAILURE_RATE_MINOR, validActivityRules } from "../../extensions/activityRules";
+import { toolFailureExplanation } from "../../extensions/inspectorSlots";
 import { planCards } from "../../extensions/layouts";
 import { activePackages } from "../../extensions/packages";
-import { tr, uiLanguage } from "../../i18n";
+import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
 import { InspectorCard } from "./InspectorCard";
 import { activitySource, RetainedActivity, type HistoryInput } from "./RetainedActivity";
+import { ToolOutcomes } from "./RetainedCounts";
 import { counters, Sources, type CardInput } from "./SessionPackageCards";
-
-// Only the two host-defined outcomes participate. Never infer their meaning
-// from author-defined group names, ordering, or retained history counts.
-function ToolOutcomes(props: { histogram: ActivityHistogram }) {
-  const successful = () => props.histogram.byKind.get("PostToolUse") ?? 0;
-  const failed = () => props.histogram.byKind.get("PostToolUseFailure") ?? 0;
-  const percent = createMemo(() => new Intl.NumberFormat(uiLanguage(), {
-    style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
-  }));
-  const rate = () => {
-    const total = successful() + failed();
-    return total ? percent().format(Math.round(failed() * 1000 / total) / 1000) : tr("Unavailable");
-  };
-  return <dl class="ipkg-counts ipkg-outcomes tabular">
-    <div><dt>{tr(activityDisplayNames.percentage)}</dt><dd>{rate()}</dd></div>
-    <div><dt>{tr("Successful tool calls")}</dt><dd>{successful()}</dd></div>
-    <div><dt>{tr("Failed tool calls")}</dt><dd>{failed()}</dd></div>
-  </dl>;
-}
 
 // Each package defines its own partition. Never merge equally named groups
 // from different packages or add their totals together.
@@ -46,7 +28,7 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
   const { current, choose, history } = activitySource(props, choices, "groups");
   const rate = () => current()?.rules.display === "percentage";
   const live = () => (counts()?.total || rate()) ? counts() : undefined;
-  const available = () => live() || history() ||
+  const available = () => live() || history() || props.remote ||
     (counts() && choices().some(c => c.rules.display === "percentage"));
 
   const groupCount = (kinds: string[]) => kinds.reduce((n, kind) => n + (counts()?.byKind.get(kind) ?? 0), 0);
@@ -75,7 +57,8 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
               </div>;
             }}</For>
           </dl>}>
-            <ToolOutcomes histogram={histogram()} />
+            <ToolOutcomes successful={histogram().byKind.get("PostToolUse") ?? 0}
+              failed={histogram().byKind.get("PostToolUseFailure") ?? 0} />
           </Show>
           <div class="ipkg-window">{tr("Matched %1 of %2 events in this window", matched() ?? 0, histogram().total)}
             <Show when={histogram().truncated}> <span class="warn">{tr("Last %1 entries only", ACTIVITY_WINDOW_LIMIT)}</span></Show>
@@ -88,6 +71,7 @@ export function PackageGroups(props: CardInput<ActivityHistogram> & HistoryInput
           <div><bdi>{group.id}</bdi><code>{group.kinds.join(", ")}</code></div>
         }</For>
         <p>{rate() ? tr(toolFailureExplanation) : tr("Only selected kinds appear in groups. Bars use all counted events as the scale.")}</p>
+        <Show when={rate()}><p>{tr("Tool failure rate requires Inspector API 1.%1 or later.", TOOL_FAILURE_RATE_MINOR)}</p></Show>
       </details>
       <RetainedActivity source={history()} remote={props.remote} kind="groups" />
     </InspectorCard>

@@ -475,7 +475,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
                 row["install_reason"] = json!(reason);
             }
             let models = crate::state::opencode::catalog(None);
-            for key in ["model_options", "model_options_truncated", "providers", "providers_truncated", "settings_model", "catalog_state", "catalog_reason", "catalog_at"] {
+            for key in ["model_options", "model_options_truncated", "providers", "providers_truncated", "settings_model", "catalog_state", "catalog_reason", "catalog_at", "model_catalog_source"] {
                 row[key] = models[key].clone();
             }
             row
@@ -508,6 +508,9 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
             "permission_mode_supported": true,
             "native_login_supported": true,
         });
+        if let Some(at) = agy_catalog::cache_modified(config) {
+            row["model_cache_modified"] = json!(at);
+        }
         if let Some(path) = executable {
             row["executable"] = json!(path);
         }
@@ -559,6 +562,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"claude_key_copy":true,"permission_scope_supported":true,"marks_supported":true});
     if only.is_none() {
         result["agent_setup"] = json!(agents);
+        result["provider_adapters"] = crate::state::provider_inventory::report();
     }
     priority::describe(&mut result, only.is_none());
     Ok(result)

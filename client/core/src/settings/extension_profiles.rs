@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::sync::PoisonError;
 
 mod portable;
+pub use portable::ExtensionPackageRef;
 
 pub(super) const LIST: &str = "client/extensionProfiles";
 pub(super) const WITH_PACKAGES: &str = "client/extensionProfilesWithPackages";

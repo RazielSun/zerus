@@ -99,14 +99,18 @@ pub(super) fn local(path: &OsStr, directory: bool) -> Result<PathBuf, Value> {
 }
 
 pub(super) fn read(path: &Path) -> Option<String> {
+    read_bounded(path, MAX_CATALOG_BYTES)
+}
+
+pub(super) fn read_bounded(path: &Path, limit: usize) -> Option<String> {
     let file = platform::no_follow(OpenOptions::new().read(true))
         .open(path)
         .ok()?;
     let info = file.metadata().ok()?;
-    if !info.is_file() || linked(&info) || info.len() > MAX_CATALOG_BYTES as u64 {
+    if !info.is_file() || linked(&info) || info.len() > limit as u64 {
         return None;
     }
-    input::read(file, MAX_CATALOG_BYTES).ok()
+    input::read(file, limit).ok()
 }
 
 fn checked(

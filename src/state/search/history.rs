@@ -61,7 +61,6 @@ pub(super) fn get(agent: &str) -> Option<&'static Decoder> {
     BUILTINS.iter().find(|entry| entry.provider.matches(agent))
 }
 
-#[cfg(test)]
 pub(in crate::state) fn registered() -> impl Iterator<Item = Provider> {
     BUILTINS.iter().map(|entry| entry.provider)
 }

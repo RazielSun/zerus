@@ -15,6 +15,7 @@ export type Report = {
   partial: boolean;
   groups?: Record<string, number>;
   ungrouped?: number;
+  outcomes?: { successful: number; failed: number };
   breakdown?: Omit<ActivityBreakdown, "truncated">;
 };
 
@@ -28,6 +29,7 @@ export type RetainedSource = {
   revision: number;
   digest: string;
   groups?: string[];
+  outcomes?: { successful: string; failed: string };
   breakdown: boolean;
 };
 
@@ -41,6 +43,7 @@ function source(selection: RetainedSelection, id: string): RetainedSource | unde
       item?.source !== "local" || !item.enabled || !/^[a-f0-9]{64}$/.test(item.digest)) return;
   const { manifest, digest } = item;
   let groups: string[] | undefined, breakdown = false;
+  let outcomes: RetainedSource["outcomes"];
   for (const c of manifest.contributes) {
     if (c.query !== "activity.groups/1" && c.query !== "activity.breakdown/1") continue;
     if (c.slot !== "session.inspector/1" || c.scope !== "selection" ||
@@ -48,12 +51,20 @@ function source(selection: RetainedSelection, id: string): RetainedSource | unde
     if (c.query === "activity.groups/1") {
       if (groups || !validActivityRules(c.rules) || !manifest.permissions.includes("activity.groups.render/1")) return;
       groups = c.rules.groups.map(group => group.id);
+      if (c.rules.display === "percentage") {
+        // The validator requires exactly these two singleton event groups.
+        // An author's names and declaration order carry no meaning.
+        const successful = c.rules.groups.find(g => g.kinds[0] === "PostToolUse");
+        const failed = c.rules.groups.find(g => g.kinds[0] === "PostToolUseFailure");
+        if (!successful || !failed) return;
+        outcomes = { successful: successful.id, failed: failed.id };
+      }
     } else {
       if (breakdown || !manifest.permissions.includes("activity.breakdown.render/1")) return;
       breakdown = true;
     }
   }
-  if (groups || breakdown) return { selection, id, revision: snapshot.revision, digest, groups, breakdown };
+  if (groups || breakdown) return { selection, id, revision: snapshot.revision, digest, groups, outcomes, breakdown };
 }
 
 const base = ["schema", "scope", "package_digest", "rows", "malformed", "oversized", "excluded", "partial"];
@@ -102,6 +113,13 @@ export function retainedCounts(target: RetainedSource, page: unknown, extra: rea
     totals.groups = add(target.groups, page.groups, valid - page.ungrouped, prev?.groups);
     if (!totals.groups) return;
     totals.ungrouped = (prev?.ungrouped ?? 0) + page.ungrouped;
+    if (target.outcomes) {
+      // Recompute from the verified cumulative totals. Never average pages.
+      totals.outcomes = {
+        successful: totals.groups[target.outcomes.successful],
+        failed: totals.groups[target.outcomes.failed],
+      };
+    }
   }
   if (target.breakdown) {
     totals.breakdown = add(categories, page.breakdown, valid, prev?.breakdown);

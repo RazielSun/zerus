@@ -173,6 +173,12 @@ fn confirms(request: &Value, reply: &Value) -> bool {
     {
         return false;
     }
+    if matches!(
+        request["action"].as_str(),
+        Some("incidents" | "incidentstatus")
+    ) {
+        return super::incidents::confirms(request, reply);
+    }
     if request["action"] == "list" {
         return true;
     }
@@ -208,7 +214,10 @@ fn confirms(request: &Value, reply: &Value) -> bool {
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<Value> {
-    let value = request(args)?;
+    dispatch(request(args)?)
+}
+
+pub(super) fn dispatch(value: Value) -> Result<Value> {
     let program = desktop();
     #[cfg(windows)]
     let portable = if program.is_err() {
@@ -267,6 +276,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Value> {
             let hint = match error {
                 "stale" => "Run installed and review the current revision, version and digest.",
                 "publisher" => "Check the trusted publisher key and signed edition. Never replace a different publisher.",
+                "blocked" => "This exact copy is blocked by a safety decision. Read incidents status and choose a different release.",
                 "withdrawn" => "This copy was withdrawn. Choose a safe update or review the notice in Zerus.",
                 "sequence" | "version" => "Use a newer package version and, for signed updates, a newer edition.",
                 "expired" => "Request a current signed edition.",

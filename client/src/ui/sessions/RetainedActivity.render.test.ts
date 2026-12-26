@@ -4,6 +4,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import groups from "../../extensions/examples/activity-groups.json";
 import activity from "../../extensions/examples/activity.json";
+import outcomes from "../../../../crates/extension-contract/examples/tool-outcomes.json";
 import * as extensions from "../../extensions/packages";
 import { chooseDropdown, dropdownOptions } from "../../perf/dropdown";
 import { settingsReady } from "../../store/settings";
@@ -194,4 +195,58 @@ it("limits remote sessions to visible counts even if handed a matching local ide
   setRemote(true);
   expect(section()).toBeNull();
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each(["breakdown", "groups"] as const)("explains where to count an empty remote %s without opening the journal", kind => {
+  const manifest = (kind === "breakdown" ? activity : groups) as extensions.PackageManifest;
+  const invoke = install(manifest);
+  const props = { sources: [manifest.id], selection, remote: true, read: () => undefined };
+  dispose = render(() => kind === "breakdown"
+    ? createComponent(PackageActivity, props) : createComponent(PackageGroups, props), host);
+  expect(host.textContent).toContain("on the computer where it runs");
+  expect(host.querySelector(".ipkg-job, .ipkg-retained")).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("derives retained failure rates from verified cumulative outcomes, separate from the live window", async () => {
+  const manifest = structuredClone(outcomes);
+  // Neither package-defined names nor ordering decide which group failed.
+  manifest.contributes[0].rules.groups = [
+    { id: "successes", kinds: ["PostToolUseFailure"] },
+    { id: "failures", kinds: ["PostToolUse"] },
+  ];
+  const invoke = install(manifest as extensions.PackageManifest);
+  dispose = render(() => createComponent(PackageGroups, {
+    sources: [manifest.id], selection,
+    read: () => ({ byKind: new Map([["PostToolUse", 2]]), total: 2, truncated: false }),
+  }), host);
+  const live = () => host.querySelector(".ipkg-outcomes dd")?.textContent;
+  expect(live()).toBe("0.0%");
+  expect(host.textContent).toContain("Inspector API 1.3");
+  section().open = true;
+  invoke.mockResolvedValueOnce({ ...first, rows: 11, groups: { successes: 2, failures: 0 }, ungrouped: 2 });
+  count().click();
+  await vi.waitFor(() => expect(values()).toEqual(["100.0%", "0", "2"]));
+  invoke.mockResolvedValueOnce({
+    ...first, rows: 9, malformed: 0, oversized: 0, excluded: 0, partial: false,
+    checkpoint: null, groups: { successes: 0, failures: 7 }, ungrouped: 2,
+  });
+  count().click();
+  await vi.waitFor(() => expect(values()).toEqual(["22.2%", "7", "2"]));
+  expect(section().textContent).toContain("excluded from the rate: 4");
+  expect(section().textContent).toContain("Inherited entries excluded: 4");
+  expect(section().textContent).toContain("Invalid entries: 1, too large: 2");
+  const job = host.querySelector<HTMLDetailsElement>(".ipkg-job")!;
+  job.open = true;
+  invoke.mockResolvedValueOnce({
+    schema: 2, scope: "retained_activity", package_digest: digest, partial: true,
+    malformed: 1, oversized: 2, excluded: 4, pages: 1, rows: 12,
+    status: "complete", token: "a".repeat(64), reason: null,
+    groups: { successes: 0, failures: 0 }, ungrouped: 5,
+  });
+  job.querySelector("button")!.click();
+  await vi.waitFor(() => expect(job.querySelector("dd")?.textContent).toBe("No data"));
+  expect(live()).toBe("0.0%");
+  expect(values()).toEqual(["22.2%", "7", "2"]);
+  expect(invoke).toHaveBeenCalledTimes(3);
 });

@@ -37,7 +37,7 @@ fn commands_bind_the_current_revision_and_digest_and_install_disabled() {
         result["packages"][0],
         json!({
             "id":NAME,"version":"0.1.0","digest":digest,"enabled":false,
-            "compatible":true,"withdrawn":false,"permissions":sample()["permissions"]
+            "compatible":true,"withdrawn":false,"blocked":false,"rollbackBlocked":false,"permissions":sample()["permissions"]
         })
     );
     assert_eq!(send(&dir, offer.clone()), Err(Error::Stale));
@@ -179,5 +179,131 @@ fn requests_are_bounded_and_fail_closed_without_echoing_input() {
         send(Path::new("relative"), json!({"action":"list"})),
         Err(Error::Storage)
     );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+fn journal(pin: &str, issued: u64, clear: bool, revision: u64, reviewer: u8) -> Value {
+    use ed25519_dalek::{Signer, SigningKey};
+    use zerus_extension_contract::incidents::Bulletin;
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    let operator = SigningKey::from_bytes(&[5; 32]);
+    let review = SigningKey::from_bytes(&[reviewer; 32]);
+    let op = hex(operator.verifying_key().as_bytes());
+    let re = hex(review.verifying_key().as_bytes());
+    let event = json!({"at":1000,"case":7,"id":ID,"version":"0.1.0","digest":pin,"action":"block","reason":"privacy"});
+    let mut events = vec![event.clone()];
+    if clear {
+        let mut next = event;
+        next["reason"] = json!("false-alarm");
+        next["action"] = json!("clear");
+        next["at"] = json!(1001);
+        events.push(next);
+    }
+    let bulletin = json!({"schema":1,"issuedAt":issued,"expiresAt":issued+3600,"events":events});
+    let bytes = Bulletin::parse(&bulletin.to_string())
+        .unwrap()
+        .signing_bytes(&op, &re)
+        .unwrap();
+    let text =
+        json!({"bulletin":bulletin,"operatorSignature":hex(&operator.sign(&bytes).to_bytes()),
+        "reviewerSignature":hex(&review.sign(&bytes).to_bytes())})
+        .to_string();
+    json!({"action":"incidents","revision":revision,"apply":true,"text":text,"sha256":storage::checksum(text.as_bytes()),"operator":op,"reviewer":re})
+}
+
+#[test]
+fn emergency_hold_arriving_during_review_protects_install_enable_update_and_rollback() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path();
+    let store = Packages::new(path, false);
+    let pin = Preview::parse(EXAMPLE).unwrap().digest;
+    let at = now() - 60;
+    let install = package(EXAMPLE, 0, None);
+    let mut req = journal(&pin, at, false, 0, 9);
+    req["apply"] = json!(false);
+    assert_eq!(send(path, req.clone()).unwrap()["mode"], "review");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    req["apply"] = json!(true);
+    send(path, req.clone()).unwrap();
+    assert_eq!(send(path, install), Err(Error::Stale));
+    assert_eq!(send(path, package(EXAMPLE, 1, None)), Err(Error::Blocked));
+    assert_eq!(send(path, req), Err(Error::Stale));
+    assert_eq!(
+        send(path, journal(&pin, at, false, 1, 9)),
+        Err(Error::Sequence)
+    );
+    assert_eq!(
+        send(path, journal(&pin, at + 1, true, 1, 8)),
+        Err(Error::Publisher)
+    );
+    assert_eq!(
+        send(path, journal(&"b".repeat(64), at + 1, false, 1, 9)),
+        Err(Error::Sequence)
+    );
+    let clear = journal(&pin, at + 1, true, 1, 9);
+    send(path, clear).unwrap();
+    send(path, package(EXAMPLE, 2, None)).unwrap();
+    change(&store, control("enable", 3, &pin)).unwrap();
+
+    let other = TempDir::new().unwrap();
+    let path = other.path();
+    let store = Packages::new(path, false);
+    change(&store, package(EXAMPLE, 0, None)).unwrap();
+    change(&store, control("enable", 1, &pin)).unwrap();
+    let response = send(path, journal(&pin, at, false, 2, 9)).unwrap();
+    assert_eq!(response["packages"][0]["blocked"], true);
+    assert_eq!(response["packages"][0]["enabled"], true);
+    change(&store, control("disable", 3, &pin)).unwrap();
+    assert_eq!(
+        change(&store, control("enable", 4, &pin)),
+        Err(Error::Blocked)
+    );
+    let fixed = EXAMPLE.replace("0.1.0", "0.1.1");
+    let report = send(path, package(&fixed, 4, Some(&pin))).unwrap();
+    assert_eq!(report["packages"][0]["rollbackBlocked"], true);
+    let updated = Preview::parse(&fixed).unwrap().digest;
+    let reopened = Packages::new(path, false);
+    assert_eq!(
+        change(&reopened, control("rollback", 5, &updated)),
+        Err(Error::Blocked)
+    );
+    change(&reopened, control("remove", 5, &updated)).unwrap();
+    let older = EXAMPLE.replace("0.1.0", "0.0.9");
+    let old = Preview::parse(&older).unwrap().digest;
+    change(&reopened, package(&older, 6, None)).unwrap();
+    assert_eq!(
+        send(path, package(EXAMPLE, 7, Some(&old))),
+        Err(Error::Blocked)
+    );
+    assert_eq!(
+        send(path, json!({"action":"incidentstatus"})).unwrap()["revision"],
+        7
+    );
+}
+
+#[test]
+fn invalid_authority_or_expired_admission_cannot_initialize_a_profile() {
+    let dir = TempDir::new().unwrap();
+    let pin = Preview::parse(EXAMPLE).unwrap().digest;
+    let at = now();
+    for time in [at - 7200, at + 7200] {
+        assert_eq!(
+            send(dir.path(), journal(&pin, time, false, 0, 7)),
+            Err(Error::Expired)
+        );
+    }
+    let mut req = journal(&pin, at, false, 0, 7);
+    req["reviewer"] = req["operator"].clone();
+    assert_eq!(send(dir.path(), req), Err(Error::Publisher));
+    let mut req = journal(&pin, at, false, 0, 7);
+    let text = req["text"]
+        .as_str()
+        .unwrap()
+        .replace("privacy", "integrity");
+    req["sha256"] = json!(storage::checksum(text.as_bytes()));
+    req["text"] = json!(text);
+    assert_eq!(send(dir.path(), req), Err(Error::Publisher));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }

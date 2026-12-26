@@ -1,3 +1,4 @@
+import { safetyBlock } from "../../../extensions/incidentDecisions";
 import { For, Show, createMemo, type JSX } from "solid-js";
 import { catalogPackageTitle } from "../../../extensions/extensionCatalog";
 import type { ExtensionKit } from "../../../extensions/extensionKits";
@@ -121,7 +122,7 @@ export function ProfilePackages(props: {
                 {reason().wasEnabled && tr("Paused here. It will run on a compatible client unless you disable it.")}
               </p>
             }</Show>
-            <Show when={comparison().rollback}>
+            <Show when={comparison().rollback && !safetyBlock(packages.snapshot()?.incidents, reference)}>
               <p class="pp-rollback"><Icon name="rotate-ccw" size={13} />{tr("An exact match is available for rollback.")}</p>
             </Show>
             <details class="pp-details">

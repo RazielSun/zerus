@@ -12,9 +12,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::Duration;
 
 mod history;
-pub(super) use history::transcript_row;
-#[cfg(test)]
-pub(super) use history::registered as registered_history;
+pub(super) use history::{registered as registered_history, transcript_row};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;

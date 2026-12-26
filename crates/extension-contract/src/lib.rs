@@ -12,6 +12,7 @@ mod activity;
 mod catalog;
 mod contracts;
 mod edition;
+pub mod incidents;
 mod index;
 mod signed;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};

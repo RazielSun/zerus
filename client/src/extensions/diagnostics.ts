@@ -11,6 +11,7 @@ function category(reason: unknown) {
     case "expired": case "clock": return "clock";
     case "incompatible": return "api";
     case "permissions": return "permissions";
+    case "blocked": return "blocked";
     case "withdrawn": return "withdrawn";
     case "publisher": case "delegation": case "sequence": case "metadata": return "publisher";
     case "changed": case "stale": case "version": return "changed";

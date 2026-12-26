@@ -54,7 +54,6 @@ const BUILTINS: &[Adapter] = &[
     },
 ];
 
-#[cfg(test)]
 pub(crate) fn registered() -> impl Iterator<Item = (Provider, crate::providers::ApiVersion)> {
     use crate::providers::ApiVersion;
     BUILTINS.iter().map(|adapter| {

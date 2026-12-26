@@ -383,10 +383,11 @@ Supply the same manifest on each continuation. Changing its fingerprint
 invalidates the checkpoint.
 
 The [tool outcomes example](../crates/extension-contract/examples/tool-outcomes.json)
-uses inspector 1.3 to show the failure percentage for the live window.
-Retained reports still return additive group counts. To compute the share
-across several pages of a single verified report, sum both outcome groups
-separately, then divide the failure total by the sum of both totals.
+uses Inspector API 1.3 to show the failure percentage for each of the
+live, temporary and saved reports. The CLI returns additive group counts.
+To compute the share across several pages of a single verified report,
+sum both outcome groups separately, then divide the failure total by the
+sum of both totals.
 Exclude `ungrouped`. A zero denominator means the share is unavailable.
 Keep the coverage fields alongside the result.
 
@@ -443,12 +444,26 @@ event counters. It shares a worker lease with the original report in
 
 ### Desktop report controls
 
-The desktop probes the local CLI for `activity-package-jobs-v1`. Its
+The desktop probes the local CLI for `activity-package-jobs-v2`. Its
 schema 2 job requests always include the current `name`, `session_id`,
-`package_json` and a `view` object containing `run_id` and
+`package_json` and a `view` object containing `independent: true`, `run_id` and
 `conversation_id`. The bridge resolves the enabled manifest by ID,
 revision and fingerprint on the host. The renderer cannot supply
 `package_json`, a CLI route, `max_pages` or `job_id`.
+
+The owner reserves up to 16 independent desktop reports in
+`report-0.json` through `report-15.json`. Both Activity cards of one
+package share a report for the same selection and manifest fingerprint.
+Under the control lock, the owner checks the numbered files and any
+matching pinned `package.json` left by an earlier desktop. It continues
+the latter in place. Other legacy jobs remain separate. Omitting
+`independent` preserves the original v1 behavior.
+
+An empty slot is preferred over any replacement. When all slots are
+occupied, the owner offers a completed or invalid report first, then a
+paused report, then a potentially interrupted one. No report is evicted
+automatically. Every job shares the worker lease. Per-slot leases keep
+an interrupted job from appearing active when another job starts.
 
 | Action | `view.expected` | Allowed result |
 |---|---|---|
@@ -471,6 +486,9 @@ end of that invocation. A resumed worker has a new attempt ID. Desktop
 commands distinguish busy (exit 75) and stale (exit 76) without reading
 human diagnostics. After an uncertain response, inspect again before
 making another choice. Never automatically repeat a mutation.
+
+See [Activity extensions](activity-extensions.md) for coverage, source
+selection and cancellation when the package grant changes.
 
 ## CLI and mobile read contracts
 

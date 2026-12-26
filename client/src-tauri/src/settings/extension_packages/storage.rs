@@ -12,6 +12,9 @@ use zerus_client_core::fsx;
 
 mod watch;
 
+// An enrolled policy has its own budget. Legacy stores keep their original cap.
+const STORE_LIMIT: usize = LIMIT + zerus_extension_contract::incidents::MAX_INCIDENT_BYTES + 512;
+
 #[derive(Clone)]
 pub struct Packages {
     path: PathBuf,
@@ -128,6 +131,9 @@ impl Snapshot {
         if self.packages.len() > MAX_PACKAGES || !(1..=MAX_REVISION).contains(&self.revision) {
             return Err(Error::Storage);
         }
+        if let Some(policy) = &self.incidents {
+            policy.validate()?;
+        }
         let mut ids = BTreeSet::new();
         for package in &self.packages {
             package.check_advisories()?;
@@ -165,13 +171,19 @@ impl Snapshot {
     }
 
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
-        let disk = Disk {
+        let mut disk = Disk {
             schema: 1,
             snapshot: self.clone(),
             checksum: checksum(&serde_json::to_vec(self).map_err(|_| Error::Storage)?),
         };
         let bytes = serde_json::to_vec(&disk).map_err(|_| Error::Storage)?;
-        if bytes.len() > LIMIT {
+        // Never let packages consume space reserved for future decisions.
+        // The checksum covers the full file and has fixed encoded length.
+        if bytes.len() > STORE_LIMIT
+            || (bytes.len() > LIMIT
+                && (disk.snapshot.incidents.take().is_none()
+                    || serde_json::to_vec(&disk).map_err(|_| Error::Storage)?.len() > LIMIT))
+        {
             return Err(Error::Limit);
         }
         Ok(bytes)
@@ -280,7 +292,7 @@ impl Packages {
     }
 
     fn document(&self) -> Result<(Snapshot, Head)> {
-        let Some(bytes) = load(&self.path, LIMIT)? else {
+        let Some(bytes) = load(&self.path, STORE_LIMIT)? else {
             return Ok((Snapshot::default(), Head::new(0, &[])));
         };
         let disk: Disk = serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?;
@@ -328,6 +340,12 @@ impl Packages {
             return Err(Error::Storage);
         }
         Ok(Some(record))
+    }
+
+    // A cheap cancellation signal only. Never grants access or substitutes
+    // for the locked full checks before and after a retained Activity read.
+    pub(super) fn watch_revision(&self, revision: u64) -> bool {
+        matches!(self.checkpoint(), Ok(Some(Checkpoint::Stable(head))) if head.revision == revision)
     }
 
     fn save(&self, record: Checkpoint) -> Result<()> {
@@ -424,9 +442,36 @@ impl Packages {
             super::repository::recheck(self, source, saved, managed)
         })?;
         // Never hold the package mutex during network I/O.
+        self.commit(
+            |snapshot| snapshot.apply(change, publisher),
+            |_| {
+                if let Some(review) = &review {
+                    review.authorize_commit().map_err(|_| Error::Repository)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub(super) fn apply_policy(
+        &self,
+        revision: u64,
+        policy: super::incidents::Policy,
+    ) -> Result<Snapshot> {
+        self.commit(
+            |s| s.admit(revision, policy),
+            |s| s.incidents.as_ref().ok_or(Error::Storage)?.check_time(),
+        )
+    }
+
+    fn commit(
+        &self,
+        apply: impl FnOnce(&mut Snapshot) -> Result<()>,
+        authorize: impl FnOnce(&Snapshot) -> Result<()>,
+    ) -> Result<Snapshot> {
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         let (lock, mut snapshot, before) = self.open()?;
-        snapshot.apply(change, publisher)?;
+        apply(&mut snapshot)?;
         let bytes = snapshot.encode()?;
         let after = Head::new(snapshot.revision, &bytes);
         // Validate first. If another initializer won, start over from a fresh read.
@@ -434,9 +479,7 @@ impl Packages {
             Some(lock) => lock,
             None => self.writer(true)?.ok_or(Error::Storage)?,
         };
-        if let Some(review) = &review {
-            review.authorize_commit().map_err(|_| Error::Repository)?;
-        }
+        authorize(&snapshot)?;
         self.save(Checkpoint::Prepared {
             before,
             after: after.clone(),
@@ -453,6 +496,7 @@ mod checkpoint_tests {
 
     fn document(revision: u64) -> (Head, Vec<u8>) {
         let bytes = Snapshot {
+            incidents: None,
             revision,
             packages: vec![],
         }

@@ -2,6 +2,7 @@
 //! same verified writer. Applying JSON never invokes a provider or task.
 mod advisories;
 mod compatibility;
+mod incidents;
 mod kit;
 mod operation;
 mod release;
@@ -37,6 +38,7 @@ pub enum Error {
     Permissions,
     Publisher,
     Withdrawn,
+    Blocked,
     Repository,
     Expired,
     Sequence,
@@ -70,6 +72,8 @@ impl From<ContractError> for Error {
 pub struct Snapshot {
     revision: u64,
     packages: Vec<Installed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incidents: Option<incidents::Policy>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -258,6 +262,23 @@ impl Snapshot {
             ) => None,
             _ => return Err(Error::Invalid),
         };
+        // Block only a new grant or a transition to these exact bytes.
+        // Removal, disabling and a safe replacement stay available.
+        let target = match change.action {
+            Action::Enable | Action::EnableUnwithdrawn => {
+                index.map(|i| (&self.packages[i].manifest, &self.packages[i].digest))
+            }
+            Action::Rollback => index.and_then(|i| {
+                self.packages[i]
+                    .previous
+                    .as_ref()
+                    .map(|p| (&p.manifest, &p.digest))
+            }),
+            _ => candidate.as_ref().map(|p| (&p.manifest, &p.digest)),
+        };
+        if target.is_some_and(|(manifest, digest)| self.blocked(manifest, digest)) {
+            return Err(Error::Blocked);
+        }
         // The file may expire between preview, verification and acquiring
         // the writer. Compare time and authority against the locked snapshot.
         let edition = publisher.as_ref().and_then(|p| p.edition.as_ref());

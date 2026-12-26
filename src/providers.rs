@@ -1,6 +1,6 @@
 //! Native account settings and argument adapters. Hosts access only their
 //! own capability. Other domains share the identity, not the operations.
-mod agy;
+pub(crate) mod agy;
 mod claude;
 mod codex;
 pub(crate) mod defaults;
@@ -21,16 +21,14 @@ fn adapter(agent: &str) -> Option<&'static Adapter> {
     BUILTINS.iter().find(|entry| entry.provider.matches(agent))
 }
 
-// Only the checked-in inventory needs explicit version numbers. The local
-// CLI still binds the actual Rust function types at compile time.
-#[cfg(test)]
+// Report the same contract floors to peers and the checked-in inventory.
+// The CLI binds the actual Rust function types at compile time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct ApiVersion {
     pub major: u16,
     pub minor: u16,
 }
 
-#[cfg(test)]
 impl ApiVersion {
     pub(crate) const V1_0: Self = Self { major: 1, minor: 0 };
     pub(crate) const V1_1: Self = Self { major: 1, minor: 1 };
@@ -38,7 +36,6 @@ impl ApiVersion {
     pub(crate) const V1_3: Self = Self { major: 1, minor: 3 };
 }
 
-#[cfg(test)]
 pub(crate) fn registered() -> impl Iterator<Item = (Provider, &'static str)> {
     BUILTINS.iter().flat_map(|entry| {
         [
@@ -80,7 +77,6 @@ impl Provider {
         self.0.strip_prefix("provider.") == Some(name)
     }
 
-    #[cfg(test)]
     pub(crate) fn id(self) -> &'static str {
         self.0
     }

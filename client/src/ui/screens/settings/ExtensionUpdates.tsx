@@ -1,3 +1,4 @@
+import { SafetyHistory, blockedMessage } from "./ExtensionSafety";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js";
 import type { CatalogFile } from "../../../extensions/catalogFile";
 import {
@@ -49,6 +50,7 @@ export function usePackageUpdates(file: Accessor<CatalogFile | undefined>) {
 
 function reason(item: Update) {
   switch (item.reason) {
+    case "safety": return blockedMessage();
     case "api": return mismatchLabel(item.unavailable);
     case "sequence": return tr("Use a signed edition higher than %1.", item.current.publisherSequence!);
     case "unsigned-local": return tr("A signed offer cannot replace an unsigned local copy.");
@@ -189,6 +191,7 @@ export function ExtensionUpdates(props: Props) {
         <Show when={failed() || !settingsAvailable()}>
           <p role="alert">{tr("Could not save your update choices. All package checks still apply.")}</p>
         </Show>
+        <SafetyHistory manage={props.manage} />
         <Show when={warnings().length}>
           <h4>{tr("Withdrawn versions on this computer")}</h4>
           <For each={warnings()}>{item =>

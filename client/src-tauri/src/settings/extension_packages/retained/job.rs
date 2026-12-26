@@ -41,7 +41,7 @@ impl Job {
     }
 
     pub(super) fn view(&self, request: &Request) -> Value {
-        let mut view = json!({"run_id":request.run_id,"conversation_id":request.conversation_id});
+        let mut view = json!({"run_id":request.run_id,"conversation_id":request.conversation_id,"independent":true});
         if let Self::Start(token) | Self::Pause(token) | Self::Resume(token) = self {
             view["expected"] = json!(token);
         }

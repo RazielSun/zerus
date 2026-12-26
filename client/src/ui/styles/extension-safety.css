@@ -1,0 +1,16 @@
+@layer components {
+  .extension-report pre {
+    padding: 10px 12px; margin-block: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
+    border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg);
+    color: var(--z-color-text); user-select: text;
+  }
+  .extension-report > div, .extension-report a {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .extension-report a { color: var(--z-color-accent); text-decoration: underline; }
+  .eu-panel .safety-warning, .extension-card .safety-warning { display: block; color: var(--z-color-warn); line-height: 1.5; }
+  .safety-history summary { cursor: pointer; min-height: 28px; }
+  .safety-log { max-height: 300px; overflow: auto; }
+  .safety-history article { display: grid; min-width: 0; gap: 4px; padding-block: 10px; border-top: 1px solid var(--z-color-card-border); }
+  .safety-history time, .safety-history code { font-size: var(--fs-sm); color: var(--z-color-text-2); user-select: text; }
+}

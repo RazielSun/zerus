@@ -1,5 +1,10 @@
 # Publish a reviewed extension catalog
 
+For a supervised public launch, follow [the pilot evidence
+checks](QUALIFICATION.md). Use `public_publish.py` and both qualification flags. Independent
+and private delivery continue to use the flow below.
+
+
 An authorized agent or operator can sign and deliver one merged release with
 `catalog/publish.py`. The command reads GitHub and Git, writes a private run
 record and calls the installed `hgs extension` tools. It leaves branches,

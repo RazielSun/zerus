@@ -1,3 +1,5 @@
+import { blockedCopy, safetyBlock } from "../../../extensions/incidentDecisions";
+import { blockedMessage, PrivateReport, SafetyWarning } from "./ExtensionSafety";
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { catalogBlockReason, type CatalogEdition, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
@@ -47,6 +49,7 @@ function message(error: unknown) {
     case "publisher": return tr("This package requires a signed catalog with its saved publisher key.");
     case "repository": return tr("The repository changed or could not be verified. Open it again before installing.");
     case "expired": return tr("This catalog has expired or is not valid yet. Check the computer clock or ask for a current edition.");
+    case "blocked": return blockedMessage();
     case "sequence": return tr("This package requires a newer signed edition.");
     case "incompatible": return tr("The package requests an unsupported API or feature.");
     case "version": return tr("Use a three-part version number higher than the installed version.");
@@ -191,6 +194,7 @@ function Details(props: {
       <summary><Icon name="chevron-right" />{tr("Package fingerprint")}</summary>
       <code dir="ltr">SHA-256 {props.item.digest}</code>
     </details>
+    <Show when={props.inCard}><PrivateReport item={props.item} /></Show>
   </div>;
 }
 
@@ -251,6 +255,11 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal(initialReview(intent));
+  const safetyBlocked = () => {
+    const r = review();
+    return !!r && r.change.action !== "disable" && r.change.action !== "remove" &&
+      !!blockedCopy(packages.snapshot()?.incidents, r.item);
+  };
   const installBlocked = () => review()?.change.action === "install" && atCapacity();
   const library = createMemo(profileLibraries);
   const impact = createMemo(() => {
@@ -355,7 +364,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     focusTitle();
   }
   async function commit(change: PackageChange) {
-    if (change.action === "install" && atCapacity()) return;
+    if (safetyBlocked() || (change.action === "install" && atCapacity())) return;
     const revision = await packages.change(change);
     packageNotice(change.action, change.id, revision);
     if (alive) props.close(change.id);
@@ -381,6 +390,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
       <Show when={intent.requirement}>{ref =>
         <p class="pkg-required">{tr("Required by the profile")} <bdi>{ref().id}</bdi> <span class="chip">{ref().version}</span></p>
       }</Show>
+      <Show when={safetyBlocked()}><p class="notice pkg-version-warning" role="alert">{blockedMessage()}</p></Show>
       <Show when={installBlocked() || (!review() && intent.action === "import" && !installed && atCapacity())}>
         <p class="notice pkg-version-warning" role="status">{capacityHint()}</p>
       </Show>
@@ -491,7 +501,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
       </>}</Show>
       <Show when={review()} fallback={
         <button class="btn primary" disabled={busy() || stale() || !text().trim()} onClick={() => void run(inspect)}>{tr("Review package")}</button>
-      }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale() || installBlocked()}
+      }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale() || installBlocked() || safetyBlocked()}
         onClick={() => void run(() => commit(r().change))}>{actionLabel()}</button>}</Show>
     </div></Show>
   </dialog>;
@@ -507,7 +517,8 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     const { reference: requirement, bundled } = props;
     if (bundled && (!matchesPackage(requirement, bundled.item) || !bundled.text.trim())) return;
     const { status, rollback, installed } = comparePackage(requirement, snapshot);
-    if (status === "missing" && atCapacity()) return { blocked: true as const };
+    if (safetyBlock(snapshot.incidents, requirement)) return { blocked: blockedMessage() };
+    if (status === "missing" && atCapacity()) return { blocked: capacityHint() };
     const text = bundled?.text;
     const sourceCurrent = bundled && (() => {
       const live = props.bundled;
@@ -534,8 +545,8 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     };
   };
   return <>
-    <Show when={action()} keyed>{next => next.blocked
-      ? <p class="ec-warning">{capacityHint()}</p>
+    <Show when={action()} keyed>{next => next.blocked !== undefined
+      ? <p class="ec-warning">{next.blocked}</p>
       : <button class="btn small" type="button" disabled={packages.saving()} onClick={event => {
           open({ ...next.intent, origin: event.currentTarget });
         }}>{next.label}</button>
@@ -564,6 +575,7 @@ export function CatalogPackageAction(props: {
     if (!snapshot) return;
     const entry = props.entry;
     const { status, installed } = comparePackage(entry.reference, snapshot);
+    if (safetyBlock(snapshot.incidents, entry.reference)) return;
     if ((status === "missing" && atCapacity()) || catalogBlockReason(entry, installed)) return;
     const label = status === "missing" ? tr("Review installation…") : status === "older" ? tr("Review update…") :
       status === "disabled" ? tr("Review and enable…") : undefined;
@@ -611,6 +623,7 @@ export function CatalogPackageAction(props: {
     } finally { if (alive) setChecking(false); }
   }
   return <>
+    <Show when={safetyBlock(packages.snapshot()?.incidents, props.entry.reference)}><p class="ec-warning">{blockedMessage()}</p></Show>
     <Show when={action()}>{next =>
       <button class="btn small" type="button" disabled={locked()} aria-busy={checking()}
         onClick={event => void review(event.currentTarget)}>
@@ -714,6 +727,8 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             <Show when={impact().profiles.length}> <span class="chip">{tr("Profiles (%1)", impact().profiles.length)}</span></Show>
             <Show when={impact().shared.length}> <span class="chip">{tr("Shared views (%1)", impact().shared.length)}</span></Show>
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
+            <SafetyWarning item={item} enabled={item.enabled} />
+            <Show when={item.previous}>{copy => <SafetyWarning item={copy()} rollback />}</Show>
             <WithdrawalNote item={item} publisherKey={item.publisherKey} />
             <Show when={item.incompatible}>{reason => <span class="ec-warning"> {mismatchLabel(reason())}
               {reason().wasEnabled && " " + tr("Paused here. It will run on a compatible client unless you disable it.")}
@@ -723,7 +738,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
           status={item.incompatible ? tr("Newer API required") : !item.enabled ? tr("Disabled") :
             extensionsPaused() ? tr("Paused for diagnostics") : tr("Enabled")}
           tone={item.enabled && !extensionsPaused() ? "active" : "muted"}
-          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={e => void toggle(item, e.currentTarget, review())}>
+          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked() || (!disabling() && !!blockedCopy(packages.snapshot()?.incidents, item))} onClick={e => void toggle(item, e.currentTarget, review())}>
             {disabling() ? review() ? tr("Review and disable…") : tr("Disable") : review() ? tr("Review and enable…") : tr("Enable")}
           </button></Show>}
           footer={<Actions>
@@ -737,7 +752,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
               }}>{tr("Edit groups…")}</button>
             </Show>
             <Show when={item.previous && !item.rollbackIncompatible}>
-              <button class="btn small" disabled={locked()} onClick={e => open({ action: "rollback", item,
+              <button class="btn small" disabled={locked() || !!blockedCopy(packages.snapshot()?.incidents, item.previous!)} onClick={e => open({ action: "rollback", item,
                 origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Roll back…")}</button>
             </Show>
             <button class="btn small" disabled={locked()} onClick={e => open({ action: "remove", item,
