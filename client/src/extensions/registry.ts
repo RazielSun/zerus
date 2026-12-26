@@ -1,6 +1,7 @@
 import { trNoop } from "../i18n";
 import { flag, setSetting, settingsAvailable, settingsLoaded } from "../store/settings";
 import { supportsVersion, type ApiVersion } from "./apiVersions";
+import { extensionsPaused } from "./diagnostics";
 
 // Each compiled host interface has its own version line. In particular,
 // session.inspector here is independent of the public data package API.
@@ -156,6 +157,7 @@ export const featureSupported = (id: ExtensionId) => admitted.has(id);
 // Wait for the device's preferences before mounting default-on features.
 // In particular, a disabled report must not briefly start a worker at boot.
 export const extensionsReady = () => settingsLoaded();
-export const extensionEnabled = (id: ExtensionId) => featureSupported(id) && settingsAvailable() && flag(`extensions/${id}`);
+export const extensionConfigured = (id: ExtensionId) => featureSupported(id) && settingsAvailable() && flag(`extensions/${id}`);
+export const extensionEnabled = (id: ExtensionId) => !extensionsPaused() && extensionConfigured(id);
 export const setExtensionEnabled = (id: ExtensionId, enabled: boolean) =>
   featureSupported(id) && settingsAvailable() ? setSetting(`extensions/${id}`, enabled) : Promise.resolve(false);

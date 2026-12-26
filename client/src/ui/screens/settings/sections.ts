@@ -85,6 +85,8 @@ export const SECTIONS: readonly Section[] = [
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages", trNoop("Import JSON…")),
       topic(trNoop("Extension profiles"), "extension-profiles", trNoop("Import profile or kit")),
+      topic(trNoop("Package updates"), "extension-updates", trNoop("Postponed and skipped updates")),
+      topic(trNoop("Troubleshoot extensions"), "extension-diagnostics", trNoop("Pause in this window")),
       topic(trNoop("Publishers"), "extension-publishers", trNoop("Publisher registry")),
       topic(trNoop("Sources"), "extension-sources", trNoop("Local test repository")),
       topic(trNoop("Extension catalog"), "extension-catalog", trNoop("Offline packages and kits")),

@@ -1,6 +1,7 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 import { catalogPackageTitle } from "../../../extensions/extensionCatalog";
 import type { ExtensionKit } from "../../../extensions/extensionKits";
+import { permissionLabel } from "../../../extensions/permissionLabels";
 import { packages } from "../../../extensions/packages";
 import {
   comparePackage, packageReference, type PackageComparison, type ProfilePackage,
@@ -9,6 +10,8 @@ import { tr } from "../../../i18n";
 import { mismatchLabel } from "./PackageCompatibility";
 import { Icon } from "../../lib/icons";
 import "../../styles/profile-packages.css";
+
+export { permissionLabel };
 
 export function statusLabel(comparison: PackageComparison) {
   switch (comparison.status) {
@@ -21,21 +24,6 @@ export function statusLabel(comparison: PackageComparison) {
     case "newer": return tr("Newer version installed (%1)", comparison.installed!.manifest.version);
     case "different": return tr("Different fingerprint");
     case "permissions": return tr("Different permissions");
-  }
-}
-
-export function permissionLabel(permission: string) {
-  switch (permission) {
-    case "overview.attention.read/1": return tr("Count sessions needing attention");
-    case "overview.active.read/1": return tr("Count active sessions");
-    case "overview.all.read/1": return tr("Count all sessions");
-    case "overview.offline.read/1": return tr("Count sessions without current data");
-    case "sessions.view.render/1": return tr("Show background sessions");
-    case "session.progress.render/1": return tr("Show plan progress");
-    case "session.subagents.render/1": return tr("Show subagent activity");
-    case "activity.breakdown.render/1": return tr("Show Activity breakdown");
-    case "activity.groups.render/1": return tr("Show Activity groups");
-    default: return tr("Unknown permission");
   }
 }
 

@@ -1,0 +1,46 @@
+@layer components {
+  .pkg-origin, .pkg-impact {
+    margin-block: 9px;
+    color: var(--z-color-text-2);
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+  }
+  .pkg-origin dl, .pkg-placement {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px 16px;
+  }
+  .pkg-origin dt, .pkg-placement span {
+    color: var(--z-color-text-3);
+    font-size: var(--fs-xs);
+  }
+  .pkg-origin dd { margin: 0; color: var(--z-color-text); }
+  .pkg-origin p { margin-top: 4px; }
+  .pkg-origin .pkg-support {
+    display: inline-flex;
+    align-items: center;
+    text-align: start;
+    gap: 5px;
+    min-height: 28px;
+    color: var(--z-color-accent);
+  }
+  .pkg-origin .pkg-support:hover { text-decoration: underline; }
+  .pkg-placement > div {
+    display: grid;
+    flex: 1 1 140px;
+    gap: 2px;
+    padding-inline-start: 9px;
+    border-inline-start: 2px solid var(--z-color-accent);
+  }
+  .pkg-impact { padding-block: 8px; border-block: 1px solid var(--z-color-divider); }
+  .pkg-impact ul { list-style: none; padding: 0; margin: 4px 0; }
+  .pkg-impact li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 12px;
+    margin-block: 3px;
+  }
+  .pkg-impact li > :first-child { color: var(--z-color-text); }
+  .pkg-impact p + strong { display: block; margin-top: 10px; }
+}

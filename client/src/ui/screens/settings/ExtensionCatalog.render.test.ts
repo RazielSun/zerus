@@ -10,7 +10,7 @@ import ru from "../../../i18n.ru.json";
 import { extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { packages, type InstalledPackage, type PackageChange, type PackagePreview, type PackageSnapshot } from "../../../extensions/packages";
 import { bus } from "../../../store/notices";
-import { settingsReady } from "../../../store/settings";
+import { settingsReady, setSetting } from "../../../store/settings";
 import { ExtensionsSection } from "./Extensions";
 
 const ipc = vi.hoisted(() => ({ online: vi.fn(), invoke: vi.fn(), listen: vi.fn(), unsubscribe: vi.fn(), platform: "linux" }));
@@ -1963,5 +1963,107 @@ it("allows a confirmed Forget to settle across tabs without replay or stale deta
   expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_repository_forget")).toEqual([
     ["extension_repository_forget", savedOrbit],
   ]);
+  expect(writes).toEqual([]);
+});
+
+const updatesTab = () => host.querySelector<HTMLButtonElement>("[data-area=updates]")!;
+const updatesPanel = () => host.querySelector<HTMLElement>(".eu-panel")!;
+
+it("defers and restores a reviewed offer without changing packages or contacting its source", async () => {
+  const current = sample("0.8.0");
+  const writes = await mount([{ ...current, source: "local", enabled: true, previous: null, publisherKey, publisherSequence: 6 }]);
+  await inspectManaged();
+  const proof = managedResponse();
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  try {
+    expect(updatesTab().querySelector("span")?.textContent).toBe("1");
+    updatesTab().click();
+    expect(updatesPanel().textContent).toContain(address);
+    click(updatesPanel(), "Remind me tomorrow");
+    await vi.waitFor(() => expect(updatesPanel().textContent).toContain("Postponed until"));
+    expect(updatesTab().querySelector("span")).toBeNull();
+    filter("catalog").click();
+    expect(listing().textContent).toContain("Review update…");
+    updatesTab().click();
+    await vi.waitFor(() => click(updatesPanel(), "Show update again"));
+    await vi.waitFor(() => expect(updatesPanel().textContent).toContain("Ready to review"));
+    await vi.waitFor(() => click(updatesPanel(), "Skip this version"));
+    await vi.waitFor(() => expect(updatesPanel().textContent).toContain("Skipped this version"));
+    await vi.waitFor(() => click(updatesPanel(), "Show update again"));
+    await vi.waitFor(() => expect(updatesTab().querySelector("span")?.textContent).toBe("1"));
+    click(updatesPanel(), "Review update…");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("HTTPS repository"));
+    click(dialog(), "Cancel");
+    expect(writes).toEqual([]);
+    expect(packages.snapshot()?.packages[0].enabled).toBe(true);
+    expect(ipc.online).toHaveBeenCalledTimes(2);
+    click(updatesPanel(), "Review update…");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("HTTPS repository"));
+    click(dialog(), "Update");
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({ action: "update", proof, revision: 1, current: current.digest });
+    await vi.waitFor(() => expect(updatesPanel().textContent).toContain("No updates in these catalogs"));
+    expect(packages.snapshot()?.packages[0].enabled).toBe(false);
+  } finally { await setSetting("client/extensionUpdateChoices", null); }
+});
+
+it("shows a publisher conflict without offering replacement or a dismissal", async () => {
+  const writes = await mount([{ ...sample("0.8.0"), source: "local", enabled: true, previous: null, publisherKey: nextKey }]);
+  await inspectManaged();
+  managedResponse();
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  updatesTab().click();
+  expect(updatesPanel().textContent).toContain("The signing key differs");
+  expect(updatesPanel().textContent).not.toContain("Review update…");
+  expect(updatesPanel().textContent).not.toContain("Skip this version");
+  expect(writes).toEqual([]);
+});
+
+it("reports withdrawn current and backup versions even when no replacement is offered", async () => {
+  const current = sample("1.2.0"), previous = sample("1.1.0");
+  const writes = await mount([{ ...current, source: "local", enabled: true, publisherKey, previous,
+    advisories: [{ digest: current.digest, sequence: 10 }, { digest: previous.digest, sequence: 10 }] }]);
+  updatesTab().click();
+  expect(updatesPanel().textContent).toContain("Withdrawn versions on this computer");
+  expect(updatesPanel().textContent).toContain("The publisher withdrew version 1.2.0 in edition 10.");
+  expect(updatesPanel().textContent).toContain("The publisher withdrew rollback copy 1.1.0 in edition 10.");
+  click(updatesPanel(), "Manage");
+  expect(host.querySelector(".pkg-installed")).toBeTruthy();
+  expect(writes).toEqual([]);
+});
+
+it("resets unreadable reminder preferences only after explicit confirmation", async () => {
+  const key = "client/extensionUpdateChoices";
+  const writes = await mount();
+  try {
+    await setSetting(key, "unreadable");
+    updatesTab().click();
+    click(updatesPanel(), "Reset update choices…");
+    click(updatesPanel(), "Cancel");
+    expect(updatesPanel().textContent).toContain("Could not read the list");
+    click(updatesPanel(), "Reset update choices…");
+    click(updatesPanel(), "Reset update choices");
+    await vi.waitFor(() => expect(updatesPanel().textContent).not.toContain("Could not read the list"));
+    expect(writes).toEqual([]);
+  } finally { await setSetting(key, null); }
+});
+
+it("keeps an unknown update outcome visible after the package reader reloads and never replays it", async () => {
+  const writes = await mount([{ ...sample("0.8.0"), source: "local", enabled: true, previous: null, publisherKey }]);
+  await inspectManaged();
+  managedResponse();
+  click(managedPanel(), "Open HTTPS catalog");
+  await vi.waitFor(() => expect(listing()).toBeTruthy());
+  updatesTab().click();
+  click(updatesPanel(), "Review update…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("HTTPS repository"));
+  ipc.invoke.mockRejectedValueOnce("unknown");
+  click(dialog(), "Update");
+  await vi.waitFor(() => expect(updatesPanel().textContent).toContain("Check the current state"));
+  await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
+  expect(dialog()).toBeNull();
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_package_change")).toHaveLength(1);
   expect(writes).toEqual([]);
 });

@@ -1,7 +1,10 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { catalogBlockReason, type CatalogEdition, type CatalogFileEntry } from "../../../extensions/catalogFile";
+import { catalogBlockReason, type CatalogEdition, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
+import { extensionsPaused } from "../../../extensions/diagnostics";
 import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { offerOrigin, packageImpact, type PackageOrigin } from "../../../extensions/packageImpact";
+import { profileLibraries } from "../../../extensions/profileManager";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
@@ -9,6 +12,7 @@ import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
 import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
 import { PackageDiagnostics } from "./PackageDiagnostics";
+import { ImpactDetails, PackagePreviewPanel, PackageSource } from "./PackageImpact";
 import { permissionLabel } from "./ProfilePackages";
 import { copyVerbatim } from "../../../bridge";
 import activity from "../../../extensions/examples/activity.json";
@@ -18,7 +22,7 @@ import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import {
-  MAX_PACKAGE_BYTES, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
+  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -112,7 +116,7 @@ function Capabilities(props: { item: PackagePreview }) {
   </>;
 }
 
-function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage }) {
+function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage; origin: PackageOrigin }) {
   const manifest = () => props.item.manifest;
   const entry = createMemo(() => catalogPackageFor(props.item));
   const removed = () => props.replacing?.manifest.permissions.filter(p => !manifest().permissions.includes(p));
@@ -128,6 +132,8 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
         <p class="pkg-replaces">{tr("Replacing installed version %1", prior().manifest.version)}</p>
       }</Show>
     </header>
+    <PackageSource item={props.item} origin={props.origin} />
+    <PackagePreviewPanel item={props.item} />
     <section class="pkg-grants">
       <h4>{tr("What this package can show")}</h4>
       <For each={manifest().permissions}>{permission =>
@@ -149,16 +155,21 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
   </>;
 }
 
-function Details(props: { item: PackagePreview; inCard?: boolean; replacing?: InstalledPackage }) {
+function Details(props: {
+  item: PackagePreview; inCard?: boolean; replacing?: InstalledPackage; origin: PackageOrigin;
+  impact?: ReturnType<typeof packageImpact>;
+}) {
   const manifest = () => props.item.manifest;
   return <div class="pkg-details">
     <Show when={props.inCard} fallback={<>
-      <ReviewSummary item={props.item} replacing={props.replacing} />
+      <ReviewSummary item={props.item} origin={props.origin} replacing={props.replacing} />
+      <Show when={props.impact}>{info => <ImpactDetails impact={info()} />}</Show>
       <details class="pkg-explanation">
         <summary><Icon name="chevron-right" />{tr("How it works")}</summary>
         <Capabilities item={props.item} />
       </details>
     </>}>
+      <PackageSource item={props.item} origin={props.origin} />
       <strong>{tr("Capabilities")}</strong>
       <Capabilities item={props.item} />
     </Show>
@@ -183,20 +194,35 @@ function Details(props: { item: PackagePreview; inCard?: boolean; replacing?: In
   </div>;
 }
 
-type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage; sourceCurrent?(): boolean } & (
+function expired(edition?: CatalogEdition) {
+  const now = Date.now() / 1000;
+  return !!edition && (now < edition.issuedAt || now >= edition.expiresAt);
+}
+
+function atCapacity() {
+  return (packages.snapshot()?.packages.length ?? 0) >= MAX_INSTALLED_PACKAGES;
+}
+
+export function capacityHint() {
+  return tr("All %1 package slots are in use. Remove a package to install another. You can still update installed packages.", MAX_INSTALLED_PACKAGES);
+}
+
+type Intent = { origin: HTMLElement; revision: number; requirement?: ProfilePackage; sourceCurrent?(): boolean; edition?: CatalogEdition } & (
   | { action: "import"; editItem?: InstalledPackage }
   | { action: "fixed"; review: Review; repositoryFailed?(error: string): void }
-  | { action: "remove" | "rollback" | "enable"; item: InstalledPackage }
+  | { action: "remove" | "rollback" | "enable" | "disable"; item: InstalledPackage }
 );
 type Review = {
-  item: PackagePreview; change: PackageChange; replacing?: InstalledPackage;
+  item: PackagePreview; change: Exclude<PackageChange, { action: "remember" }>; replacing?: InstalledPackage;
+  origin: PackageOrigin;
   publisherKey?: string; publisherSequence?: number; edition?: CatalogEdition;
 };
 
-function importReview(text: string, item: PackagePreview, revision: number, current?: InstalledPackage, listing?: CatalogFileEntry): Review {
+function importReview(text: string, item: PackagePreview, revision: number, origin: PackageOrigin,
+  current?: InstalledPackage, listing?: CatalogFileEntry): Review {
   const { proof, edition } = listing ?? {};
   const pin = { text, digest: item.digest, id: item.manifest.id, revision, ...(proof && { proof }) };
-  return { item, replacing: current, publisherKey: proof?.publicKey, edition,
+  return { item, origin, replacing: current, publisherKey: proof?.publicKey, edition,
     publisherSequence: current?.publisherSequence, change: current
     ? { ...pin, action: "update", current: current.digest, ...(edition?.nextKey && { acceptNextKey: edition.nextKey }) }
     : { ...pin, action: "install" } };
@@ -207,6 +233,7 @@ function initialReview(intent: Intent): Review | undefined {
   if (intent.action === "fixed") return intent.review;
   return {
     item: intent.action === "rollback" ? intent.item.previous! : intent.item,
+    origin: intent.action === "rollback" ? "rollback" : "installed",
     publisherKey: intent.item.publisherKey,
     publisherSequence: intent.item.publisherSequence,
     replacing: intent.action === "rollback" ? intent.item : undefined,
@@ -224,10 +251,18 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal(initialReview(intent));
+  const installBlocked = () => review()?.change.action === "install" && atCapacity();
+  const library = createMemo(profileLibraries);
+  const impact = createMemo(() => {
+    const r = review();
+    return r && packageImpact(r.item, r.change.action, packages.snapshot(), library());
+  });
   const title = () => editing() ? tr("Edit groups") :
     intent.action === "import" || intent.action === "fixed" ? review() ? tr("Review package") : tr("Import local package") :
-    intent.action === "enable" ? tr("Enable package") : intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
-  const stale = () => intent.revision !== packages.snapshot()?.revision || intent.sourceCurrent?.() === false;
+    intent.action === "enable" ? tr("Enable package") : intent.action === "disable" ? tr("Disable package") :
+    intent.action === "remove" ? tr("Remove package") : tr("Roll back package");
+  const stale = () => intent.revision !== packages.snapshot()?.revision || intent.sourceCurrent?.() === false || expired(intent.edition);
+  const staleMessage = () => expired(intent.edition) ? message("expired") : message("stale");
   let dialog!: HTMLDialogElement, body!: HTMLDivElement, titleNode!: HTMLHeadingElement, picker!: HTMLInputElement, alive = true;
   onMount(() => {
     dialog.showModal();
@@ -267,7 +302,8 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     dialog.querySelector("textarea")?.focus();
   }
   async function run(action: () => Promise<void>) {
-    if (!alive || busy() || stale() || editing()) return;
+    if (!alive || busy() || editing()) return;
+    if (stale()) { setError(staleMessage()); return; }
     setError("");
     setBusy(true);
     try { await action(); }
@@ -313,12 +349,13 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     const current = packages.snapshot()?.packages.find(p => p.manifest.id === id);
     if (installed && installed.digest !== current?.digest) throw "stale";
     if (current?.publisherKey) throw "publisher";
-    setReview(importReview(input, item, intent.revision, current));
+    setReview(importReview(input, item, intent.revision, "import", current));
     // Review replaces the invoking button. Keep keyboard focus in the
     // dialog without placing it on the newly available install action.
     focusTitle();
   }
   async function commit(change: PackageChange) {
+    if (change.action === "install" && atCapacity()) return;
     const revision = await packages.change(change);
     packageNotice(change.action, change.id, revision);
     if (alive) props.close(change.id);
@@ -327,6 +364,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
     switch (review()?.change.action) {
       case "remove": return tr("Remove");
       case "enable": return tr("Enable");
+      case "disable": return tr("Disable");
       case "rollback": return tr("Roll back");
       case "update": return review()?.edition?.nextKey ? tr("Update and change key") : tr("Update");
       default: return tr("Install");
@@ -343,6 +381,9 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
       <Show when={intent.requirement}>{ref =>
         <p class="pkg-required">{tr("Required by the profile")} <bdi>{ref().id}</bdi> <span class="chip">{ref().version}</span></p>
       }</Show>
+      <Show when={installBlocked() || (!review() && intent.action === "import" && !installed && atCapacity())}>
+        <p class="notice pkg-version-warning" role="status">{capacityHint()}</p>
+      </Show>
       <Switch fallback={<>
         <Show when={installed} fallback={
           <div class="pkg-pick">
@@ -381,7 +422,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action === "update" && r().edition && r().replacing && withdrawn(r().replacing!)}>
             <p class="notice pkg-version-warning">{tr("The rollback copy is withdrawn. Its warning will stay on this device. Earlier clients cannot open a package list with saved warnings.")}</p>
           </Show>
-          <Details item={r().item} replacing={r().replacing} />
+          <Details item={r().item} replacing={r().replacing} origin={r().origin} impact={impact()} />
           <Show when={["install", "update"].includes(r().change.action)}>
             <Switch>
               <Match when={groupRules(r().item.manifest)?.display === "percentage"}>
@@ -415,14 +456,25 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
             </Show>
           </div>}</Show>
           <p class="notice pkg-outcome" classList={{ danger: intent.action === "remove" }}>{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+            intent.action === "disable" ? tr("The package stays installed. Its rollback copy and saved data are kept.") :
             intent.action === "enable" ? (intent.requirement
               ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
               : tr("This enables the installed package on this device.")) :
-            tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}</p>
+            tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}
+            <Show when={intent.action === "remove"}>
+              {" "}{tr("Saved profiles and Activity snapshots stay on this computer. Reinstalling requires a new review.")}
+            </Show>
+            <Show when={intent.action === "rollback"}>
+              {" "}{tr("This uses the only rollback copy. The version it replaces will no longer be available here.")}
+            </Show>
+            <Show when={r().change.action === "update" && r().replacing?.previous}>
+              {" "}{tr("The current package replaces the previous rollback copy.")}
+            </Show>
+          </p>
         </>}</Match>
       </Switch>
       <Show when={error() || (stale() && !busy())}>
-        <p class="notice danger" role="alert">{error() || message("stale")}</p>
+        <p class="notice danger" role="alert">{error() || staleMessage()}</p>
       </Show>
     </div>
     <Show when={!editing()}><div class="dlg-foot">
@@ -439,7 +491,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
       </>}</Show>
       <Show when={review()} fallback={
         <button class="btn primary" disabled={busy() || stale() || !text().trim()} onClick={() => void run(inspect)}>{tr("Review package")}</button>
-      }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale()}
+      }>{r => <button class={intent.action === "remove" ? "btn danger" : "btn primary"} disabled={busy() || stale() || installBlocked()}
         onClick={() => void run(() => commit(r().change))}>{actionLabel()}</button>}</Show>
     </div></Show>
   </dialog>;
@@ -455,6 +507,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     const { reference: requirement, bundled } = props;
     if (bundled && (!matchesPackage(requirement, bundled.item) || !bundled.text.trim())) return;
     const { status, rollback, installed } = comparePackage(requirement, snapshot);
+    if (status === "missing" && atCapacity()) return { blocked: true as const };
     const text = bundled?.text;
     const sourceCurrent = bundled && (() => {
       const live = props.bundled;
@@ -470,7 +523,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     // and the native writer checks the bytes, digest and revision again.
     if (bundled && (status === "missing" || status === "older")) return {
       label: status === "missing" ? tr("Review installation…") : tr("Review update…"),
-      intent: { ...common, action: "fixed" as const, review: importReview(bundled.text, bundled.item, snapshot.revision, installed) },
+      intent: { ...common, action: "fixed" as const, review: importReview(bundled.text, bundled.item, snapshot.revision, "kit", installed) },
     };
     if (bundled && status !== "newer") return;
     if (rollback && installed && status !== "ready") return {
@@ -481,10 +534,11 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
     };
   };
   return <>
-    <Show when={action()}>{next =>
-      <button class="btn small" type="button" disabled={packages.saving()} onClick={event => {
-        open({ ...next().intent, origin: event.currentTarget });
-      }}>{next().label}</button>
+    <Show when={action()} keyed>{next => next.blocked
+      ? <p class="ec-warning">{capacityHint()}</p>
+      : <button class="btn small" type="button" disabled={packages.saving()} onClick={event => {
+          open({ ...next.intent, origin: event.currentTarget });
+        }}>{next.label}</button>
     }</Show>
     <Show when={intent()} keyed>{request =>
       <Portal><PackageDialog intent={request} close={() => open(undefined)} /></Portal>
@@ -496,7 +550,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
 // verifies one manifest and pins its bytes to a separate confirmation.
 type Listing = CatalogPackage | CatalogFileEntry;
 export function CatalogPackageAction(props: {
-  entry: Listing; claimReview?(): () => boolean; repositoryFailed?(error: string): void;
+  entry: Listing; catalog?: CatalogFile; claimReview?(): () => boolean; repositoryFailed?(error: string): void;
 }) {
   const [intent, open] = createSignal<Intent>();
   const [checking, setChecking] = createSignal(false);
@@ -510,7 +564,7 @@ export function CatalogPackageAction(props: {
     if (!snapshot) return;
     const entry = props.entry;
     const { status, installed } = comparePackage(entry.reference, snapshot);
-    if (catalogBlockReason(entry, installed)) return;
+    if ((status === "missing" && atCapacity()) || catalogBlockReason(entry, installed)) return;
     const label = status === "missing" ? tr("Review installation…") : status === "older" ? tr("Review update…") :
       status === "disabled" ? tr("Review and enable…") : undefined;
     if (label) return { label, entry, status, installed, revision: snapshot.revision };
@@ -520,10 +574,18 @@ export function CatalogPackageAction(props: {
     const selected = action();
     if (!selected) return;
     const { entry, revision, status, installed } = selected;
+    const catalog = props.catalog;
+    const edition = "kind" in entry ? undefined : entry.edition;
     const current = props.claimReview?.();
-    const sourceCurrent = () => props.entry === entry && (!current || current());
-    if (!sourceCurrent()) return;
-    const common = { origin, revision, sourceCurrent };
+    const sourceCurrent = () => props.entry === entry && props.catalog === catalog && (!current || current());
+    function available() {
+      if (!alive || !sourceCurrent()) return false;
+      if (!expired(edition)) return true;
+      setError({ entry, text: message("expired") });
+      return false;
+    }
+    if (!available()) return;
+    const common = { origin, revision, sourceCurrent, edition };
     setError(undefined);
     if (status === "disabled") {
       if (installed) open({ ...common, action: "enable", item: installed });
@@ -534,14 +596,15 @@ export function CatalogPackageAction(props: {
     try {
       const { item, text } = "kind" in entry ? await verifyCatalogPackage(entry)
         : { text: entry.text, item: await packages.preview(entry.text) };
-      if (!alive || !sourceCurrent()) return;
+      if (!available()) return;
       if (packages.saving() || revision !== packages.snapshot()?.revision) {
         setError({ entry, text: message("stale") });
         return;
       }
       if (!matchesPackage(entry.reference, item) || !text.trim()) throw "invalid";
       const listing = "kind" in entry ? undefined : entry;
-      open({ ...common, action: "fixed", review: importReview(text, item, revision, installed, listing),
+      const source = listing ? offerOrigin(listing, catalog) : "bundled";
+      open({ ...common, action: "fixed", review: importReview(text, item, revision, source, installed, listing),
         repositoryFailed: props.repositoryFailed });
     } catch {
       if (alive && sourceCurrent()) setError({ entry, text: tr("Could not verify the catalog package. Try again.") });
@@ -595,15 +658,16 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
   const [intent, open] = createSignal<Intent>();
   const [error, setError] = createSignal("");
   const [copied, setCopied] = createSignal<string>();
+  const library = createMemo(() => props.visible === false ? undefined : profileLibraries());
   const locked = () => packages.saving() || !packages.snapshot();
-  async function toggle(item: InstalledPackage, origin: HTMLElement) {
+  async function toggle(item: InstalledPackage, origin: HTMLElement, review: boolean) {
     setError("");
     try {
       if (item.incompatible && !item.incompatible.wasEnabled) return;
       const action = item.enabled || item.incompatible ? "disable" : "enable";
       const snapshot = packages.snapshot();
       if (!snapshot?.packages.includes(item)) return;
-      if (action === "enable" && withdrawn(item)) {
+      if (review) {
         open({ action, item, origin, revision: snapshot.revision });
         return;
       }
@@ -634,12 +698,21 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
       <Show when={packages.failed() || error()}>
         <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
       </Show>
+      <Show when={packages.snapshot()?.packages.some(item => item.enabled || item.incompatible?.wasEnabled)}>
+        <p class="set-foot">{tr("Disabling a package keeps its files, rollback copy and saved data.")}</p>
+      </Show>
       <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item => {
         const entry = catalogPackageFor(item);
+        const impact = createMemo(() => packageImpact(item, "installed", packages.snapshot(), library()));
+        const disabling = () => item.enabled || !!item.incompatible;
+        const review = () => disabling() ? impact().profiles.some(p => p.before === "enabled") :
+          withdrawn(item) || !!impact().shared.length;
         return <ExtensionCard kind="package" id={item.manifest.id} version={item.manifest.version}
           title={entry ? tr(entry.title) : item.manifest.id}
           summary={<>
             {entry ? tr(entry.description) : contributionSummary(item.manifest)}
+            <Show when={impact().profiles.length}> <span class="chip">{tr("Profiles (%1)", impact().profiles.length)}</span></Show>
+            <Show when={impact().shared.length}> <span class="chip">{tr("Shared views (%1)", impact().shared.length)}</span></Show>
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
             <WithdrawalNote item={item} publisherKey={item.publisherKey} />
             <Show when={item.incompatible}>{reason => <span class="ec-warning"> {mismatchLabel(reason())}
@@ -647,9 +720,11 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             </span>}</Show>
             {item.previous && <WithdrawalNote item={item.previous} rollback publisherKey={item.publisherKey} publisherSequence={item.publisherSequence} />}
           </>}
-          status={item.incompatible ? tr("Newer API required") : item.enabled ? tr("Enabled") : tr("Disabled")} tone={item.enabled ? "active" : "muted"}
-          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={e => void toggle(item, e.currentTarget)}>
-            {item.enabled || item.incompatible ? tr("Disable") : withdrawn(item) ? tr("Review and enable…") : tr("Enable")}
+          status={item.incompatible ? tr("Newer API required") : !item.enabled ? tr("Disabled") :
+            extensionsPaused() ? tr("Paused for diagnostics") : tr("Enabled")}
+          tone={item.enabled && !extensionsPaused() ? "active" : "muted"}
+          control={<Show when={!item.incompatible || item.incompatible.wasEnabled}><button class="btn small" disabled={locked()} onClick={e => void toggle(item, e.currentTarget, review())}>
+            {disabling() ? review() ? tr("Review and disable…") : tr("Disable") : review() ? tr("Review and enable…") : tr("Enable")}
           </button></Show>}
           footer={<Actions>
             <button class="btn small" onClick={() => void copy(item)}>{copied() === item.digest ? tr("Copied") : tr("Copy JSON")}</button>
@@ -668,7 +743,8 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
             <button class="btn small" disabled={locked()} onClick={e => open({ action: "remove", item,
               origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
           </Actions>}>
-          <Details item={item} inCard />
+          <ImpactDetails impact={impact()} />
+          <Details item={item} origin="installed" inCard />
           <Show when={item.rollbackIncompatible}>{reason =>
             <p class="ec-warning">{tr("Rollback unavailable.")} {mismatchLabel(reason())}</p>
           }</Show>

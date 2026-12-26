@@ -4,6 +4,7 @@ import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr } from "../i18n";
 import { validActivityRules, type ActivityRules } from "./activityRules";
+import { extensionsPaused, packageAttempt } from "./diagnostics";
 import { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 
@@ -50,6 +51,7 @@ export type PackageChange = { id: string; revision: number } & (
   | { action: "update"; text: string; digest: string; current: string; proof?: CatalogProof; acceptNextKey?: string }
   | { action: "enable" | "disable" | "rollback" | "remove"; current: string; proof?: never }
 );
+export const MAX_INSTALLED_PACKAGES = 16;
 export const MAX_PACKAGE_BYTES = 64 * 1024;
 export const validPublisherKey = (v: unknown): v is string =>
   typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -164,7 +166,7 @@ export function checkPreview(value: PackagePreview) {
 
 function checkSnapshot(value: PackageSnapshot) {
   if (!Number.isSafeInteger(value?.revision) || value.revision < 0 ||
-      !Array.isArray(value.packages) || value.packages.length > 16) throw "storage";
+      !Array.isArray(value.packages) || value.packages.length > MAX_INSTALLED_PACKAGES) throw "storage";
   const seen = new Set<string>();
   for (const item of value.packages) {
     const { id } = checkPreview(item).manifest;
@@ -339,13 +341,17 @@ export function createPackages(port: PackagePort, view?: Window) {
   async function change(input: PackageChange) {
     if (saving() || input.revision !== snapshot()?.revision) throw "stale";
     const mine = generation;
+    const attempt = port === native ? packageAttempt.begin() : undefined;
     setSaving(true);
     try {
       const next = await port.change(input);
       if (mine === generation && !failed()) accept(next);
       else if (viewers) void refresh();
+      attempt?.succeeded();
       return next.revision;
     } catch (error) {
+      attempt?.failed(isSlotMismatch(error) ? "incompatible" :
+        error && typeof error === "object" && "permissions" in error ? "permissions" : error);
       // A transport failure may obscure a committed mutation. Re-read state
       // without ever replaying the submitted change.
       if (!["invalid", "incompatible", "permissions", "publisher", "sequence", "expired", "version", "limit", "repository"]
@@ -357,5 +363,6 @@ export function createPackages(port: PackagePort, view?: Window) {
 }
 export const packages = createPackages(native, typeof window === "undefined" ? undefined : window);
 export const usePackages = packages.use;
-export const activePackages = (): readonly PackageManifest[] =>
+export const configuredPackages = (): readonly PackageManifest[] =>
   packages.snapshot()?.packages.filter(item => item.enabled).map(item => item.manifest) ?? [];
+export const activePackages = (): readonly PackageManifest[] => extensionsPaused() ? [] : configuredPackages();

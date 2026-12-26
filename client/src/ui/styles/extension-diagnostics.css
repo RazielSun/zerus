@@ -1,0 +1,23 @@
+@layer components {
+  .extension-diagnostics {
+    min-width: 0;
+    color: var(--z-color-text-2);
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+  }
+  .extension-diagnostics[data-paused="true"] {
+    background: var(--z-color-warn-bg);
+    border-radius: var(--z-radius-md);
+    padding: 10px 12px;
+  }
+  .extension-diagnostics[data-found] { outline: 2px solid var(--z-color-focus); }
+  .extension-diagnostics header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .extension-diagnostics strong { color: var(--z-color-text); }
+  .extension-diagnostics [role=status] { color: var(--z-color-warn); }
+  .extension-diagnostics .btn { max-width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  .extension-diagnostics p { margin: 6px 0 0; }
+  .extension-diagnostics ul { margin: 0; padding-inline-start: 18px; list-style: disc; }
+  .extension-diagnostics li { margin-block: 8px; }
+  .extension-diagnostics li::marker { color: var(--z-color-warn); }
+}
