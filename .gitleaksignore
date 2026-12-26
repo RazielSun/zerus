@@ -71,3 +71,6 @@
 ed60964ec1217e053f23ffa5c49ce76a254187e6:client/core/src/account_actions/setup.rs:generic-api-key:574
 ed60964ec1217e053f23ffa5c49ce76a254187e6:client/core/tests/support/fake_hgs_account_edits.py:generic-api-key:38
 ed60964ec1217e053f23ffa5c49ce76a254187e6:client/core/tests/support/fake_hgs_account_edits.py:generic-api-key:39
+# The local extension descriptor test uses a public Ed25519 publisher key
+# (docs/extensions.md, publisherKey). Scope this to the original fixture.
+6b7a409bd3d29f74a18883a9fb0b2434b396a4d3:crates/extension-repository/src/storage/tests.rs:generic-api-key:28
