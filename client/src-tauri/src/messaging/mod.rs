@@ -8,7 +8,9 @@ mod runtime;
 mod telegram;
 #[cfg(all(test, unix))]
 mod tests;
+mod topics;
 mod typing;
+use topics::{Address, Forum, Scope};
 
 use activity::{Cursor, Host, Identity};
 pub use runtime::{start, Messaging};
@@ -40,9 +42,9 @@ struct Incoming {
 #[derive(Clone)]
 enum Event {
     PairOwner(String, Person),
-    PairChat(String, i64, Chat),
+    PairChat(String, i64, Chat, bool),
     Message {
-        chat: i64,
+        chat: Address,
         actor: i64,
         message: i64,
         text: String,
@@ -112,10 +114,10 @@ trait Messenger: Adapter + Clone + Send + 'static {
     fn test(&self, configured: bool) -> Result<Person>;
     fn allow_groups(&self) -> Result<()>;
     fn setup() -> Result<()>;
-    fn pair(bot: &Person, nonce: &str, group: bool) -> Result<()>;
+    fn pair(bot: &Person, nonce: &str, pairing: &Pairing) -> Result<()>;
     fn open_chat(chat: &Chat) -> Result<()>;
     /// Ephemeral presence only. Return how long to wait before refreshing it.
-    fn typing(&self, chat: i64) -> Duration;
+    fn typing(&self, chat: Address) -> Duration;
 }
 
 /// The first line is an app-supplied heading only on the first part of
@@ -145,12 +147,14 @@ trait Adapter {
     fn caption<'a>(&self, text: &'a str) -> &'a str;
     fn post_file(
         &self,
-        chat: i64,
+        chat: Address,
         file: &Attachment,
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure>;
     /// Number of source bytes confirmed, including a shorter plain-text fallback.
-    fn post(&self, chat: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
+    fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
+    fn check_forum(&self, group: i64) -> Result<()>;
+    fn create_topic(&self, group: i64, title: &str) -> Result<i64>;
     fn leave(&self, chat: i64) -> Result<()>;
     fn parts<'a>(&self, text: &'a str) -> Vec<&'a str>;
 }
@@ -162,7 +166,9 @@ struct Person {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
-    id: i64,
+    id: Address,
+    #[serde(default)]
+    scope: Scope,
     title: String,
     message: i64,
     large: bool,
@@ -225,6 +231,12 @@ struct Store {
     #[serde(default)]
     last_update: i64,
     links: Vec<Binding>,
+    #[serde(default)]
+    forums: Vec<Forum>,
+    #[serde(default)]
+    automatic_since: Option<i64>,
+    #[serde(default)]
+    inactive_topics: VecDeque<topics::Inactive>,
     // A durable deletion intent closes the crash windows on both sides of
     // a keychain write. Only the opaque key is kept here.
     #[serde(default)]
@@ -266,7 +278,7 @@ impl Store {
             for other in prior {
                 if (other.id.machine == link.id.machine
                     && other.id.selection.session == link.id.selection.session)
-                    || other.chat.id == link.chat.id
+                    || other.chat.id.conflicts(link.chat.id)
                 {
                     link.pause();
                     other.pause();
@@ -287,7 +299,7 @@ impl Store {
                 })
             })
     }
-    fn accepts(&self, chat: i64, actor: i64) -> Option<usize> {
+    fn accepts(&self, chat: Address, actor: i64) -> Option<usize> {
         if actor != self.account.as_ref()?.owner.id {
             return None;
         }
@@ -298,6 +310,10 @@ impl Store {
 }
 
 enum Pairing {
+    Forum {
+        project: Option<String>,
+        candidate: Option<Chat>,
+    },
     Owner {
         bot: Person,
         candidate: Option<Person>,
@@ -309,6 +325,7 @@ enum Pairing {
 }
 
 struct Pending {
+    problem: Option<&'static str>,
     expires: Instant,
     nonce: String,
     ticket: String,
@@ -318,6 +335,7 @@ struct Pending {
 impl Pending {
     fn new(pairing: Pairing) -> Self {
         Self {
+            problem: None,
             expires: Instant::now() + Duration::from_secs(300),
             nonce: Uuid::new_v4().simple().to_string(),
             ticket: Uuid::new_v4().to_string(),
@@ -326,7 +344,7 @@ impl Pending {
     }
     fn matches(&self, s: Option<&Selection>) -> bool {
         match &self.pairing {
-            Pairing::Owner { .. } => s.is_none(),
+            Pairing::Owner { .. } | Pairing::Forum { .. } => s.is_none(),
             Pairing::Group { id, .. } => Some(&id.selection) == s,
         }
     }
@@ -338,15 +356,46 @@ pub enum Command {
     Bindings,
     Status,
     Setup,
-    Connect { token: String },
+    Connect {
+        token: String,
+    },
     Test,
-    Disconnect { key: String },
-    Select { key: String },
-    Confirm { ticket: String },
-    Cancel { ticket: String },
-    Open { key: String },
-    Unlink { key: String },
-    Dismiss { key: String, notice: String },
+    Disconnect {
+        key: String,
+    },
+    Select {
+        key: String,
+    },
+    SelectForum {
+        key: String,
+        project: Option<String>,
+    },
+    RemoveForum {
+        key: String,
+    },
+    Automatic {
+        key: String,
+        enabled: bool,
+    },
+    Export {
+        key: String,
+    },
+    Confirm {
+        ticket: String,
+    },
+    Cancel {
+        ticket: String,
+    },
+    Open {
+        key: String,
+    },
+    Unlink {
+        key: String,
+    },
+    Dismiss {
+        key: String,
+        notice: String,
+    },
 }
 
 // A list row needs only the target identity and the group label.
@@ -357,6 +406,7 @@ struct ChatBinding {
     session: String,
     conversation: String,
     chat: String,
+    scope: Scope,
 }
 
 impl From<&Binding> for ChatBinding {
@@ -368,12 +418,18 @@ impl From<&Binding> for ChatBinding {
             session: s.session.clone(),
             conversation: s.conversation.clone(),
             chat: link.chat.title.clone(),
+            scope: link.chat.scope,
         }
     }
 }
 
 #[derive(Default, Serialize)]
 pub struct View {
+    forums: Vec<topics::ForumView>,
+    suggested: Option<topics::ForumView>,
+    scope: Option<Scope>,
+    automatic: bool,
+    forum_project: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bindings: Vec<ChatBinding>,
     bot: Option<Person>,
@@ -415,6 +471,8 @@ struct Worker<A, H = Host> {
     stopped: bool,
     next: usize,
     input_next: usize,
+    launches: VecDeque<topics::Launch>,
+    auto_error: Option<&'static str>,
 }
 
 impl<A: Messenger> Worker<A> {
@@ -427,7 +485,7 @@ impl<A: Messenger> Worker<A> {
         if store.cleanup.is_some() && store.account.is_some()
             || store.links.len() > LIMIT
             || store.links.iter().map(|l| l.inbox.len()).sum::<usize>() > MAX_INBOX
-            || store.account.is_none() && !store.links.is_empty()
+            || !store.valid_topics()
         {
             return Err(STATE);
         }
@@ -444,6 +502,8 @@ impl<A: Messenger> Worker<A> {
             stopped: false,
             next: 0,
             input_next: 0,
+            launches: VecDeque::new(),
+            auto_error: None,
         };
         worker.store.recover();
         if let Err(e) = worker.clean_credentials() {
@@ -487,7 +547,16 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         }
         let owner = self.store.account.as_ref().ok_or(STALE)?.owner.id;
         if self.store.index(&id.selection, Some(&id.machine)).is_some()
-            || self.store.links.iter().any(|l| l.chat.id == chat.id)
+            || self
+                .store
+                .links
+                .iter()
+                .any(|l| l.chat.id.conflicts(chat.id))
+            || self
+                .store
+                .forums
+                .iter()
+                .any(|f| chat.id == Address::Group(f.group))
         {
             return Err(LINKED);
         }
@@ -515,12 +584,25 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 }
             }
         }
+        self.save_link(id, chat, input_after, page.baseline())
+    }
+
+    fn save_link(
+        &mut self,
+        id: Identity,
+        chat: Chat,
+        input_after: i64,
+        cursor: Cursor,
+    ) -> Result<()> {
+        self.store
+            .inactive_topics
+            .retain(|old| old.chat.id != chat.id);
         self.store.links.push(Binding {
             key: Uuid::new_v4().to_string(),
             chat,
             input_after,
             id,
-            cursor: page.baseline(),
+            cursor,
             paused: false,
             uncertain: false,
             missed_notice: None,
@@ -566,6 +648,17 @@ impl<A: Messenger> Worker<A> {
         let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
         let mut v = View {
             bindings: Vec::new(),
+            automatic: self.store.automatic_since.is_some(),
+            scope: link.map(|l| l.chat.scope),
+            forums: if s.is_none() {
+                self.store.forums.iter().map(Into::into).collect()
+            } else {
+                Vec::new()
+            },
+            suggested: s
+                .and_then(|s| self.suggestion(s).ok())
+                .map(|(f, _)| f.into()),
+            forum_project: None,
             bot: account.map(|a| a.bot.clone()),
             account: account.map(|a| a.key.clone()),
             chat: link.map(|l| l.chat.title.clone()),
@@ -573,22 +666,26 @@ impl<A: Messenger> Worker<A> {
             cleanup: self.store.cleanup.is_some(),
             paused: link.is_some_and(|l| l.paused),
             missed_notice: link.and_then(|l| l.missed_notice.clone()),
-            problem: self.fault.or(self.poll_error).or_else(|| {
-                if link.is_none() && account.is_some() {
-                    return s.and_then(|selection| self.host.capture(selection).err());
-                }
-                link.and_then(|l| {
-                    if l.paused {
-                        Some("This connection is paused. Disconnect and pair again.")
-                    } else if l.uncertain {
-                        Some("Delivery is uncertain. Check both chats before resending.")
-                    } else if s.is_some_and(|s| s.conversation != l.id.selection.conversation) {
-                        Some("The conversation changed. Disconnect and pair again.")
-                    } else {
-                        l.problem
+            problem: self
+                .fault
+                .or(self.poll_error)
+                .or(self.auto_error.filter(|_| s.is_none()))
+                .or_else(|| {
+                    if link.is_none() && account.is_some() {
+                        return s.and_then(|selection| self.host.capture(selection).err());
                     }
-                })
-            }),
+                    link.and_then(|l| {
+                        if l.paused {
+                            Some("This connection is paused. Disconnect and pair again.")
+                        } else if l.uncertain {
+                            Some("Delivery is uncertain. Check both chats before resending.")
+                        } else if s.is_some_and(|s| s.conversation != l.id.selection.conversation) {
+                            Some("The conversation changed. Disconnect and pair again.")
+                        } else {
+                            l.problem
+                        }
+                    })
+                }),
             pending: None,
             candidate: None,
             expires_in_ms: None,
@@ -596,6 +693,7 @@ impl<A: Messenger> Worker<A> {
         };
         if let Some(p) = self.pending.as_ref().filter(|p| p.matches(s)) {
             v.pending = Some(p.ticket.clone());
+            v.problem = p.problem.or(v.problem);
             v.expires_in_ms = Some(
                 p.expires
                     .saturating_duration_since(Instant::now())
@@ -605,6 +703,10 @@ impl<A: Messenger> Worker<A> {
                 Pairing::Owner { bot, candidate } => {
                     v.bot = Some(bot.clone());
                     v.candidate = candidate.clone();
+                }
+                Pairing::Forum { project, candidate } => {
+                    v.forum_project = project.clone();
+                    v.group = candidate.as_ref().map(|c| c.title.clone());
                 }
                 Pairing::Group { candidate, .. } => {
                     v.group = candidate.as_ref().map(|c| c.title.clone())
@@ -646,7 +748,7 @@ impl<A: Messenger> Worker<A> {
     fn begin(&mut self, bot: &Person, pairing: Pairing) -> Result<()> {
         let p = Pending::new(pairing);
         self.activation.check()?;
-        A::pair(bot, &p.nonce, matches!(p.pairing, Pairing::Group { .. }))?;
+        A::pair(bot, &p.nonce, &p.pairing)?;
         self.pending = Some(p);
         Ok(())
     }
@@ -680,6 +782,13 @@ impl<A: Messenger> Worker<A> {
                 self.store.cleanup = None;
                 self.store.account = Some(Account { key, bot, owner });
                 self.persist()?;
+            }
+            Pairing::Forum {
+                project,
+                candidate: Some(chat),
+            } => {
+                self.validate_project(project.as_deref())?;
+                self.configure_forum(project.clone(), chat.clone())?;
             }
             Pairing::Group {
                 id,
@@ -748,6 +857,8 @@ impl<A: Messenger> Worker<A> {
                 if account.is_none_or(|a| a.key != key) || s.is_some() {
                     return Err(STALE);
                 }
+                self.launches.clear();
+                self.auto_error = None;
                 self.store = Store {
                     cleanup: Some(key),
                     ..Store::default()
@@ -755,6 +866,53 @@ impl<A: Messenger> Worker<A> {
                 self.cancel();
                 self.persist()?;
                 self.clean_credentials()?;
+            }
+            Command::SelectForum { key, project } => {
+                let a = account
+                    .filter(|a| a.key == key && s.is_none())
+                    .ok_or(STALE)?;
+                if self.api.is_none() {
+                    return Err(LOCKED);
+                }
+                self.validate_project(project.as_deref())?;
+                self.begin(
+                    &a.bot.clone(),
+                    Pairing::Forum {
+                        project,
+                        candidate: None,
+                    },
+                )?;
+            }
+            Command::RemoveForum { key } if s.is_none() => {
+                let i = self
+                    .store
+                    .forums
+                    .iter()
+                    .position(|f| f.key == key)
+                    .ok_or(STALE)?;
+                self.store.forums.remove(i);
+                if self.store.forums.is_empty() {
+                    self.store.automatic_since = None;
+                }
+                self.launches.clear();
+                self.auto_error = None;
+                self.persist()?;
+            }
+            Command::RemoveForum { .. } => return Err(STALE),
+            Command::Automatic { key, enabled } => {
+                if s.is_some()
+                    || account.is_none_or(|a| a.key != key)
+                    || (enabled && self.store.forums.is_empty())
+                {
+                    return Err(STALE);
+                }
+                self.store.automatic_since = enabled.then(|| chrono::Utc::now().timestamp());
+                self.launches.clear();
+                self.auto_error = None;
+                self.persist()?;
+            }
+            Command::Export { key } => {
+                self.export(s.ok_or(STALE)?, &key, false)?;
             }
             Command::Select { key } => {
                 let s = s.ok_or(STALE)?;
@@ -815,11 +973,16 @@ impl<A: Messenger> Worker<A> {
                 } else {
                     let link = self.store.links.remove(i);
                     self.clear_idle_poll_error();
+                    if link.chat.id.thread().is_some() {
+                        self.store.remember_topic(link);
+                        self.persist()?;
+                        return Ok(self.view(s));
+                    }
                     self.persist()?;
                     if self
                         .api
                         .as_ref()
-                        .is_none_or(|api| api.leave(link.chat.id).is_err())
+                        .is_none_or(|api| api.leave(link.chat.id.group()).is_err())
                     {
                         return Err(A::LEAVE_FAILED);
                     }

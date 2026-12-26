@@ -251,6 +251,8 @@
   /* The chat overlays the provider tile. Its footprint never competes with the name or status. */
   .sc-chat { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; padding: 0; border-radius: 50%;
     pointer-events: auto; box-shadow: 0 0 0 1.5px var(--z-color-pane); }
+  .sc-chat[data-scope="project"] { --chat-color: #159762; }
+  .sc-chat[data-scope="session"] { --chat-color: #d58508; }
   .sc-chat svg { display: block; width: 100%; height: 100%; }
   .cc-tile .sc-chat { right: -3px; bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-color-pane); }
   .st-provider .sc-chat { bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-list-tile-surface); }

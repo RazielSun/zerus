@@ -212,6 +212,19 @@ impl Grouping {
         }
     }
 
+    /// Resolve a live row through the same placement used by the desktop list.
+    pub fn row_project(&self, computer: &ComputerId, key: &str) -> Option<(String, String)> {
+        let project = &self.rows.get(&(computer.clone(), key.to_owned()))?.group;
+        Some((project.clone(), self.project_name(project)?))
+    }
+
+    pub fn project_name(&self, id: &str) -> Option<String> {
+        self.projects
+            .iter()
+            .find(|(key, _, _, accessible)| key == id && *accessible)
+            .map(|(_, name, ..)| name.clone())
+    }
+
     /// The current project of an identity, including one whose live row left.
     pub fn group_for(&self, member: &str) -> String {
         self.membership

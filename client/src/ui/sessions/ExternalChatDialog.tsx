@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, mapArray, Match, onCleanup, onM
 import { Portal } from "solid-js/web";
 import { availableMessengers } from "../../extensions/messaging";
 import { tr } from "../../i18n";
-import { createChatView, setChatTarget, type ChatTarget } from "../../store/externalChat";
+import { createChatView, scopeLabel, setChatTarget, type ChatTarget } from "../../store/externalChat";
 import { Dropdown } from "../lib/Dropdown";
 import { Icon } from "../lib/icons";
 
@@ -18,6 +18,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
   createEffect(() => { if (!current()) setChatTarget(undefined); });
   return <Show when={current()} keyed>{client => {
     const { provider, view, busy, problem, confirming, setConfirming, run } = client;
+    const topic = () => view()?.scope === "project" || view()?.scope === "global";
     const inactive = () => props.inactive || !props.selection.run || !props.selection.conversation;
     let dialog!: HTMLDialogElement;
     const close = () => setChatTarget(undefined);
@@ -50,7 +51,8 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Match when={!view()?.binding && inactive()}>{tr("Resume this session before connecting an external chat.")}</Match>
             <Match when={!view()?.account}>{tr(provider.connectHint)}</Match>
             <Match when={view()?.binding}>
-              <div class="set-row"><span>{tr("Group")}</span><bdi>{view()?.chat}</bdi></div>
+              <div class="set-row"><span>{scopeLabel(view()?.scope ?? "session")}</span><bdi>{view()?.chat}</bdi></div>
+              <Show when={topic()}><p class="dlg-detail">{tr("Disabling export keeps the topic and other sessions. Disable it first to choose a separate group.")}</p></Show>
               <div class="set-row"><span>{tr("Status")}</span>
                 <strong>{view()?.paused || problem() || view()?.missed_notice ? tr("Needs attention") : tr("Connected")}</strong>
               </div>
@@ -66,6 +68,13 @@ export default function ExternalChatDialog(props: ChatTarget) {
               <Show when={view()?.group} fallback={<p role="status">{tr(provider.groupHint)}</p>}>
                 {group => <div class="set-row"><span>{tr("Group")}</span><strong><bdi>{group()}</bdi></strong></div>}
               </Show>
+            </Match>
+            <Match when={view()?.suggested && !view()?.problem}>
+              <div class="set-row">
+                <span>{scopeLabel(view()?.suggested?.project ? "project" : "global")}</span>
+                <strong><bdi>{view()?.suggested?.title}</bdi></strong>
+              </div>
+              <p class="dlg-detail">{tr("The bot will use a dedicated topic for new messages in this session.")}</p>
             </Match>
             <Match when={view()?.account && !view()?.problem}>{tr(provider.groupHint)}</Match>
           </Switch>
@@ -85,8 +94,12 @@ export default function ExternalChatDialog(props: ChatTarget) {
               }>
                 <button class="btn" disabled={busy()} onClick={() => setConfirming(false)}>{tr("Cancel")}</button>
               </Show>
-              <button class="btn danger" disabled={busy()} onClick={() => confirming()
-                ? void run({ op: "unlink", key: view()!.binding! }) : setConfirming(true)}>{tr("Disconnect")}</button>
+              <Show when={topic()} fallback={
+                <button class="btn danger" disabled={busy()} onClick={() => confirming()
+                  ? void run({ op: "unlink", key: view()!.binding! }) : setConfirming(true)}>{tr("Disconnect")}</button>
+              }>
+                <button class="btn" disabled={busy()} onClick={() => run({ op: "unlink", key: view()!.binding! })}>{tr("Disable export")}</button>
+              </Show>
             </Match>
             <Match when={view()?.pending}>
               <button class="btn" disabled={busy()} onClick={() => run({ op: "cancel", ticket: view()!.pending! })}>{tr("Cancel")}</button>
@@ -94,7 +107,12 @@ export default function ExternalChatDialog(props: ChatTarget) {
             </Match>
             <Match when={view()?.problem}><button class="btn" disabled={busy()} onClick={() => run({ op: "status" })}>{tr("Retry")}</button></Match>
             <Match when={view()?.account}>
-              <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "select", key: view()!.account! })}>{tr(provider.selectGroup)}</button>
+              <button class="btn" classList={{ primary: !view()?.suggested }} disabled={busy() || inactive()} onClick={() => run({ op: "select", key: view()!.account! })}>
+                {view()?.suggested ? tr("Separate group") : tr(provider.selectGroup)}
+              </button>
+              <Show when={view()?.suggested}>{forum =>
+                <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "export", key: forum().key })}>{tr("Add session to export")}</button>}
+              </Show>
             </Match>
           </Switch>
         </div>

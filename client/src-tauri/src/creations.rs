@@ -1897,6 +1897,8 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
         .state::<crate::organization::Organization>()
         .inner()
         .clone();
+    let export_app = app.clone();
+    let messaging = app.state::<crate::messaging::Messaging>().inner().clone();
     let placement = organization.clone();
     let readiness = organization.clone();
     let pump = app.state::<crate::commands::AppState>().pump();
@@ -1970,7 +1972,17 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
                 resolve(&placement, &local, plan, evidence)
             }),
             bind: Arc::new(move |operation, session, edits| {
-                bind(&organization, &pump, operation, session, edits)
+                let placed = bind(&organization, &pump, operation, session, edits)?;
+                if placed {
+                    messaging.created(
+                        &export_app,
+                        text(operation, "host"),
+                        &session.launch_id,
+                        text(operation, "group"),
+                        operation["created"].as_i64().unwrap_or_default(),
+                    );
+                }
+                Ok(placed)
             }),
             readiness: Arc::new(move || readiness.creation_refusal()),
             remember: Arc::new(move |choices| remember(&remembered, choices)),

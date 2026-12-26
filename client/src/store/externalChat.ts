@@ -1,9 +1,13 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { externalChat, type ChatBinding, type ChatCommand, type ChatSelection, type ChatView } from "../bridge";
+import { externalChat, onChatExport, type ChatScope, type ChatBinding, type ChatCommand, type ChatSelection, type ChatView } from "../bridge";
 import { machineCards } from "./machines";
 import type { Session } from "../ui/sessions/types";
 import type { Messenger } from "../extensions/messaging";
 import { tr, trNoop } from "../i18n";
+
+export function scopeLabel(scope: ChatScope) {
+  return scope === "global" ? tr("All projects") : scope === "project" ? tr("Project override") : tr("Session override");
+}
 
 export type ChatTarget = { title: string; inactive?: boolean; selection: ChatSelection };
 export const [chatTarget, setChatTarget] = createSignal<ChatTarget>();
@@ -11,11 +15,17 @@ export const [chatTarget, setChatTarget] = createSignal<ChatTarget>();
 const [linksRevision, setLinksRevision] = createSignal(0);
 const refreshLinks = () => setLinksRevision(n => n + 1);
 
+function watchExports(changed: () => void) {
+  const stop = onChatExport(changed).catch(() => undefined);
+  onCleanup(() => { void stop.then(unlisten => unlisten?.()); });
+}
+
 type Link = { provider: Messenger; binding: ChatBinding };
 const targetKey = (host: string, session: string, conversation: string) => JSON.stringify([host, session, conversation]);
 
 /** One bounded local snapshot per enabled adapter, shared by every row and the strip. */
 export function createChatBadges(providers: () => readonly Messenger[]) {
+  watchExports(refreshLinks);
   const [index, setIndex] = createSignal<{ machines: Map<string, Link>; aliases: Map<string, Link> }>();
   createEffect(() => {
     linksRevision();
@@ -73,11 +83,11 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
     try {
       const result = await request(command);
       if (closed) {
-        if (result.pending && (command.op === "connect" || command.op === "select")) cancel(result.pending);
+        if (result.pending && (command.op === "connect" || command.op === "select" || command.op === "select_forum")) cancel(result.pending);
         return;
       }
       if (attempt !== generation) return;
-      if (refresh && view()?.pending && !result.pending && !result.binding && !(result.account && !selection))
+      if (refresh && view()?.pending && !result.pending && !result.binding && (!result.account || !!selection || !!view()?.account))
         setError(tr("Pairing expired. Start again."));
       if (refresh && view()?.binding !== result.binding) setConfirming(false);
       if (refresh && view()?.binding) setError("");
@@ -87,11 +97,11 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
       if (closed || attempt !== generation) return;
       // Only fixed native errors are returned. The token must not be echoed.
       setError(chatError(provider, reason));
-      if (["unlink", "disconnect", "confirm", "cancel", "dismiss"].includes(command.op))
+      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "automatic", "remove_forum"].includes(command.op))
         setView(await request({ op: "status" }).catch(() => undefined));
     } finally {
       // Unlink can remove the binding even if leaving the group fails.
-      if (command.op === "confirm" || command.op === "unlink" || command.op === "disconnect") refreshLinks();
+      if (["confirm", "unlink", "disconnect", "export"].includes(command.op)) refreshLinks();
       if (!closed && attempt === generation) {
         setBusy(false);
         if (!refresh) setConfirming(false);
@@ -105,6 +115,7 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
   }
 
   onMount(() => void run({ op: "status" }));
+  watchExports(() => { if (!view()?.pending) void run({ op: "status" }, true); });
   onCleanup(() => {
     closed = true;
     clearTimeout(timer);

@@ -1315,15 +1315,25 @@ const desktop = <T>(command: string, args: Record<string, unknown>): Promise<T> 
   inTauri() ? actionInvoke<T>(command, args) : Promise.reject(DESKTOP_ACTIONS);
 
 export type ChatSelection = { computer: string; session: string; run: string; conversation: string };
-export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string };
+export const onChatExport = (listener: () => void) => onEvent<null>("external-chat-export", listener);
+export type ChatScope = "global" | "project" | "session";
+export type ChatForum = { key: string; title: string; project: string | null };
+export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string; scope?: ChatScope };
 export type ChatCommand =
   | { op: "bindings" | "status" | "test" | "setup" }
   | { op: "connect"; token: string }
   | { op: "dismiss"; key: string; notice: string }
   | { op: "confirm" | "cancel"; ticket: string }
-  | { op: "select" | "disconnect" | "unlink" | "open"; key: string };
+  | { op: "select_forum"; key: string; project: string | null }
+  | { op: "automatic"; key: string; enabled: boolean }
+  | { op: "export" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  scope?: ChatScope | null;
+  suggested?: ChatForum | null;
+  automatic?: boolean;
+  forums?: ChatForum[];
+  forum_project?: string | null;
   bindings?: ChatBinding[];
   bot: ChatPerson | null;
   account: string | null;

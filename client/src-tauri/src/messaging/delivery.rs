@@ -39,22 +39,31 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                         }
                     }
                 }
-                Some(Event::PairChat(key, actor, chat)) => {
-                    if let Some(Pending {
-                        nonce,
-                        pairing: Pairing::Group { candidate, .. },
-                        ..
-                    }) = &mut self.pending
-                    {
-                        if key == *nonce
-                            && candidate.is_none()
-                            && self
-                                .store
-                                .account
-                                .as_ref()
-                                .is_some_and(|a| a.owner.id == actor)
+                Some(Event::PairChat(key, actor, chat, forum)) => {
+                    let owner = self
+                        .store
+                        .account
+                        .as_ref()
+                        .is_some_and(|a| a.owner.id == actor);
+                    if let Some(p) = self.pending.as_mut().filter(|p| owner && key == p.nonce) {
+                        let target = match &mut p.pairing {
+                            Pairing::Group { candidate, .. } => Some((candidate, false)),
+                            Pairing::Forum { candidate, .. } => Some((candidate, true)),
+                            Pairing::Owner { .. } => None,
+                        };
+                        if let Some((candidate, wants_forum)) =
+                            target.filter(|(candidate, _)| candidate.is_none())
                         {
-                            *candidate = Some(chat);
+                            if wants_forum == forum {
+                                *candidate = Some(chat);
+                                p.problem = None;
+                            } else {
+                                p.problem = Some(if wants_forum {
+                                    "Choose a private Telegram group with topics enabled."
+                                } else {
+                                    "Choose a private Telegram group without topics."
+                                });
+                            }
                         }
                     }
                 }

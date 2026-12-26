@@ -2733,7 +2733,7 @@ leave this switch unchanged.
    and add it again. The token stays in this computer's system credential
    store. The desktop app contacts the Telegram Bot API directly.
    **Test connection** checks the token, webhook and group permissions.
-3. Choose a private Telegram group without topics. Everyone with access
+3. For a dedicated session group, choose a private Telegram group without topics. Everyone with access
    to the group can read the messages and replies shared there. Only messages
    from the Telegram account you verified in Zerus go to the agent.
    Zerus does not check the member list or pause delivery when people join
@@ -2741,11 +2741,44 @@ leave this switch unchanged.
    In the session's context menu choose **External Chat → Telegram →
    Select Telegram Group**. Select the group in Telegram and confirm its
    name in Zerus. Pairing links expire after five minutes. Each session
-   and each group can have only one binding at a time. Two SSH aliases
+   and each dedicated group can have only one binding at a time. Two SSH aliases
    for the same computer share the same session binding.
    Wait for Zerus to confirm the connection before sending your first
    message. Zerus skips messages already queued for that group at confirmation.
    If it cannot check the whole queue, let pending updates clear and retry.
+
+#### Sharing a group with topics
+
+In **Settings → Integrations → Telegram → Topic groups**, choose **All projects**
+or a Zerus project. Choose **Choose topic group**, select a private supergroup
+with topics enabled in Telegram and grant the bot **Manage Topics**. Confirm
+the group name in Zerus with **Use group**. Everyone in that group can read
+the exported messages and files. Only your verified Telegram account can
+send input to the agent.
+
+* **All projects** creates topics named `Project: Session`.
+* A project's own group takes priority and uses just the session name.
+  The project follows its Zerus catalog ID across renames and computers.
+* **External Chat → Separate group** uses a private group without topics
+  for just that session. Each session has a single active destination.
+  Changing or clearing a default or moving a session leaves its current
+  export in place. Disable it before selecting a different destination.
+
+**Automatically export new sessions** is off by default. When enabled it
+covers new sessions started from this desktop with a matching group. Startup,
+resume, fresh listings and reconnects do not enroll existing sessions.
+Use **External Chat → Add session to export** for an existing session or
+one created elsewhere. This starts with new messages. Check Telegram before
+retrying if topic creation could not be confirmed.
+
+**Disable export** stops both directions for one session. It keeps the topic
+and the bot in the group. Zerus remembers the last 64 disabled topics on
+this device. Re-enabling a session in the same group reuses its remembered
+topic and skips messages sent while disabled. Up to 64 bindings can be active
+at once. **Clear default** stops using a group for future exports. Removing
+a project default restores the all-projects fallback if configured.
+
+#### Messaging
 
 While the desktop app runs, including in the tray, messages from your
 account go to the bound agent through ordinary session input. Treat
@@ -2802,7 +2835,7 @@ If the session computer is temporarily unavailable, Zerus can keep up
 to 64 incoming messages across bindings in a private local file. Queued
 text, captions and Telegram file references are encrypted with a key
 derived from the bot credential and bound
-to its original group, machine, session and conversation. Disconnecting
+to its original group, topic (if any), machine, session and conversation. Disconnecting
 a group discards its pending input.
 Delivery resumes only for the verified machine, session and conversation.
 A full inbox delays new incoming messages in all groups. Zerus can still
@@ -2818,16 +2851,18 @@ contains no message text. **Dismiss** clears the alert without resending.
 
 A linked session shows a Telegram badge on the lower-right corner of the
 agent icon in the full card, compact row and collapsed session list. Hover
-over the badge to see the group name. Clicking the badge selects the session
+over the badge to see the group and scope. Blue means all projects, green
+means a project group and amber means a dedicated session group.
+Clicking the badge selects the session
 just like clicking the card. The badge indicates a saved link and stays
 visible during a temporary network outage. Disabling the extension hides it.
 
-**Open Chat** opens a private post link for a supergroup or Telegram Web
+**Open Chat** opens the linked topic, a private post link for a supergroup or Telegram Web
 for a basic group. A changed conversation requires a fresh pairing. Check
 both ends of a delivery marked uncertain before sending again. Zerus never
 automatically repeats an uncertain send.
 
-**Disconnect** in **External Chat** removes that binding and asks the bot
+**Disconnect** in **External Chat** removes a dedicated group binding and asks the bot
 to leave the group. Wait for the disconnected state before quitting Zerus.
 Removing the bot in Telegram alone leaves the binding and queued input in
 Zerus. You can disconnect an archived session before choosing **Forget**.

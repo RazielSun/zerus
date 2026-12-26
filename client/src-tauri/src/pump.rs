@@ -956,6 +956,27 @@ impl Pump {
         self.lock().grouping.members_of(project)
     }
 
+    pub(crate) fn project_name(&self, project: &str) -> Option<String> {
+        self.lock().grouping.project_name(project)
+    }
+
+    pub(crate) fn topic_context(
+        &self,
+        computer: &str,
+        run: &str,
+    ) -> Option<(String, String, String)> {
+        let inner = self.lock();
+        let key = format!("run:{run}");
+        let row = inner.mirror.computers.get(computer)?.rows.get(&key)?;
+        if row.run_id.as_deref() != Some(run) {
+            return None;
+        }
+        let (id, name) = inner
+            .grouping
+            .row_project(&ComputerId(computer.to_owned()), &key)?;
+        Some((id, name, row.title.clone()))
+    }
+
     pub fn default_project(&self) -> String {
         self.lock().grouping.default_project().to_owned()
     }
