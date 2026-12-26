@@ -277,18 +277,7 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(preview["message_id"], fallback[0]["message_id"])
         self.assertEqual(preview["detail"], fallback[0]["content"])
 
-    def test_completed_v1_archive_requeues_only_when_its_activity_proof_is_missing_or_stale(self):
-        identity, _, _ = self.archive_fixture()
-        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
-            db.executescript("""
-                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
-                CREATE INDEX events_session ON events(name,conversation,seq);
-            """)
-            event = dict(type="Stop", detail="archived activity sample", message_id="original", at=7)
-            db.execute("INSERT INTO events VALUES(1,?,?,?)",
-                       (identity["name"], identity["conversation_id"], json.dumps(event)))
-        self.warm_source(messages=2)
-        index = self.state / "content-search-v1/index.sqlite3"
+    def hold_worker_launch(self, index):
         # This fixture drives its own --index-catchup slices. Hold this
         # private root's launch lock so the query cannot start a second
         # writer or consume the requeued row before we observe it. Detached
@@ -302,6 +291,37 @@ class SearchIndex(unittest.TestCase):
             import fcntl
             os.fchmod(launch.fileno(), 0o600)
             fcntl.flock(launch, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_active_writer_does_not_discard_verified_hits_when_a_live_source_grows(self):
+        archive, _, _ = self.archive_fixture()
+        _, _, transcript = self.fixture()
+        self.warm_source(messages=2)
+        index = self.state / "content-search-v1/index.sqlite3"
+        self.hold_worker_launch(index)
+        with transcript.open("a") as out:
+            out.write("\n")
+        with closing(sqlite3.connect(index)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            reply = self.indexed(limit=10)
+            self.assertEqual([r["run_id"] for r in reply["results"]], [archive["run_id"]])
+            self.assertEqual(reply["unavailable_sessions"], 1)
+            self.assertTrue(reply["truncated"])
+            self.assertNotEqual(reply["index_coverage"]["state"], "unavailable")
+            writer.rollback()
+
+    def test_completed_v1_archive_requeues_only_when_its_activity_proof_is_missing_or_stale(self):
+        identity, _, _ = self.archive_fixture()
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            event = dict(type="Stop", detail="archived activity sample", message_id="original", at=7)
+            db.execute("INSERT INTO events VALUES(1,?,?,?)",
+                       (identity["name"], identity["conversation_id"], json.dumps(event)))
+        self.warm_source(messages=2)
+        index = self.state / "content-search-v1/index.sqlite3"
+        self.hold_worker_launch(index)
         for legacy_write in ["DELETE FROM activity_heads", "UPDATE input_cursors SET cursor=json_set(cursor,'$.seq',2)"]:
             with closing(sqlite3.connect(index)) as db, db:
                 self.assertEqual(db.execute("SELECT done FROM catalog_queue").fetchall(), [(1,)])
