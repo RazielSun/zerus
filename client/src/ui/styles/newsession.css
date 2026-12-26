@@ -1,16 +1,14 @@
-/* New session (NewSessionDialog.tsx), from design/webui/src/styles/setup.css
-   ("Dialog helpers" and "New session") where Qt does not differ: Qt's 660 px
-   dialog, at least 520 (NewSessionDialog.cpp:141), and rows that keep their
-   height while texts change (171-186, 685, 705). Skin tokens only. */
+/* New session and its child dialogs. Switch session shares the account rows,
+   but only the launch form uses a searchable grid. */
 @layer components {
   dialog.ns-dlg { width: min(660px, calc(100vw - 48px)); min-width: min(520px, calc(100vw - 48px)); overflow: hidden; }
-  .ns-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+  .ns-form { position: relative; container: launch / inline-size; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
   .ns-form > .dlg-body { flex: 1 1 auto; }
   .ns-form .dlg-head h2 { min-width: 0; }
   .ns-dlg .icon-btn:disabled { opacity: .4; cursor: default; background: none; }
 
-  .ns-body { padding-top: 6px; }
-  .ns-body .form-row { grid-template-columns: 130px minmax(0, 1fr); margin: 10px 0; }
+  .ns-body { padding-block: 0 6px; }
+  .ns-body .form-row { grid-template-columns: 120px minmax(0, 1fr); margin: 8px 0; }
   .ns-body .form-row.top { align-items: start; }
   .ns-body .form-row.top > label { padding-top: 5px; }
   .ns-body .form-row.top + .form-row { margin-top: 4px; }
@@ -49,16 +47,17 @@
   .ns-segbtn:disabled { opacity: .45; cursor: default; }
 
   /* The working folder's path and its two-line preview; the clone's destination takes the same height. */
-  .ns-src-detail { min-width: 0; display: flex; flex-direction: column; gap: 4px; min-height: calc(var(--fs-xs) * 1.4 * 3 + 4px); }
+  .ns-src-detail { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .ns-path { font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); }
-  .ns-preview { height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); color: var(--z-color-muted); white-space: pre-line; line-height: 1.4; }
+  .ns-preview { max-height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); color: var(--z-color-muted); white-space: pre-line; line-height: 1.4; }
+  .ns-preview:empty { display: none; }
   .ns-preview.warn { color: var(--z-color-warn); }
 
   /* Worktree: the modes, the options menu and the target path (two lines kept). */
   .ns-wt { gap: 4px; }
   .ns-menu-anchor { position: relative; }
   .menu.ns-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; }
-  .ns-wt-target { height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); overflow-wrap: anywhere; }
+  .ns-wt-target { max-height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); overflow-wrap: anywhere; }
 
   /* Account and agent (AccountChoice::Delegate): logo, bold name, meters or summary. */
   .ns-accounts { min-height: 180px; max-height: 250px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
@@ -77,7 +76,7 @@
   .ns-usage.tone-critical { color: var(--z-list-usage-critical); }
   .ns-meters { display: block; margin-left: -4px; height: 22px; overflow: hidden; }
   .ns-acc-status { margin-top: 6px; }
-  .ns-perm { margin-top: 6px; font-size: var(--fs-sm); }
+
   .ns-status { font-size: var(--fs-sm); color: var(--z-color-text-2); min-width: 0; }
   .form-row.switch-account-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .switch-session.moving .ns-accounts { min-height: 0; max-height: 172px; }
@@ -95,7 +94,7 @@
   .ns-model-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 0 8px; text-align: left; cursor: pointer; }
   .ns-model-btn:disabled { opacity: .5; cursor: default; }
   .ns-service { min-width: 0; }
-  .ns-effort { justify-self: start; min-width: 160px; }
+
 
   /* The error line and the buttons. */
   .ns-error { padding: 2px 16px 10px; font-size: var(--fs-sm); color: var(--z-color-text-2); white-space: pre-line; overflow-wrap: anywhere; }
@@ -107,7 +106,7 @@
   dialog.ns-warning { width: min(480px, calc(100vw - 48px)); }
 
   /* Choose existing… (WorktreePicker.tsx): Qt's 620 x 420 dialog. */
-  dialog.wt-dlg { width: min(620px, calc(100vw - 48px)); height: min(420px, calc(100vh - 64px)); }
+  dialog.wt-dlg { width: min(620px, calc(100vw - 48px)); height: min(465px, calc(100vh - 64px)); }
   .wt-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; }
   .wt-status { font-size: var(--fs-sm); color: var(--z-color-muted); white-space: pre-line; overflow-wrap: anywhere; }
   .wt-tree { flex: 1 1 auto; min-height: 120px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
@@ -159,3 +158,119 @@
 .agent-options label { display: flex; align-items: center; gap: 8px; margin-block-start: 9px; cursor: pointer; }
 .agent-options code { white-space: nowrap; }
 .agent-options .muted { font-size: .92em; }
+
+@layer components {
+  .ns-launch-accounts {
+    border-block: 1px solid var(--z-color-divider); padding: 9px 0 6px;
+    --account-height: max(49px, calc(36px + var(--fs-sm) * 1.4));
+  }
+  .ns-filters, .ns-quick, .ns-search, .ns-selection, .ns-agent-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .ns-filters { margin-bottom: 7px; }
+  .ns-filters > label { flex: 0 0 124px; font-size: var(--fs-sm); color: var(--z-color-label); }
+  .ns-quick { gap: 2px; margin-right: 4px; }
+  .ns-quick button, .ns-agent-choice, .ns-current, .ns-advanced {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    min-width: 0; min-height: var(--control-h); padding: 3px 8px; border-radius: var(--z-radius-md);
+    font-size: var(--fs-sm); color: var(--z-color-muted); white-space: nowrap;
+  }
+  .ns-quick button { min-width: 34px; max-width: 108px; }
+  .ns-quick .ns-more-agents { padding-inline: 5px; gap: 2px; min-width: 45px; }
+  .ns-quick .ns-acc-logo, .ns-agent-row .ns-acc-logo { width: auto; height: auto; }
+  .ns-quick button:hover, .ns-agent-choice:hover, .ns-advanced:is(:hover, [aria-expanded=true]) { background: var(--z-color-hover); color: var(--z-color-text); }
+  .ns-quick button[aria-pressed=true], .ns-agent-choice[aria-pressed=true] { color: var(--z-color-accent); background: var(--z-color-segment-on); }
+  .ns-search { flex: 1 1 auto; color: var(--z-color-muted); min-width: 90px; padding-inline: 8px; }
+  .wt-body .ns-search { flex: none; }
+  .ns-search:focus-within { border-color: var(--z-color-focus); }
+  .ns-search input { background: transparent; padding: 0; outline: none; border: 0; width: 0; flex: 1; min-width: 0; height: 100%; color: var(--z-color-text); }
+  .ns-search input::placeholder { color: var(--z-color-muted); }
+  .ns-search .icon-btn { margin-inline: -4px -8px; }
+  .ns-search .tabular { font-size: var(--fs-xs); }
+  .ns-grid { position: relative; }
+  .ns-grid .ns-accounts {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 4px;
+    height: calc(var(--account-height) * 3 + 10px); min-height: 0; max-height: none;
+    grid-auto-rows: var(--account-height); scroll-padding: 4px; overscroll-behavior: contain; scrollbar-gutter: stable;
+  }
+  .ns-grid .ns-accounts li { min-width: 0; padding: 4px 8px; gap: 9px; }
+  .ns-grid .ns-acc-logo { width: 26px; }
+  .ns-grid .ns-meters { margin: 0; }
+  .ns-grid .ns-picked { flex: none; color: var(--z-color-accent); }
+  .ns-empty { display: block; text-align: center; padding: 14px; color: var(--z-color-muted); font-size: var(--fs-sm); }
+  .ns-grid .ns-empty { position: absolute; inset: 0; pointer-events: none; }
+  .ns-selection { margin-top: 3px; justify-content: space-between; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ns-current { padding-inline: 0; min-height: 23px; font-size: inherit; }
+  .ns-current:hover { text-decoration: underline; }
+  .ns-current svg, .ns-current:hover, .ns-reset, .ns-pin[aria-pressed=true] { color: var(--z-color-accent); }
+  .ns-current svg, .ns-perm svg, .ns-search svg, .ns-advanced svg { flex: none; }
+  .ns-perm { display: inline-flex; gap: 5px; align-items: center; overflow-wrap: anywhere; }
+  .ns-choose, .ns-advanced .fast { color: var(--z-color-warn); }
+  .ns-choose { flex: none; }
+  .ns-acc-status { flex-wrap: wrap; }
+  .ns-panel {
+    position: absolute; z-index: 25; overflow: auto; overscroll-behavior: contain;
+    border: 1px solid var(--z-color-border); background: var(--z-color-raised);
+    border-radius: var(--z-radius-lg); box-shadow: var(--z-shadow-popover); font-size: var(--fs-sm);
+  }
+  #ns-agents { width: min(270px, calc(100% - 12px)); padding: 9px 8px 0; display: flex; flex-direction: column; }
+  #ns-agents > div { display: flex; flex-direction: column; min-height: 0; }
+  #ns-agents .ns-search { flex: none; }
+  .ns-agent-list { overflow: auto; overscroll-behavior: contain; max-height: calc(6 * (var(--control-h) + 5px)); margin-top: 5px; min-height: 35px; }
+  .ns-agent-row { gap: 2px; min-height: calc(var(--control-h) + 5px); }
+  .ns-agent-row.separated { margin-top: 4px; border-top: 1px solid var(--z-color-divider); padding-top: 4px; }
+  .ns-agent-row button:focus-visible { outline-offset: -2px; }
+  .ns-agent-choice { flex: 1; justify-content: flex-start; gap: 8px; color: var(--z-color-text); }
+  .ns-agent-choice .tabular { margin-left: auto; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ns-pin[aria-pressed=true] svg { fill: currentColor; }
+  .ns-pin-hint { margin-top: 5px; padding: 8px 3px; border-top: 1px solid var(--z-color-divider); font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: 120px minmax(0, 1fr) auto minmax(112px, 23%); }
+  .ns-model-pair > label:nth-of-type(2) { margin-left: 6px; }
+  .ns-inherited { color: var(--z-color-muted); }
+  .ns-advanced span { display: inline-flex; align-items: center; gap: 3px; color: var(--z-color-accent); }
+  .ns-advanced { margin-left: -8px; }
+  #ns-advanced-panel { width: min(402px, calc(100% - 12px)); padding: 10px 14px; }
+  .ns-reset { font-size: var(--fs-xs); }
+  #ns-advanced-panel .form-row { grid-template-columns: minmax(0, 1fr) minmax(0, 52%); }
+  #ns-advanced-panel .form-row:has(.hint) { display: block; color: var(--z-color-warn); }
+  #ns-advanced-panel .agent-options { margin-block: 12px; }
+  #ns-advanced-panel .agent-options label { min-height: 27px; margin-top: 3px; }
+  #ns-advanced-panel .agent-options code { order: 2; margin-left: auto; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  #ns-advanced-panel .agent-options label .muted { color: var(--z-color-text); font-size: inherit; }
+  .ns-terminal { min-height: 28px; width: 100%; }
+  .agent-options + .ns-terminal { border-top: 1px solid var(--z-color-divider); padding-top: 10px; }
+  @container launch (max-width: 612px) {
+    .ns-quick button .ell { display: none; }
+    .ns-model-pair .dropdown-trigger .ns-inherited { display: none; }
+    .ns-form .ns-start { min-width: 120px; }
+  }
+  @container launch (max-width: 552px) {
+    .ns-grid .ns-accounts { grid-template-columns: minmax(0, 1fr); }
+    .ns-body .form-row { grid-template-columns: 96px minmax(0, 1fr); }
+    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: 96px minmax(0, 1fr) auto minmax(92px, 24%); }
+  }
+  @container launch (max-width: 465px) {
+    .ns-target .ns-computer { flex-grow: 1.4; }
+    .ns-body .form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .ns-body .form-row > span:empty { display: none; }
+    .ns-body .ns-model-pair:has(label:nth-of-type(2)) { grid-template-columns: minmax(0, 1fr) minmax(94px, 35%); column-gap: 7px; }
+    .ns-model-pair > label:nth-of-type(2) { grid-row: 1; grid-column: 2; margin: 0; }
+    .ns-filters { flex-wrap: wrap; }
+    .ns-filters > label, .ns-quick { flex-basis: 100%; }
+    .ns-selection { flex-wrap: wrap; }
+    .ns-wt .ns-menu { left: auto; right: -24px; }
+    .ns-segbtn { padding-inline: 6px; white-space: normal; }
+    .ns-grid .ns-accounts li { gap: 6px; padding-inline: 5px; }
+    .ns-form .dlg-foot { gap: 5px; }
+    .ns-form .ns-start { min-width: 104px; }
+    .ns-advanced { margin: 0; }
+  }
+  @container launch (max-width: 418px) {
+    .ns-form .dlg-foot .spacer { flex-basis: 100%; }
+    .ns-form .dlg-foot { justify-content: flex-start; }
+    .ns-form .ns-start { flex: 1; }
+    #ns-advanced-panel .agent-options label { flex-wrap: wrap; }
+    #ns-advanced-panel .agent-options code { flex-basis: 100%; padding-left: 23px; }
+  }
+  @media (max-width: 520px) {
+    dialog.ns-dlg, dialog.wt-dlg { width: calc(100vw - 16px); min-width: 0; max-width: none; max-height: calc(100vh - 16px); }
+  }
+}

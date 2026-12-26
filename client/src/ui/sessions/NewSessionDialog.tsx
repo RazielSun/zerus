@@ -1,4 +1,4 @@
-import { LaunchOptions } from "./AgentOptions";
+import { LaunchAdvanced, LaunchOptions } from "./AgentOptions";
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
@@ -14,7 +14,7 @@ import { machineCards } from "../../store/machines";
 import { catalog } from "../../store/catalog";
 import { connectionOf, osOf } from "../../store/overview";
 import { projectColor } from "./organization-ui";
-import { AccountPicker } from "./AccountPicker";
+import { createLaunchFilter, LaunchAccounts } from "./LaunchAccounts";
 import { computerKey, createConfirm, dialogKey, folderKey, projectKey, type KeyControl } from "./newsession-view";
 import { LaunchWarning } from "./LaunchWarning";
 import { ModelPopover, type ModelPickerActions } from "./ModelPicker";
@@ -151,6 +151,10 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
   const form = () => s().form;
   // Until the core's first answer: nothing is locked, nothing can start.
   const fields = () => form()?.fields_enabled ?? true;
+  // Event handlers also read this value outside the render scope.
+  const editable = createMemo(() => fields() && !s().starting && !s().submitted);
+  const accounts = createLaunchFilter(s);
+  const canStart = () => !!form()?.start_enabled && !s().starting && !s().submitted && !accounts.outside();
   const project = () => s().projects[s().project];
   const computer = () => s().computers[s().computer];
   const folder = () => s().folders[s().folder];
@@ -260,7 +264,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
 
   const start = (e: Event) => {
     e.preventDefault();
-    if (!form()?.start_enabled || s().starting || s().submitted) return;
+    if (!canStart()) return;
     void startNewSession((text) => props.confirm.ask(text));
   };
 
@@ -268,6 +272,22 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
   // made `setAutoDefault(false)` goes to Start (`dialogKey`); their
   // `data-keys` names the control. Cancel and Open Machines keep Enter.
   const formKey = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
+    // Close our layer before a repeated Escape reaches the browser's
+    // non-cancelable dialog close. Dropdown handles its own list first.
+    if (e.key === "Escape" && props.popup()) {
+      e.preventDefault();
+      const owner = formEl.querySelector<HTMLElement>("[aria-expanded='true']");
+      props.setPopup(undefined);
+      owner?.focus({ preventScroll: true });
+      return;
+    }
+    if (e.key === "Escape" && !props.popup() && !s().pickerOpen && (accounts.query() || accounts.active())) {
+      e.preventDefault();
+      if (accounts.query()) accounts.setQuery("");
+      else accounts.clear();
+      return;
+    }
     const control = (e.target as HTMLElement | null)?.dataset?.keys as KeyControl | undefined;
     if (!control || control === "choice") return;
     const action = dialogKey(control, e);
@@ -394,50 +414,43 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           </div>
         </div>
 
-        <div class="form-row top">
-          <label>{tr("Account and agent")}</label>
-          <div class="col">
-            <AccountPicker id="ns-account" rows={s().accounts} selected={s().account} enabled={fields()}
-              onChoose={(index) => act.chooseAccount(index)} onSubmit={() => formEl.requestSubmit()} />
-            <Show when={s().priorityHint}>
-              <div class="row ns-acc-status"><span class="grow ns-status">{s().priorityHint}</span>
-                <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
-              </div>
-            </Show>
-            <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
-            {/* The effective permission mode of the account (owner, 2026-11-07, T-6hcfnu). */}
-            <Show when={s().accounts[s().account]?.profile?.permission_label.source ? s().accounts[s().account]?.profile : undefined}>{(p) => (
-              <div class="ns-perm dim" title={[trText(p().permission_hint), tr("Change it on the Accounts screen.")].filter(Boolean).join("\n")}>
-                {p().permission_default ? tr("Permissions: %1 (Zerus default)", trText(p().permission_label)) : tr("Permissions: %1", trText(p().permission_label))}
-              </div>
-            )}</Show>
+        <LaunchAccounts state={s} filter={accounts} enabled={editable()}
+          open={opened("agents")} toggle={toggle("agents")} choose={act.chooseAccount}
+          submit={() => formEl.requestSubmit()} refresh={act.refreshAccounts}>
+          <Show when={s().priorityHint}>
+            <div class="row ns-acc-status"><span class="grow ns-status">{s().priorityHint}</span>
+              <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
+            </div>
+          </Show>
+          <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
+          <Show when={s().accountStatus || s().hiddenAgents}>
             <div class="row ns-acc-status">
               <span class="grow ns-status">{s().accountStatus}</span>
               <Show when={s().hiddenAgents}>
-                <button type="button" class="btn small" data-keys="button" disabled={!fields()}
-                  title={tr("Show hidden agents in this dialog only")} onClick={() => act.showHiddenAgents()}>
-                  {tr("Show hidden agents")}
-                </button>
+                <button type="button" class="btn small" disabled={!fields()} onClick={() => act.showHiddenAgents()}
+                  title={tr("Show hidden agents in this dialog only")}>{tr("Show hidden agents")}</button>
               </Show>
-              <button type="button" class="btn small" data-keys="button" aria-label={tr("Refresh accounts")} disabled={!s().refreshEnabled} onClick={() => act.refreshAccounts()}>
-                <Icon name="refresh" size={12} />{tr("Refresh")}
-              </button>
             </div>
-          </div>
-        </div>
+          </Show>
+        </LaunchAccounts>
 
-        <Show when={s().launchCatalog}>{data =>
-          <LaunchOptions agent={s().agent} catalog={data()} value={s().launchOptions} disabled={!fields()} onChange={act.setLaunchOptions}/>
-        }</Show>
+        <LaunchOptions state={s} disabled={!fields()} onChange={act.setLaunchOptions} />
         <Show when={s().optionsError}><div class="form-row"><span/><span class="hint" role="status">{s().optionsError}</span></div></Show>
-        <Show when={s().modelVisible}>
-          <div class="form-row">
-            <label for="ns-model">{tr("Model")}</label>
-            <button type="button" id="ns-model" class="field ns-model-btn" data-keys="button" aria-label={tr("Model")} aria-haspopup="dialog" aria-expanded={s().pickerOpen}
-              title={tr("Models OpenCode offers on this computer. Native default uses OpenCode's configuration.")} disabled={!s().modelEnabled}
-              onClick={() => (s().pickerOpen ? act.closeModelPicker() : act.openModelPicker())}>
-              <span class="ell">{s().modelButton}</span><Icon name="chevron-down" size={14} class="ns-choice-chevron" />
-            </button>
+        <Show when={s().modelVisible || s().effortVisible}>
+          <div class="form-row ns-model-pair">
+            <Show when={s().modelVisible}>
+              <label for="ns-model">{tr("Model")}</label>
+              <button type="button" id="ns-model" class="field ns-model-btn" data-keys="button" aria-label={tr("Model")} aria-haspopup="dialog" aria-expanded={s().pickerOpen}
+                title={tr("Models OpenCode offers on this computer. Native default uses OpenCode's configuration.")} disabled={!s().modelEnabled}
+                onClick={() => (s().pickerOpen ? act.closeModelPicker() : act.openModelPicker())}>
+                <span class="ell">{s().modelButton}</span><Icon name="chevron-down" size={14} class="ns-choice-chevron" />
+              </button>
+            </Show>
+            <Show when={s().effortVisible}>
+              <label for="ns-effort">{tr("Effort")}</label>
+              <Dropdown id="ns-effort" class="field ns-effort" data-keys="select" aria-label={tr("Effort")} title={tr("Variants of the selected model. Default uses the model's own setting.")}
+                disabled={!fields()} value={s().effort} onChange={(value) => act.chooseEffort(value)} options={[...((s().efforts) ?? []).map((effort) => ({ value: effort.value, label: effort.label }))]} />
+            </Show>
           </div>
         </Show>
         <Show when={s().service.visible}>
@@ -451,14 +464,6 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
             </div>
           </div>
         </Show>
-        <Show when={s().effortVisible}>
-          <div class="form-row">
-            <label for="ns-effort">{tr("Effort")}</label>
-            <Dropdown id="ns-effort" class="field ns-effort" data-keys="select" aria-label={tr("Effort")} title={tr("Variants of the selected model. Default uses the model's own setting.")}
-              disabled={!fields()} value={s().effort} onChange={(value) => act.chooseEffort(value)} options={[...((s().efforts) ?? []).map((effort) => ({ value: effort.value, label: effort.label }))]} />
-          </div>
-        </Show>
-
         <div class="form-row">
           <label for="ns-name">{tr("Session name")}</label>
           <TextInput id="ns-name" class="field mono" data-keys="text" value={s().name} disabled={!fields()} aria-invalid={!!form()?.name_problem}
@@ -467,23 +472,18 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
         <Show when={form()?.name_problem}>
           <div class="form-row"><span /><span id="ns-name-problem" class="ns-status">{form()?.name_problem ? trText(form()!.name_problem!) : ""}</span></div>
         </Show>
-        <div class="form-row">
-          <span />
-          <label class="check" title={form()?.open_terminal_tooltip ? trText(form()!.open_terminal_tooltip) : undefined}>
-            <input type="checkbox" data-keys="check" checked={s().openTerminal} disabled={!(form()?.open_terminal_enabled ?? false)} onChange={(e) => act.setOpenTerminal(e.currentTarget.checked)} />
-            {tr("Open terminal window")}
-          </label>
-        </div>
       </div>
       {/* The error line, on its own line between the form and the buttons (264-265). */}
       <div class="ns-error" role="status">{s().error}</div>
       <div class="dlg-foot">
+        <LaunchAdvanced state={s} disabled={!editable()} onChange={act.setLaunchOptions}
+          setTerminal={act.setOpenTerminal} open={opened("advanced")} toggle={toggle("advanced")} />
         <span class="spacer" />
         <Show when={s().noMachine}>
           <button type="button" class="btn" onClick={() => act.openMachines()}>{tr("Open Machines")}</button>
         </Show>
         <button type="button" class="btn" disabled={!(form()?.cancel_enabled ?? true)} onClick={() => closeNewSession()}>{tr("Cancel")}</button>
-        <button type="submit" class="btn primary ns-start" disabled={!form()?.start_enabled || s().starting || s().submitted}>{form() ? trText(form()!.start_text) : tr("Start session")}</button>
+        <button type="submit" class="btn primary ns-start" disabled={!canStart()}>{form() ? trText(form()!.start_text) : tr("Start session")}</button>
       </div>
     </form>
   );
