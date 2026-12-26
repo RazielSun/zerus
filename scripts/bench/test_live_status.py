@@ -14,6 +14,30 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_state_contention_starts_after_the_journal_and_ends_before_stop(self):
+        transitions = bench["transitions"]
+        args = mock.Mock(events=2, tool_events=True, tool_exits=False, jitter=False,
+                         journal=True, hold_state_ms=620, hold_publisher_ms=0)
+        fixture = mock.Mock(root=Path("/fixture"))
+        journal = mock.Mock(times={})
+        order = []
+        fixture.t.side_effect = lambda *command: order.append(command[-2])
+        journal.read.side_effect = lambda limit: order.append("journal") or ([object()], 1, {})
+
+        @contextlib.contextmanager
+        def hold(path, milliseconds):
+            self.assertEqual((path, milliseconds), (fixture.root / "state/.lock", 620))
+            order.append("hold")
+            yield
+            order.append("release")
+
+        with mock.patch.dict(transitions.__globals__, hold_gate=hold, binding_file=mock.Mock(),
+                             verify_tools=mock.Mock()):
+            for _, _, status, _ in transitions(args, fixture, {"agent": {"run_id": "run"}}, {}, journal=journal):
+                order.append(status)
+        self.assertEqual(order, ["bench-tool-start", "journal", "hold", "working", "release",
+                                 "bench-tool-stop", "ready"])
+
     def test_unrelated_writes_keep_the_directory_and_file_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
