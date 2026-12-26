@@ -35,6 +35,15 @@ public snapshots retain their original metadata/history limits.
 A census retains its native directory iterators and at most one deferred path
 between slices, under a private discovery lease. Interrupted/changing censuses
 never prove absence; a crash drops the handles and starts an incomplete pass.
+The worker coalesces directory changes for one second after reaching the end
+of a walk in the same namespaces. It prepares the staged headers before
+processing history. Already queued sources can advance during this interval
+even if the walk saw concurrent changes. Each source still needs its own
+fresh binding and transcript checks. Only a complete, current census can
+prune missing paths or establish catalog readiness. An unchanged path updates
+only its census marker. History reads use a 32 KiB buffer under the 2 MiB
+read cap, charging prefetched bytes but advancing only past consumed input.
+
 The persisted queue and message cursors survive independently. An older decoder's
 refusals are revisited in indexed batches of at most 32. `unknown_metadata` means
 unprepared identity, while `invalid_metadata` means a failed metadata or binding
@@ -57,6 +66,12 @@ root. The benchmark alternates the binaries, checks the same 21 hits and reports
 median wall and user CPU time. Add `--cold` to hold the worker launch lock
 without preparing the catalog. Use `--indexed` to exercise fresh fallback
 through the index and report the first scan separately from subsequent runs.
+
+On Linux, `python3 bench/search-catchup.py OLD NEW` prepares 1,200 synthetic
+archives, adds eight histories and replaces one live binding every 20 ms for
+up to five seconds. It measures public messages indexed during the writes,
+time to drain and logical worker I/O from `/proc`. Both runs must eventually
+index all 4,096 messages. Use `--seconds 0` for a quiet catalog.
 
 The indexed fallback can remember contiguous spans of Codex rows that
 decoded without a public event. Each scan still opens the original transcript

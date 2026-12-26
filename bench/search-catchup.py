@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Compare bounded search workers while a single binding changes on Linux."""
+
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def binding(root, n, archived):
+    name = f"codex/example/session-{n}"
+    conversation = str(uuid.UUID(int=n + 1))
+    transcript = root / (conversation + ".jsonl")
+    transcript.touch()
+    record = dict(version=1, name=name, agent="codex", run_id=f"run-{n}",
+                  conversation_id=conversation, transcript=str(transcript), updated=n)
+    if archived:
+        record.update(archive_id=conversation, archived_at=n)
+        path = root / "state" / "archives" / (conversation + ".json")
+    else:
+        path = root / "state" / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+    path.write_text(json.dumps(record))
+    return path, transcript
+
+
+def measure(binary, root, args):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("HGS_", "ZERUS_CLIENT_")) and k not in ("TMUX", "TMUX_PANE")}
+    state = root / "state"
+    (state / "archives").mkdir(mode=0o700, parents=True)
+    env.update(HOME=str(root), HGS_STATE_DIR=str(state), HGS_CONFIG_DIR=str(root / "config"))
+    command = [binary, "__state", "content-search-worker"]
+    hot, _ = binding(root, 0, False)
+    for n in range(1, args.archives + 1):
+        binding(root, n, True)
+    # Measure only the incremental campaign on an already prepared catalog.
+    subprocess.run(command, env=env, check=True, timeout=130)
+    index = state / "content-search-v1"
+    report = index / "worker.json"
+    if json.loads(report.read_text())["state"] != "complete":
+        raise RuntimeError("Initial discovery did not finish")
+    for n in range(8):
+        _, transcript = binding(root, args.archives + n + 1, False)
+        with transcript.open("w") as out:
+            for m in range(args.messages):
+                for _ in range(5):
+                    print(json.dumps(dict(type="event_msg", payload=dict(
+                        type="token_count", info="x" * 256))), file=out)
+                print(json.dumps(dict(timestamp=m * 8 + n + 1, type="event_msg", payload=dict(
+                    type="agent_message", id=f"answer-{m}", message=f"Public result {m} for {n}"))),
+                    file=out)
+    record = json.loads(hot.read_text())
+    with closing(sqlite3.connect((index / "index.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+        def messages():
+            return db.execute("SELECT messages FROM totals WHERE id=1").fetchone()[0]
+
+        updates = 0
+        start = time.monotonic()
+        with subprocess.Popen(command, env=env) as worker:
+            while time.monotonic() - start < args.seconds:
+                if os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                    break
+                updates += 1
+                record["updated"] = updates
+                temporary = root / "staging"
+                temporary.write_text(json.dumps(record))
+                temporary.replace(hot)
+                time.sleep(0.02)
+            during = messages()
+            # Keep the exited worker available for /proc accounting until wait().
+            os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
+            io = {k: int(v) for k, v in (line.split(":") for line in
+                  Path("/proc", str(worker.pid), "io").read_text().splitlines())}
+            elapsed = time.monotonic() - start
+        total = messages()
+        if (worker.returncode or total != args.messages * 8
+                or json.loads(report.read_text())["state"] != "complete"):
+            raise RuntimeError(f"Worker did not drain the queue, found {total} messages")
+        print(binary, f"{updates} updates, {during}/{total} messages during churn, "
+              f"{elapsed:.3f}s total, {io['rchar']/2**20:.1f} MiB read, "
+              f"{io['wchar']/2**20:.1f} MiB written", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--archives", type=int, default=1200)
+    parser.add_argument("--messages", type=int, default=512)
+    parser.add_argument("--seconds", type=float, default=5)
+    options = parser.parse_args()
+    if not (0 <= options.seconds <= 60 and 0 <= options.archives <= 50000
+            and 1 <= options.messages <= 4096):
+        parser.error("Use 0..60 seconds, 0..50000 archives and 1..4096 messages")
+    for executable in options.binaries:
+        with tempfile.TemporaryDirectory() as scratch:
+            measure(executable.resolve(), Path(scratch).resolve(), options)
