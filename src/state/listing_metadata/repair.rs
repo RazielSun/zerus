@@ -18,7 +18,7 @@ type PointCommitHook = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
 // The frontier limits the interval to 32 revisions and 512 KiB, even
 // when one prompt burst arrives in multiple native drains.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-struct LiveProof {
+struct PointProof {
     cut: coverage::Cut,
     rows: BTreeMap<String, (i64, String, String)>,
 }
@@ -36,6 +36,101 @@ enum PointPass {
 struct Prepared {
     batch: changes::Batch,
     pass: PointPass,
+    inputs: PointInputs,
+}
+
+// Only the first settled native drain can speculate. Carry bounded,
+// locally decoded projections across a busy writer open, never a file,
+// route decision or publication proof. A later pass starts empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Default)]
+struct PointInputs {
+    bytes: usize,
+    rows: BTreeMap<String, (String, decode::Prepared)>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl PointInputs {
+    fn read(root: &Path, batch: &changes::Batch) -> Self {
+        let mut inputs = Self::default();
+        if batch.restart || !batch.caught_up || batch.keys.len() > point::PROOF_ROWS as usize {
+            return inputs;
+        }
+        let until = Instant::now() + Duration::from_millis(50);
+        let mut raw = Vec::new();
+        let mut remaining = point::PROOF_BYTES as usize;
+        for key in &batch.keys {
+            if Instant::now() >= until {
+                break;
+            }
+            let Ok((folder, leaf)) = Key::parts(&key.0) else { break };
+            let Ok(parent) = store::binding_parent(root, folder) else { break };
+            let Ok(Some(file)) = parent.open_existing_optional(leaf) else { break };
+            let Ok((stamp, length)) = store::version_and_length(&file) else { break };
+            if length > storage::ID_RECORD_BYTES || length > (STEP_BYTES - inputs.bytes) as u64 {
+                break;
+            }
+            inputs.bytes += length as usize;
+            let input = decode::Input {
+                path: parent.path.join(leaf), parent: Arc::new(parent), file, length, stamp,
+            };
+            let Ok(stamp) = input.read(&mut raw) else { break };
+            let Ok(row) = decode::prepare(key, &raw) else { break };
+            let Ok(seed) = &row.seed else { break };
+            let Some(name) = row.name.as_str() else { break };
+            let Some(left) = remaining.checked_sub(key.0.len() + stamp.len() + seed.len() + name.len()) else {
+                break;
+            };
+            remaining = left;
+            inputs.rows.insert(key.0.clone(), (stamp, row));
+        }
+        inputs
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_inputs_still_require_the_current_route_leaf_and_read_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = crate::platform::canonical(tmp.path()).unwrap();
+    Directory::open(&root).unwrap().ensure_child("listing-metadata").unwrap()
+        .replace_file("enabled", b"1\n").unwrap();
+    let name = "codex/example/prepared";
+    let key = Key(format!("{}.json", storage::label_key(name)));
+    let path = root.join(&key.0);
+    let mut record = json!({"version":1,"name":name,"agent":"codex","phase":"interrupted","prompt":"original"});
+    storage::atomic(&path, &record.to_string()).unwrap();
+    let mut batch = changes::Batch {
+        entries: 1, keys: vec![key.clone()], caught_up: true, restart: false, rename: false,
+    };
+    let mut inputs = PointInputs::read(&root, &batch);
+    assert_eq!(inputs.bytes, fs::metadata(&path).unwrap().len() as usize);
+    let fresh = inputs.rows.remove(&key.0).unwrap();
+    let mut stale = PointInputs::read(&root, &batch);
+    let mut routed = PointInputs::read(&root, &batch);
+    batch.restart = true;
+    assert_eq!(PointInputs::read(&root, &batch).bytes, 0);
+    batch.restart = false;
+    batch.caught_up = false;
+    assert_eq!(PointInputs::read(&root, &batch).bytes, 0);
+    batch.caught_up = true;
+    batch.keys.resize(point::PROOF_ROWS as usize + 1, key.clone());
+    assert_eq!(PointInputs::read(&root, &batch).bytes, 0);
+
+    let store = Store::open_index(&root, store::Index::Certified).unwrap();
+    let mut stats = Stats { bytes: STEP_BYTES, ..Stats::default() };
+    let read = |stats: &mut Stats, input| observe_binding(&store, &key, stats, None, false, input);
+    let Observation::Known { seed: Some(seed), .. } = read(&mut stats, Some(fresh)).unwrap() else { panic!() };
+    assert_eq!(seed, Seed::encode(&key, &record).unwrap());
+    let routes = root.join("name_routes");
+    fs::create_dir_all(&routes).unwrap();
+    let route = routes.join(&key.0);
+    fs::write(&route, json!({"version":1,"name":name}).to_string()).unwrap();
+    assert!(read(&mut Stats::default(), routed.rows.remove(&key.0)).is_err());
+    fs::remove_file(route).unwrap();
+    record["prompt"] = json!("newer");
+    storage::atomic(&path, &record.to_string()).unwrap();
+    assert!(matches!(read(&mut stats, stale.rows.remove(&key.0)).unwrap(), Observation::Later));
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -90,7 +185,7 @@ pub(in crate::state) struct Background {
     covered_cut: Option<coverage::Cut>,
     next_census: CensusReason,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    live_proof: Option<LiveProof>,
+    point_proof: Option<PointProof>,
     deferred_rename: Option<DeferredRename>,
     decoders: decode::Pool,
     #[cfg(unix)]
@@ -717,7 +812,7 @@ fn observe(
     stats: &mut Stats,
     census: Option<&mut QueuePage<'_>>,
 ) -> anyhow::Result<Observation> {
-    observe_binding(store, key, stats, census, true)
+    observe_binding(store, key, stats, census, true, None)
 }
 
 fn observe_binding(
@@ -726,6 +821,7 @@ fn observe_binding(
     stats: &mut Stats,
     mut census: Option<&mut QueuePage<'_>>,
     allow_cached: bool,
+    prepared: Option<(String, decode::Prepared)>,
 ) -> anyhow::Result<Observation> {
     let (folder, name) = Key::parts(&key.0)?;
     let folder = Path::new(folder);
@@ -767,6 +863,12 @@ fn observe_binding(
             stamp: Some(stamp),
             shadow: false,
         });
+    }
+    // Reopen the current leaf under the gate and check the route here.
+    // A replacement since preparation goes through the normal read path.
+    if let Some((_, row)) = prepared.filter(|(version, _)| *version == stamp) {
+        checked(parent.verify_listing())?;
+        return decoded(store, key, stats, stamp, Ok(row));
     }
     let cached = if allow_cached && census.as_ref().is_none_or(|page| page.has_sources) {
         cached_source(store, key, &stamp)?
@@ -1232,7 +1334,7 @@ fn try_point(
     changes: &mut changes::Changes,
     candidate: &mut Prepared,
     stats: &mut Stats,
-    live_proof: &mut Option<LiveProof>,
+    point_proof: &mut Option<PointProof>,
     #[cfg(test)] before_commit: &mut Option<PointCommitHook>,
     until: Instant,
 ) -> anyhow::Result<PointResult> {
@@ -1269,11 +1371,12 @@ fn try_point(
         if !same_point_namespace(&old_dirs, &dirs, key)? {
             return Ok(PointResult::Rejected(CloneReason::Namespace));
         }
-        let Some((old_seed, old_stamp, from_revision)): Option<(String, String, i64)> = store.db.query_row(
+        let Some((old_seed, old_stamp, from_revision)): Option<(String, String, i64)> = store.db.prepare_cached(
             "SELECT p.seed,p.stamp,s.revision FROM snapshots p JOIN sources s ON s.source=p.source
              WHERE p.generation=?1 AND p.source=?2 AND s.tombstone=0 AND s.issue IS NULL
                AND s.seed=p.seed AND s.stamp=p.stamp AND s.revision BETWEEN 1 AND ?3
                AND length(CAST(p.seed AS BLOB))<=262144 AND length(CAST(p.stamp AS BLOB))<=1024",
+        )?.query_row(
             params![cut.generation, key.0, revision],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()? else { return Ok(PointResult::Rejected(CloneReason::MissingBase)) };
@@ -1281,7 +1384,7 @@ fn try_point(
         // decoded bytes, never a seed looked up by the very stamp in question.
         let single = batch.keys.len() == 1;
         let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp), .. }) =
-            observe_binding(store, key, stats, None, !single)
+            observe_binding(store, key, stats, None, !single, candidate.inputs.rows.remove(&key.0))
         else {
             return Ok(PointResult::Rejected(CloneReason::Observation));
         };
@@ -1341,7 +1444,7 @@ fn try_point(
     // renewal. Only this worker's prior commit proves that old file. The
     // incoming stamp is checked independently here and again at commit.
     let mut rewritten = BTreeMap::new();
-    if let Some(prior) = live_proof.as_ref().filter(|proof| proof.cut == cut && kind == Some(PointChange::Live)) {
+    if let Some(prior) = point_proof.as_ref().filter(|proof| proof.cut == cut) {
         for (key, old_seed, old_stamp, from, _, stamp, _) in &replacements {
             if prior.rows.get(&key.0).is_some_and(|(revision, seed, version)| {
                 revision == from && seed == old_seed && version == old_stamp
@@ -1360,31 +1463,24 @@ fn try_point(
     if !point::reserve(store, retained_charge, count)? {
         return Ok(PointResult::Rejected(CloneReason::History));
     }
-    let frontier = if kind == Some(PointChange::Live) {
-        Some(tx.query_row(
-            "SELECT base_revision FROM point_frontier WHERE id=1 AND epoch=?1 AND generation=?2",
-            params![cut.epoch, cut.generation], |row| row.get::<_, i64>(0),
-        )?)
-    } else {
-        None
-    };
+    let frontier: i64 = tx.query_row(
+        "SELECT base_revision FROM point_frontier WHERE id=1 AND epoch=?1 AND generation=?2",
+        params![cut.epoch, cut.generation], |row| row.get(0),
+    )?;
     let mut next = revision;
     for (key, old_seed, old_stamp, from_revision, seed, stamp, charge) in &replacements {
         if Instant::now() >= until {
             return Ok(PointResult::Rejected(CloneReason::Deadline));
         }
         next = next.checked_add(1).ok_or_else(|| anyhow::anyhow!("Display revision is exhausted"))?;
-        tx.execute(
-            "INSERT INTO point_versions VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        tx.prepare_cached("INSERT INTO point_versions VALUES(?1,?2,?3,?4,?5,?6,?7)")?.execute(
             params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],
         )?;
-        tx.execute("UPDATE meta SET revision=?1 WHERE id=1", [next])?;
-        tx.execute(
-            "UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1",
+        tx.prepare_cached("UPDATE meta SET revision=?1 WHERE id=1")?.execute([next])?;
+        tx.prepare_cached("UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1")?.execute(
             params![key.0, seed, stamp, next],
         )?;
-        tx.execute(
-            "UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2",
+        tx.prepare_cached("UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2")?.execute(
             params![cut.generation, key.0, seed, stamp],
         )?;
         Store::record_change(&tx, key, Some(seed), Some(stamp), false)?;
@@ -1446,15 +1542,13 @@ fn try_point(
     stats.rows = replacements.len();
     // Install witnesses only after the transaction succeeds. A failed
     // attempt cannot discharge any of the next attempt's obligations.
-    *live_proof = frontier.map(|base| {
-        let mut rows = live_proof.take().filter(|previous| previous.cut == cut)
-            .map(|previous| previous.rows).unwrap_or_default();
-        rows.retain(|_, (at, _, _)| *at > base);
-        for (offset, (key, _, _, _, seed, stamp, _)) in replacements.into_iter().enumerate() {
-            rows.insert(key.0, (revision + offset as i64 + 1, seed, stamp));
-        }
-        LiveProof { cut: published.clone(), rows }
-    });
+    let mut rows = point_proof.take().filter(|previous| previous.cut == cut)
+        .map(|previous| previous.rows).unwrap_or_default();
+    rows.retain(|_, (at, _, _)| *at > frontier);
+    for (offset, (key, _, _, _, seed, stamp, _)) in replacements.into_iter().enumerate() {
+        rows.insert(key.0, (revision + offset as i64 + 1, seed, stamp));
+    }
+    *point_proof = Some(PointProof { cut: published.clone(), rows });
     stats.seed_bytes = seed_bytes;
     stats.complete = true;
     stats.done = true;
@@ -1469,7 +1563,7 @@ impl Background {
         let batch = self.changes.as_mut().unwrap().point_barrier(STEP_ENTRIES, until).unwrap();
         assert!(batch.caught_up && !batch.restart && batch.keys.len() == count);
         self.next_point_budget = Some(Duration::from_secs(2));
-        &mut self.prepared.insert(Prepared { batch, pass: PointPass::Initial }).batch.keys
+        &mut self.prepared.insert(Prepared { batch, pass: PointPass::Initial, inputs: PointInputs::default() }).batch.keys
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -1538,7 +1632,7 @@ impl Background {
         { self.prepared = None; }
         self.covered_cut = None;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        { self.live_proof = None; }
+        { self.point_proof = None; }
         self.index = None;
         self.deferred_rename = None;
     }
@@ -1614,23 +1708,32 @@ impl Background {
                     }
                 }
             }
-            self.prepared = Some(Prepared { batch, pass: PointPass::Initial });
+            let inputs = PointInputs::read(&self.root, &batch);
+            self.prepared = Some(Prepared { batch, pass: PointPass::Initial, inputs });
         }
         Ok(())
     }
 
-    fn drain(&mut self, limit: usize) -> anyhow::Result<changes::Batch> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn drain_prepared(&mut self, limit: usize) -> anyhow::Result<Prepared> {
         let changes = self.changes.as_mut().expect("active native feed");
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(Prepared { mut batch, .. }) = self.prepared.take() {
-            anyhow::ensure!(batch.entries <= limit, "Prepared change batch exceeded the step budget");
-            if batch.entries < limit && !batch.restart {
-                let extra = changes.drain(limit - batch.entries)?;
-                extend_batch(&mut batch, extra);
+        let Some(mut pending) = self.prepared.take() else {
+            return Ok(Prepared {
+                batch: changes.drain(limit)?, pass: PointPass::Initial, inputs: PointInputs::default(),
+            });
+        };
+        let batch = &mut pending.batch;
+        anyhow::ensure!(batch.entries <= limit, "Prepared change batch exceeded the step budget");
+        if batch.entries < limit && !batch.restart {
+            let extra = changes.drain(limit - batch.entries)?;
+            // Even a duplicate hint requires a new observation. Keep its
+            // original byte charge when discarding the speculative read.
+            for key in &extra.keys {
+                pending.inputs.rows.remove(&key.0);
             }
-            return Ok(batch);
+            extend_batch(batch, extra);
         }
-        changes.drain(limit)
+        Ok(pending)
     }
 
     fn hints(
@@ -1642,7 +1745,11 @@ impl Background {
         if self.changes.is_none() {
             return Ok((true, false));
         }
-        let batch = self.drain(STEP_ENTRIES - stats.entries)?;
+        let limit = STEP_ENTRIES - stats.entries;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let batch = self.drain_prepared(limit)?.batch;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let batch = self.changes.as_mut().unwrap().drain(limit)?;
         stats.entries += batch.entries;
         if batch.restart {
             store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
@@ -1740,6 +1847,14 @@ impl Background {
             reset.commit()?;
             self.next_census = CensusReason::Coverage;
         }
+        // Even a reset that discards every prepared row consumes its
+        // original raw input budget before discovery can start.
+        #[allow(unused_mut)]
+        let mut point_stats = Stats::default();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(prepared) = &self.prepared {
+            point_stats.bytes = prepared.inputs.bytes;
+        }
         let index = (epoch, store.object()?);
         if self.index.as_ref() != Some(&index) {
             if !reset_coverage && self.index.is_some() {
@@ -1774,20 +1889,18 @@ impl Background {
         // An idle feed does not copy snapshots. A pulse with unchanged
         // directory stamps does not enumerate bindings either.
         let pending_scan = scan(&store.db)?.is_some();
-        #[allow(unused_mut)]
-        let mut point_stats = Stats::default();
         let mut clone_reason = CloneReason::IdleCoverage;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let membership = self.membership.take();
         let idle = if !pending_scan && self.covered_cut.is_some() {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let pass = self.prepared.as_ref().map_or(PointPass::Initial, |p| p.pass);
+            let Prepared { mut batch, pass, inputs } = self.drain_prepared(STEP_ENTRIES)?;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
             #[cfg(target_os = "macos")]
             let continued = pass != PointPass::Initial;
             #[cfg(target_os = "macos")]
             let mut interrupted = false;
-            #[allow(unused_mut)]
-            let mut batch = self.drain(STEP_ENTRIES)?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let changes = self.changes.as_mut().unwrap();
             #[cfg(target_os = "macos")]
@@ -1841,11 +1954,11 @@ impl Background {
                 // A late event invalidates the staged certificate. Roll back
                 // and re-read the entire union, sharing one time, raw input
                 // and native event budget across at most three attempts.
-                let mut candidate = Prepared { batch, pass };
+                let mut candidate = Prepared { batch, pass, inputs };
                 for _ in 0..3 {
                     let entries = candidate.batch.entries;
                     match try_point(
-                        &store, &coverage, changes, &mut candidate, &mut point_stats, &mut self.live_proof,
+                        &store, &coverage, changes, &mut candidate, &mut point_stats, &mut self.point_proof,
                         #[cfg(test)]
                         &mut self.before_point_commit,
                         until,
@@ -1929,7 +2042,7 @@ impl Background {
                     drop(store);
                     changes.finish_burst();
                 }
-                self.prepared = Some(Prepared { batch, pass });
+                self.prepared = Some(Prepared { batch, pass, inputs: PointInputs::default() });
                 return Ok(point_stats);
             }
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
@@ -1951,7 +2064,7 @@ impl Background {
                     point_stats.continuing = true;
                     batch.entries = 0;
                     batch.caught_up = false;
-                    self.prepared = Some(Prepared { batch, pass });
+                    self.prepared = Some(Prepared { batch, pass, inputs: PointInputs::default() });
                     return Ok(point_stats);
                 }
                 clone_reason = CloneReason::Membership;
@@ -2335,7 +2448,7 @@ impl Background {
                 if stats.done {
                     self.census_reader = None;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    { self.live_proof = None; }
+                    { self.point_proof = None; }
                     self.covered_cut = stats.published_cut.clone().filter(|_| self.changes.is_some());
                     if !stats.complete {
                         self.next_census = CensusReason::Incomplete;
@@ -2417,7 +2530,7 @@ fn background(
             covered_cut: None,
             next_census: CensusReason::StreamStart,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            live_proof: None,
+            point_proof: None,
             deferred_rename: None,
             decoders: decode::Pool::default(),
             #[cfg(unix)]

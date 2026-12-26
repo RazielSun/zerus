@@ -117,7 +117,7 @@ fn verify_base(
         let stamp: String = row.get(1)?;
         let seed: String = row.get(2)?;
         let record = &Seed::decode(&key, &seed)?["record"];
-        // For a repeated live key the prior commit independently witnessed
+        // For a repeated saved or live key the prior commit independently witnessed
         // the exact old source and stamp. Require its observed successor.
         let expected = rewritten.get(key.0.as_str()).copied().unwrap_or(&stamp);
         if store.source_stamp(&key)?.as_deref() != Some(expected)
