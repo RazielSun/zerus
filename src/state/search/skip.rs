@@ -139,7 +139,7 @@ fn decode(raw: &[u8], key: &Sha256, size: u64) -> Option<Vec<(u64, u64)>> {
     }
     let mut ranges = Vec::with_capacity(body.len() / 16);
     let mut last = 0;
-    for row in body.chunks_exact(16) {
+    for row in body.as_chunks::<16>().0 {
         let start = u64::from_le_bytes(row[..8].try_into().ok()?);
         let end = u64::from_le_bytes(row[8..].try_into().ok()?);
         if start < last || end > size || end.checked_sub(start)? < MIN_GAP {
