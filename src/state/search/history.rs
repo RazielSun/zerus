@@ -12,6 +12,14 @@ mod codex;
 mod hermes;
 mod kimi;
 mod qwen;
+mod shape;
+
+pub(in crate::state) fn transcript_row(agent: &str, line: &[u8]) -> serde_json::Result<Option<Value>> {
+    if agent == "codex" && !shape::relevant(line)? {
+        return Ok(None);
+    }
+    serde_json::from_slice(line).map(Some)
+}
 
 pub(super) enum Role {
     User,

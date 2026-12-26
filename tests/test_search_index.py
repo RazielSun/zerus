@@ -219,6 +219,7 @@ class SearchIndex(unittest.TestCase):
     def test_indexed_live_queries_keep_the_current_bounded_scan_and_new_messages(self):
         _, _, transcript = self.fixture()
         self.warm_source()
+        self.hold_worker_launch(self.state / "content-search-v1/index.sqlite3")
         first = self.indexed()
         self.assertEqual(first["results"][0]["message_id"], "public-one")
         self.assertIsNotNone(first["fallback"])
@@ -228,11 +229,40 @@ class SearchIndex(unittest.TestCase):
                          payload=dict(type="agent_message", id="new-turn", message="needle new turn"))) + "\n")
         second = self.indexed()
         self.assertEqual(second["fallback"]["results"][0]["message_id"], "new-turn")
-        self.assertEqual(second["results"], [])
+        self.assertEqual([r["message_id"] for r in second["results"]], ["public-one"])
+        self.assertEqual(second["unavailable_sessions"], 0)
+        self.assertEqual(second["catalog"]["pending_paths"], 1)
         self.warm_source(messages=2)
         third = self.indexed()
         self.assertEqual(third["results"][0]["message_id"], "new-turn")
         self.assertEqual(third["fallback"]["results"][0]["message_id"], "new-turn")
+
+    def test_claude_growth_keeps_older_hits_until_a_foreign_session_marker(self):
+        identity, binding, transcript = self.fixture()
+        name = "claude/example/search"
+        target = self.state / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+        target.write_text(json.dumps({**json.loads(binding.read_text()), "name": name, "agent": "claude"}))
+        binding.unlink()
+
+        def append(session, number):
+            event = dict(sessionId=session, uuid=f"m{number}", type="assistant", timestamp=number,
+                         message=dict(role="assistant", content=f"needle reply {number}"))
+            with transcript.open("a") as out:
+                out.write(json.dumps(event) + "\n")
+
+        transcript.write_text("")
+        append(identity["conversation_id"], 1)
+        self.warm_source()
+        self.hold_worker_launch(self.state / "content-search-v1/index.sqlite3")
+        append(identity["conversation_id"], 2)
+        growing = self.indexed()
+        self.assertEqual([r["message_id"] for r in growing["results"]], ["m1"])
+        self.assertEqual([r["message_id"] for r in growing["fallback"]["results"]], ["m2", "m1"])
+        append(str(uuid.uuid4()), 3)
+        changed = self.indexed()
+        for channel in (changed, changed["fallback"]):
+            self.assertEqual(channel["results"], [])
+            self.assertEqual(channel["unavailable_sessions"], 1)
 
     def test_activity_pages_keep_exact_prior_conversations_and_reject_retired_rows(self):
         identity, archive, transcript = self.archive_fixture()
@@ -299,12 +329,17 @@ class SearchIndex(unittest.TestCase):
         index = self.state / "content-search-v1/index.sqlite3"
         self.hold_worker_launch(index)
         with transcript.open("a") as out:
-            out.write("\n")
+            # Supersede the live hit. Its old body must stay hidden even when
+            # we cannot write the requeue hint for this source.
+            event = dict(type="event_msg", timestamp=43,
+                         payload=dict(type="agent_message", id="public-one", message="changed"))
+            out.write(json.dumps(event) + "\n")
         with closing(sqlite3.connect(index)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             reply = self.indexed(limit=10)
             self.assertEqual([r["run_id"] for r in reply["results"]], [archive["run_id"]])
-            self.assertEqual(reply["unavailable_sessions"], 1)
+            self.assertEqual([r["run_id"] for r in reply["fallback"]["results"]], [archive["run_id"]])
+            self.assertEqual(reply["unavailable_sessions"], 0)
             self.assertTrue(reply["truncated"])
             self.assertNotEqual(reply["index_coverage"]["state"], "unavailable")
             writer.rollback()

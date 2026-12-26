@@ -43,9 +43,19 @@ validation; neither is inferred from a missing search match. A constant-size
 
 Foreground discovery retains its 500-file / 2,000-entry / 4 MiB raw-I/O / 500 ms
 bounds. It uses the compact projections rather than repeatedly reading large
-private histories. Small computers may wait up to 2 seconds for their first
-preparation; a catalog above 500 candidates returns bounded partial results
-while the helper continues. No partial inventory establishes absence.
+private histories. Small catalogs may wait up to 2 seconds for initial
+preparation only when a worker is running or has just been launched. A launch
+reservation, throttled retry or failed launch skips that wait. Catalogs above
+500 candidates return bounded partial results while the helper continues.
+No partial inventory establishes absence.
+
+Both ingestion and fresh scans validate Codex JSON before skipping records
+outside the public message and session boundary shapes. Only candidate rows
+need a full JSON tree. To compare release binaries on synthetic Linux or macOS
+transcripts, run `python3 bench/search-transcripts.py OLD NEW` from the repository
+root. The benchmark alternates the binaries, checks the same 21 hits and reports
+median wall and user CPU time. Add `--cold` to hold the worker launch lock
+without preparing the catalog.
 
 `hgs search --indexed --query TEXT --limit 1..100 [--cursor CURSOR]` keeps the
 `content-search-query-v1` response, exact navigation identities, insertion-bound
@@ -61,6 +71,16 @@ assistant journal entry with at most one matching transcript turn within
 three seconds in the same session, run, conversation and archive. It keeps
 native repeats, truncated previews and distinct tool events. The renderer
 still receives only the public preview and its navigation fields.
+
+When a previously caught-up live transcript grows, a query checks its binding,
+file identity, saved head and cursor samples, then validates up to 512 KiB and
+128 appended rows once per source per page within the existing proof budget.
+The query never advances the ingestion cursor. It can keep older verified hits,
+excluding snapshots and IDs reused in the suffix. Journal hits still need
+their own proof. An oversized, unstable or invalid suffix leaves the source
+pending for catch-up. The fresh scan stays enabled. A single queue ID can
+prioritize one pending source. The worker rechecks its binding and resumes
+the ordinary queue before another priority turn, including across restarts.
 
 Kimi still admits only exact, unique main-agent public wire text under the
 existing bounded profile-inventory and locator checks. No engine is contacted.

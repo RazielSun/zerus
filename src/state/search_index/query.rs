@@ -2,7 +2,7 @@
 //! histories retain the existing bounded scan, separately from the index cursor.
 use super::*;
 use regex::RegexBuilder;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const QUERY_ABI: &str = "content-search-query-v1";
 const CANDIDATE_BUDGET: usize = 512;
@@ -11,7 +11,8 @@ const FALLBACK_REPLY_BYTES: usize = 5 << 20;
 
 enum SourceProof {
     Current(Value),
-    Appended,
+    Extended(Value, BTreeSet<String>),
+    OverBudget,
     Deferred,
     Unavailable,
 }
@@ -121,6 +122,7 @@ impl Store {
         let mut progress = Progress::default();
         let mut reader = metadata::Reader::foreground(state);
         let mut verified = BTreeMap::<String, Option<Value>>::new();
+        let mut extensions = BTreeMap::new();
         let mut candidates = 0;
         let mut bytes = 2;
         let mut rejected = 0;
@@ -170,11 +172,21 @@ impl Store {
                     });
                 let target = match proof {
                     Ok(SourceProof::Current(target)) => Some(target),
+                    Ok(SourceProof::Extended(target, replaced)) => {
+                        self.query_update(|| self.revisit(&key))?;
+                        extensions.insert(key.clone(), replaced);
+                        Some(target)
+                    }
+                    Ok(SourceProof::OverBudget) if !verified.is_empty() => {
+                        // This source may fit at the start of the next page.
+                        next = before;
+                        break;
+                    }
                     Ok(SourceProof::Deferred) => {
                         next = before;
                         break;
                     }
-                    Ok(SourceProof::Unavailable | SourceProof::Appended) => {
+                    Ok(SourceProof::Unavailable | SourceProof::OverBudget) => {
                         // A failed proof always excludes this source. A busy
                         // writer can defer its maintenance until a later pass.
                         self.query_update(|| self.revisit(&key))?;
@@ -193,11 +205,18 @@ impl Store {
                 };
                 verified.insert(key.clone(), target);
             }
-            let Some(record) = verified.get(&key).and_then(Clone::clone) else {
+            let Some(Some(record)) = verified.get(&key) else {
                 continue;
             };
+            // The fresh channel owns changing snapshots and any provider ID
+            // reused by the suffix. Journal rows still need their own proof.
+            if extensions.get(&key).is_some_and(|ids| {
+                hit.message.source == "snapshot" || ids.contains(&hit.message.id)
+            }) {
+                continue;
+            }
             let proof = activity::Candidate::new(results.len(), key, &before, &hit);
-            let Some(mut hit) = search::indexed_hit(pattern.clone(), hit, &record) else {
+            let Some(mut hit) = search::indexed_hit(pattern.clone(), hit, record) else {
                 continue;
             };
             scopes.enrich(&mut hit);
@@ -273,6 +292,7 @@ impl Store {
             && status["catalog"]["fallback_sources"] == 0
             && status["catalog"]["unsupported_native"] == false
             && status["catalog"]["invalidation_overflow"] == false
+            && extensions.is_empty()
             && rejected == 0;
         let mut coverage = status["coverage"].clone();
         if !ready && coverage["state"] == "ready" {
@@ -341,6 +361,13 @@ impl Store {
                     [key],
                 )
                 .map_err(|e| e.to_string())?;
+            // One bounded hint. The worker reopens the queued path with all
+            // normal ownership checks before it can consume this source.
+            self.index.connection().execute(
+                "INSERT OR IGNORE INTO meta(key,value)
+                SELECT 'query_revisit',CAST(id AS TEXT) FROM catalog_queue
+                WHERE source=? ORDER BY id LIMIT 1", [key],
+            ).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -367,7 +394,7 @@ impl Store {
         let cursor: Cursor = serde_json::from_str(&encoded).map_err(|_| "Invalid source cursor")?;
         let stamp = match cursor.stamp.as_ref() {
             Some(stamp) => stamp,
-            None if record["agent"] == "kimi" => return Ok(SourceProof::Appended),
+            None if record["agent"] == "kimi" => return Ok(SourceProof::Unavailable),
             None => return Err("Source fingerprint unavailable".into()),
         };
         if record["agent"] == "kimi" {
@@ -375,7 +402,7 @@ impl Store {
                 .verify_wire(&record, &cursor, budget, progress, cancel)
                 .unwrap_or(false)
             {
-                return Ok(SourceProof::Appended);
+                return Ok(SourceProof::Unavailable);
             }
         } else if stamp.path != Path::new(string(&record, "transcript")) {
             return Err("Source path changed".into());
@@ -407,13 +434,89 @@ impl Store {
             return Err("Source text changed".into());
         }
         if metadata.len() > stamp.len {
-            // The indexed prefix still has the same identity/fingerprints.
-            // Do not fence a healthy append forever: make its saved input
-            // cursor pending, and let the next bounded demand ingest it.
-            return Ok(SourceProof::Appended);
+            // Growth must never make a failed Kimi locator check, changed
+            // binding or replaced file eligible for publication.
+            if !string(&record, "archive_id").is_empty() || cursor.skipping
+                || cursor.offset != stamp.len || cursor.chunk_version == 0
+            {
+                return Ok(SourceProof::Unavailable);
+            }
+            return verify_extension(
+                record, file, identity, cursor.offset..metadata.len(), progress, budget, cancel,
+            );
         }
         Ok(SourceProof::Current(record))
     }
+}
+
+// Only a previously caught-up live transcript can use this path. Its binding,
+// file identity and both saved samples have already been checked. Read just
+// the growth, once per source per page. Never advance an input cursor here.
+fn verify_extension(
+    record: Value,
+    mut file: fs::File,
+    identity: crate::platform::FileIdentity,
+    growth: std::ops::Range<u64>,
+    progress: &mut Progress,
+    budget: &Budget,
+    cancel: &AtomicBool,
+) -> Result<SourceProof> {
+    const MAX_BYTES: u64 = 512 << 10;
+    const MAX_ROWS: usize = 128;
+    let size = growth.end - growth.start;
+    if size > MAX_BYTES {
+        return Ok(SourceProof::Unavailable);
+    }
+    if size as usize > budget.bytes.saturating_sub(progress.bytes) {
+        return Ok(SourceProof::OverBudget);
+    }
+    let mut bytes = vec![0; size as usize];
+    progress.bytes += bytes.len();
+    if file
+        .seek(SeekFrom::Start(growth.start))
+        .and_then(|_| file.read_exact(&mut bytes))
+        .is_err()
+    {
+        return Ok(SourceProof::Unavailable);
+    }
+    if !crate::platform::FileIdentity::with_metadata(&file)
+        .is_ok_and(|(current, metadata)| current == identity && metadata.len() == growth.end)
+    {
+        return Ok(SourceProof::Unavailable);
+    }
+    let mut replaced = BTreeSet::new();
+    for (n, line) in bytes.split_inclusive(|c| *c == b'\n').enumerate() {
+        if n == MAX_ROWS {
+            return Ok(SourceProof::Unavailable);
+        }
+        if progress.records >= budget.records {
+            return Ok(SourceProof::OverBudget);
+        }
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= budget.deadline {
+            return Ok(SourceProof::Deferred);
+        }
+        progress.records += 1;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let value = match search::transcript_row(string(&record, "agent"), line) {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            // An uncommitted final line cannot replace a published row.
+            Err(_) if !line.ends_with(b"\n") => break,
+            Err(_) => return Ok(SourceProof::Unavailable),
+        };
+        if !search::transcript_owner_matches(&record, &value) {
+            return Ok(SourceProof::Unavailable);
+        }
+        if let Some((event, _)) = search::provider_event(string(&record, "agent"), &value) {
+            let id = string(&event, "message_id");
+            if !id.is_empty() {
+                replaced.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(SourceProof::Extended(record, replaced))
 }
 
 #[cfg(test)]

@@ -135,3 +135,29 @@ fn hermes_shares_claude_origin_and_local_command_filters() {
         assert!(provider_event(agent, &row).is_none());
     }
 }
+
+#[test]
+fn codex_first_pass_preserves_every_public_shape_and_ownership_markers() {
+    for row in [
+        r#"{"type":"session_meta","payload":{"id":"conversation"}}"#,
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"question"}}"#,
+        r#"{"payload":{"type":"agent_message","message":"answer"},"type":"event_msg"}"#,
+        r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":"answer"}}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":"answer"}}"#,
+        r#"{"type":"other","t\u0079pe":"event_msg","payload":{"type":"agent_mess\u0061ge","message":"answer"}}"#,
+    ] {
+        let expected = serde_json::from_str::<Value>(row).unwrap();
+        assert_eq!(transcript_row("codex", row.as_bytes()).unwrap(), Some(expected));
+    }
+    let noise = br#"{"type":"event_msg","payload":{"type":"token_count","data":[true,null,0,1.2,-4,"text"]}}"#;
+    assert_eq!(transcript_row("codex",noise).unwrap(), None);
+    assert!(transcript_row("kimi",noise).unwrap().is_some());
+    for bytes in [
+        br#"{"type":"tool","other":"\uD802"}"#.as_slice(),
+        br#"{"type":"tool","data":1e9999}"#,
+        br#"{"type":"tool"} trailing"#,
+        b"{\"type\":\"tool\",\"x\":\"\xff\"}",
+    ] {
+        assert!(transcript_row("codex", bytes).is_err());
+    }
+}

@@ -514,8 +514,13 @@ fn an_appended_live_prefix_is_pending_then_resumes_without_permanent_retirement(
     fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(
         (json!({"type":"event_msg","timestamp":7,"payload":{"type":"agent_message","id":"m7","message":"needle appended"}}).to_string()+"\n").as_bytes()).unwrap();
     let pending = page(&mut store, &state, None, &budget());
-    assert!(pending["results"].as_array().unwrap().is_empty());
-    assert_eq!(pending["unavailable_sessions"], 1);
+    assert_eq!(pending["results"][0]["message_id"], "m6");
+    assert_eq!(pending["results"][1]["message_id"], "m5");
+    assert_eq!(pending["unavailable_sessions"], 0);
+    assert_eq!(pending["proof"]["records"], 1);
+    assert!(pending["truncated"].as_bool().unwrap());
+    assert_eq!(page(&mut store, &state, pending["next_cursor"].as_str(), &budget())
+        ["results"][0]["message_id"], "m4");
     assert_eq!(pending["catalog"]["pending_paths"], 1);
     assert_eq!(store.index.status().unwrap().sources, 1);
     let mut consume_slices = 0;
@@ -582,8 +587,8 @@ fn competing_writer_defers_query_maintenance_but_never_admits_unverified_hits() 
         let db = store.index.connection();
         db.busy_timeout(Duration::from_millis(17)).unwrap();
         let reply = page(&mut store, &state, None, &budget());
-        assert!(reply["results"].as_array().unwrap().is_empty());
-        assert_eq!(reply["unavailable_sessions"], 1);
+        assert_eq!(reply["results"].as_array().unwrap().len(), if forget { 0 } else { 2 });
+        assert_eq!(reply["unavailable_sessions"], usize::from(forget));
         assert_ne!(reply["index_coverage"]["state"], "ready");
         let timeout: u64 = store.index.connection()
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
@@ -591,11 +596,96 @@ fn competing_writer_defers_query_maintenance_but_never_admits_unverified_hits() 
         assert_eq!(store.index.status().unwrap().sources, 1);
         other.index.connection().execute_batch("ROLLBACK").unwrap();
         let reply = page(&mut store, &state, None, &budget());
-        assert!(reply["results"].as_array().unwrap().is_empty());
         if forget {
+            assert!(reply["results"].as_array().unwrap().is_empty());
             assert_eq!(store.index.status().unwrap().sources, 0);
         } else {
             assert_eq!(reply["catalog"]["pending_paths"], 1);
         }
     }
+}
+
+#[test]
+fn live_extension_proves_only_a_bounded_consistent_suffix() {
+    use std::io::Write;
+    for (tail, eligible) in [
+        ("{\"type\":\"event_msg\",\"payload\":".to_owned(), true),
+        (
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"wrong\"}}\n".to_owned(),
+            false,
+        ),
+        ("not json\n".to_owned(), false),
+        ("{}\n".repeat(129), false),
+        (" ".repeat((512 << 10) + 1), false),
+    ] {
+        let (_temp, state, _, transcript, mut store) = source_fixture(false);
+        let cursor = |store: &Store| {
+            store
+                .index
+                .connection()
+                .query_row("SELECT cursor FROM input_cursors", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        let before = cursor(&store);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap()
+            .write_all(tail.as_bytes())
+            .unwrap();
+        let reply = page(&mut store, &state, None, &budget());
+        assert_eq!(
+            reply["results"].as_array().unwrap().len(),
+            if eligible { 2 } else { 0 }
+        );
+        assert_eq!(reply["unavailable_sessions"], usize::from(!eligible));
+        assert!(reply["proof"]["records"].as_u64().unwrap() <= 128);
+        assert_eq!(reply["catalog"]["pending_paths"], 1);
+        assert_eq!(before, cursor(&store));
+    }
+}
+
+#[test]
+fn extending_a_rewritten_prefix_does_not_authorize_saved_results() {
+    use std::io::Write;
+    for tail in [false, true] {
+        let (_temp, state, _, transcript, mut store) = source_fixture(false);
+        let mut bytes = fs::read(&transcript).unwrap();
+        let at = if tail { bytes.len() - 3 } else { 1 };
+        bytes[at] = b'!';
+        fs::write(&transcript, bytes).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap()
+            .write_all(b"{}\n")
+            .unwrap();
+        let reply = page(&mut store, &state, None, &budget());
+        assert!(reply["results"].as_array().unwrap().is_empty());
+        assert_eq!(reply["unavailable_sessions"], 1);
+    }
+}
+
+#[test]
+fn appended_replacements_are_excluded_without_losing_other_messages_or_repeating_reads() {
+    use std::io::Write;
+    let (_temp, state, _, transcript, mut store) = source_fixture(false);
+    let replacement = json!({"type":"event_msg","payload":{
+        "type":"agent_message","id":"m6","message":"corrected"}})
+    .to_string()
+        + "\n";
+    fs::OpenOptions::new()
+        .append(true)
+        .open(transcript)
+        .unwrap()
+        .write_all(replacement.as_bytes())
+        .unwrap();
+    let reply = page(&mut store, &state, None, &budget());
+    assert_eq!(reply["results"][0]["message_id"], "m5");
+    assert_eq!(reply["results"][1]["message_id"], "m4");
+    assert_eq!(reply["proof"]["records"], 1);
+    assert_eq!(reply["catalog"]["pending_paths"], 1);
+    assert_eq!(reply["unavailable_sessions"], 0);
 }
