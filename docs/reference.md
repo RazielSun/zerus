@@ -12831,9 +12831,10 @@ Loss, overflow and namespace changes always retain the restart path.
 Each slice handles at most 256 native events and 16 MiB of source input.
 Up to three attempts share one cooperative point publication budget of
 50 ms on Linux and 32 ms on macOS. An incomplete drain with 1–32
-candidate keys can continue once after releasing the gate. Only the keys
-carry over. The next slice reopens the store, drains the same native feed
-and checks every source again before publishing the union. A second
+candidate keys can continue once after releasing the gate. The worker
+keeps the keys and discards all staged rows. The next slice reopens the
+store, drains the same native feed and checks every source again before
+publishing the union. A second
 incomplete drain before staging falls back to ordinary reconciliation.
 On macOS a redrain that reaches certificate staging can still lose its
 delivery barrier or see a late binding during the directory check.
@@ -12841,9 +12842,23 @@ In [this race](benchmarks/2026-12-21-watch-redrain.md) the transaction
 rolls back and the worker gets one final slice to recheck the full union.
 Neither a timeout before staging nor a second unmatched settlement
 qualifies. The final slice cannot extend the retry chain.
+
+On macOS each continuation can prepare fresh inputs outside the gate
+after a complete drain. If only the post-stage marker was missing, the
+worker can also [avoid a duplicate sync](benchmarks/2026-12-26-mac-marker.md).
+It pins at most one successfully synced spare certificate for that retry.
+Every attempt rebuilds the proof, selects the spare slot again and
+serializes the new witness. Reuse requires the same directory, slot,
+private file, version and exact bytes. A new file needs its own durable
+write even when its contents match. A new marker after staging and all
+final coverage and source checks remain mandatory.
+
 On macOS, when two or more keys need a continuation, the worker releases the gate
 and lets the burst settle for 70 ms after the last binding event, up
 to 200 ms in total. Feed loss and a half-full queue end this wait early.
+After a post-stage timeout the worker can also wake early if the expected
+marker arrives with a newer event ID and no binding events are queued.
+The next drain still has to process those events and check for loss.
 The wait runs once per continuation and provides no evidence of delivery.
 See the [writer measurements](benchmarks/2026-12-20-index-writer-gate.md).
 One redrain is also available on macOS for an empty drain

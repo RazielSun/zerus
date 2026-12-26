@@ -6,6 +6,52 @@ use std::io::Read;
 pub(super) const DIRECTORY: &str = "listing-coverage-v1";
 const MAX_BYTES: u64 = 1024;
 
+// A macOS delivery timeout rolls back SQLite after the spare certificate
+// has already been synced. Keep one pin across the bounded retry. This
+// avoids a second sync only, never a new proof, slot selection or marker.
+#[cfg(target_os = "macos")]
+pub(super) struct SyncedCertificate {
+    directory: (u64, u64),
+    name: &'static str,
+    file: File,
+    stamp: String,
+    bytes: Vec<u8>,
+}
+
+#[cfg(target_os = "macos")]
+impl SyncedCertificate {
+    fn matches(&self, directory: &Directory, name: &str, bytes: &[u8]) -> anyhow::Result<bool> {
+        if self.name != name || self.bytes != bytes || self.directory != checked(directory.object())?
+            || store::version(&self.file)? != self.stamp
+        {
+            return Ok(false);
+        }
+        let Some(mut file) = checked(directory.read_private_optional(name))? else { return Ok(false) };
+        if store::version(&file)? != self.stamp {
+            return Ok(false);
+        }
+        let mut current = Vec::new();
+        (&mut file).take(MAX_BYTES + 1).read_to_end(&mut current)?;
+        checked(directory.verify())?;
+        Ok(current == bytes && store::version(&file)? == self.stamp)
+    }
+
+    fn publish(
+        prior: &mut Option<Self>, directory: &Directory, name: &'static str, bytes: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        if let Some(pin) = prior.as_ref() {
+            if pin.matches(directory, name, &bytes)? {
+                return Ok(());
+            }
+        }
+        let file = checked(directory.replace_file_retained(name, &bytes))?;
+        *prior = Some(Self {
+            directory: checked(directory.object())?, name, stamp: store::version(&file)?, file, bytes,
+        });
+        Ok(())
+    }
+}
+
 pub(super) fn directory(root: &Directory, create: bool) -> anyhow::Result<Directory> {
     if create {
         checked(root.ensure_listing_metadata_child(DIRECTORY))
@@ -428,6 +474,7 @@ impl Store {
         fence: Option<PublicationFence>,
         previous: Option<&Cut>,
         overlay: Option<&Key>,
+        #[cfg(target_os = "macos")] retry: Option<&mut Option<SyncedCertificate>>,
     ) -> anyhow::Result<Cut> {
         let cut = self
             .active_cut()?
@@ -445,7 +492,13 @@ impl Store {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             shared_revision,
         };
-        checked(directory.replace_file(name, &serde_json::to_vec(&witness)?))?;
+        let bytes = serde_json::to_vec(&witness)?;
+        #[cfg(target_os = "macos")]
+        if let Some(prior) = retry {
+            SyncedCertificate::publish(prior, directory, name, bytes)?;
+            return Ok(witness.cut);
+        }
+        checked(directory.replace_file(name, &bytes))?;
         Ok(witness.cut)
     }
 }

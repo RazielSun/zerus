@@ -359,17 +359,17 @@ impl Changes {
     /// Let consecutive hooks settle without contending for their writer
     /// gate. This is only a wakeup hint. Leave every event for drain.
     pub fn wait_for_activity(&self) {
-        self.wait_for_bindings(Duration::from_millis(200), None);
+        self.wait_for_bindings(Duration::from_millis(200), None, false);
     }
 
-    pub fn finish_burst(&self) {
+    pub fn finish_burst(&self, stage_timeout: bool) {
         // The worker has already seen several distinct bindings.
         // Use the ordinary quiet interval immediately and stop within
         // one idle poll even if more writes keep arriving.
-        self.wait_for_bindings(QUIET, Some(Instant::now() + Duration::from_millis(200)));
+        self.wait_for_bindings(QUIET, Some(Instant::now() + Duration::from_millis(200)), stage_timeout);
     }
 
-    fn wait_for_bindings(&self, first: Duration, stop: Option<Instant>) {
+    fn wait_for_bindings(&self, first: Duration, stop: Option<Instant>, stage_timeout: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let delivered = Arc::clone(&state.delivered);
         let mut until = Instant::now() + first;
@@ -377,19 +377,30 @@ impl Changes {
             until = until.min(deadline);
         }
         let mut wait = stop.map_or(BindingWait::Idle, BindingWait::Fixed);
+        let mut wake_on_marker = stage_timeout && self.pending.contains(&self.marker);
         let mut checked = 0;
         loop {
             if state.restart || state.events.len() >= QUEUE_EVENTS / 2 {
                 return;
             }
             let now = Instant::now();
+            let mut saw_marker = false;
             for event in state.events.range(checked..) {
                 if event.flags & EVENT_LOSS != 0 || self.requires_restart(event) {
                     return;
                 }
                 if let Some(key) = Key::at(&self.root, &event.path) {
+                    wake_on_marker = false;
                     until = wait.observe(key, now);
+                } else if wake_on_marker && event.path == self.marker && event.id > self.after {
+                    saw_marker = true;
                 }
+            }
+            // The marker can arrive twice, alongside our own certificate
+            // writes. Only a binding needs another quiet interval. Leave
+            // all events in the queue for the actual delivery check.
+            if wake_on_marker && saw_marker {
+                return;
             }
             checked = state.events.len();
             if now >= until {

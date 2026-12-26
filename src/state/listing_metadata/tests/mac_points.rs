@@ -205,6 +205,95 @@ fn idle_membership_releases_the_writer_and_rechecks_late_bindings() {
 }
 
 #[test]
+fn marker_retry_reuses_only_the_exact_synced_file_and_still_needs_delivery() {
+    for case in ["same", "writer", "replaced", "late"] {
+        let dir = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let file = path(&root);
+        let replace = |prompt: &str| {
+            let mut row = live_record();
+            row["prompt"] = json!(prompt);
+            write_at(&root, &file, &row, |publication| {
+                storage::atomic_observed(&file, &row.to_string(), publication)
+            }).unwrap();
+        };
+        let reader = || Store::read_listing(&root, store::Index::Certified).unwrap();
+        replace("Original");
+        let mut work = None;
+        let original = publish(&root, &mut work);
+        replace("Next");
+        let background = work.as_mut().unwrap();
+        let key = background.await_points(1)[0].clone();
+        background.exhaust_marker_page();
+        let step = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+        assert!(step.continuing && !step.complete && step.published_cut.is_none());
+        assert_eq!(reader().active_cut().unwrap().unwrap(), original);
+        assert!(!reader().covers(&original));
+
+        let coverage = reader().coverage_directory().unwrap();
+        let active = point::certificate_slot(&reader(), &original).unwrap();
+        let spare = point::CERTIFICATES.into_iter().enumerate()
+            .find(|(i, name)| *i != active && coverage.path.join(name).exists()).unwrap().1;
+        let version = || coverage.private_file_version(spare).unwrap().unwrap();
+        let synced = version();
+        let background = work.as_mut().unwrap();
+        background.next_point_budget = Some(Duration::from_secs(2));
+        match case {
+            "writer" => replace("Latest"),
+            "replaced" => {
+                let bytes = fs::read(coverage.path.join(spare)).unwrap();
+                coverage.replace_file(spare, &bytes).unwrap();
+                assert!(version() != synced);
+            }
+            "late" => background.repeat_after_staging(&key),
+            _ => {}
+        }
+        // Replacing a file with identical bytes still requires a durable
+        // write. A prior pin must never turn a failed sync into a commit.
+        if case != "writer" {
+            repositories::directory::fail_publication_sync(Some(coverage.path.clone()));
+        }
+        let result = repair::background_for(&root, store::Index::Certified, &mut work);
+        repositories::directory::fail_publication_sync(None);
+        if case == "replaced" {
+            assert!(result.unwrap_err().to_string().contains("fixture directory sync failure"));
+            assert_eq!(reader().active_cut().unwrap().unwrap(), original);
+            assert!(work.is_none());
+            continue;
+        }
+        let step = result.unwrap();
+        if case == "late" {
+            assert!(step.continuing && step.published_cut.is_none());
+            assert_eq!(reader().active_cut().unwrap().unwrap(), original);
+            continue;
+        }
+        let cut = if let Some(cut) = step.published_cut {
+            cut
+        } else {
+            // FSEvents can split the writer's replacement across the
+            // first sentinel and the one after restaging. A late key
+            // still requires a final pass, with no intermediate commit.
+            assert_eq!(case, "writer", "{step:?}");
+            assert!(step.continuing && step.started.is_none(), "{step:?}");
+            assert_eq!(reader().active_cut().unwrap().unwrap(), original);
+            work.as_mut().unwrap().next_point_budget = Some(Duration::from_secs(2));
+            let last = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+            assert!(!last.continuing && last.started.is_none(), "{last:?}");
+            last.published_cut.unwrap()
+        };
+        assert_eq!(cut.generation, original.generation);
+        assert_eq!(cut.high_water, original.high_water + 1);
+        assert_eq!(version() == synced, case == "same");
+        assert!(reader().covers(&cut));
+        let prompt: String = reader().db.query_row(
+            "SELECT json_extract(seed,'$.record.prompt') FROM snapshots WHERE generation=?1",
+            [cut.generation], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(prompt, if case == "writer" { "Latest" } else { "Next" });
+    }
+}
+
+#[test]
 fn interrupted_redrain_rechecks_the_latest_file_and_cannot_loop() {
     for interrupt_final in [false, true] {
         let dir = fixture();

@@ -156,6 +156,9 @@ fn a_stale_sentinel_cannot_complete_a_later_barrier() {
             path: marker.clone(),
             flags: 0x11800,
         });
+        feed.finish_burst(true);
+        assert!(feed.pending.contains(&marker));
+        assert_eq!(feed.state.lock().unwrap().events.front().unwrap().id, id);
         assert_eq!(feed.drain(256).unwrap().caught_up, complete);
     }
 }
