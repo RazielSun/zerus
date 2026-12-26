@@ -232,6 +232,17 @@ it.each(["regular", "compact", "strip"] as const)("selects the session when clic
   expect(externalChat).toHaveBeenCalledExactlyOnceWith("messaging.telegram", { op: "bindings" });
 });
 
+it.each([["project", "Project override"], ["session", "Session override"], ["global", "All projects"]] as const)(
+  "exposes the %s destination in the badge even without color", async (scope, label) => {
+    vi.mocked(externalChat).mockResolvedValue({ ...summary, bindings: [{ ...linked, scope }] });
+    fixture.rows = () => [tile({ sessionId: "s", conversationId: "c" }) as Row];
+    dispose = render(() => createComponent(SessionList, {}), host);
+    await settle();
+    const badge = host.querySelector<HTMLElement>(".sc-chat")!;
+    expect(badge.dataset.scope).toBe(scope);
+    expect(badge.getAttribute("aria-label")).toContain(label);
+  });
+
 it("tracks confirmations and persisted unlinks even if the group leave call fails", async () => {
   let linkedNow = false;
   vi.mocked(externalChat).mockImplementation(async (_, cmd) => {

@@ -1,8 +1,8 @@
 //! Telegram file IDs are opaque and safe to queue. Download URLs include
 //! the bot credential and must never cross the provider boundary.
 use super::{
-    heading_entities, post_with_fallback, Attachment, Part, PostFailure, RemoteFile, Result,
-    Telegram,
+    heading_entities, post_with_fallback, Address, Attachment, Part, PostFailure, RemoteFile,
+    Result, Telegram,
 };
 use serde_json::{json, Value};
 use zerus_client_core::attachments::{cache_name, sniff, MAX_ATTACHMENT_BYTES};
@@ -104,7 +104,7 @@ impl Telegram {
 
     pub(super) fn upload(
         &self,
-        chat: i64,
+        chat: Address,
         file: &Attachment,
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
@@ -171,7 +171,7 @@ fn photo_copy(file: &Attachment) -> Option<Attachment> {
 
 fn multipart(
     boundary: &str,
-    chat: i64,
+    chat: Address,
     field: &str,
     file: &Attachment,
     caption: Part<'_>,
@@ -180,7 +180,10 @@ fn multipart(
     let mut part = |name: &str, value: &str| {
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
     };
-    part("chat_id", &chat.to_string());
+    part("chat_id", &chat.group().to_string());
+    if let Some(thread) = chat.thread() {
+        part("message_thread_id", &thread.to_string());
+    }
     if !caption.text.is_empty() {
         part("caption", caption.text);
         if let Some(entities) = heading_entities(caption) {
@@ -230,13 +233,19 @@ mod tests {
             bytes: vec![0, 255, 1].into(),
             reference: String::new(),
         };
-        let body = multipart("bound", -5, "document", &file, "Hello\n🚀".into());
+        let body = multipart(
+            "bound",
+            Address::Group(-5),
+            "document",
+            &file,
+            "Hello\n🚀".into(),
+        );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
         assert!(text.contains("name=\"caption\"\r\n\r\nHello\n🚀\r\n"));
         assert!(text.contains("name=\"document\"; filename=\"a___отчёт.md\"\r\n"));
         assert!(body.ends_with(b"\r\n\r\n\x00\xff\x01\r\n--bound--\r\n"));
-        let body = multipart("bound", -5, "photo", &file, "".into());
+        let body = multipart("bound", Address::Group(-5), "photo", &file, "".into());
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"photo\""));
         assert!(!text.contains("caption"));

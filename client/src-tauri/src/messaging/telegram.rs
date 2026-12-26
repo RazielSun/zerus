@@ -5,8 +5,8 @@ mod media;
 mod transport_tests;
 
 use super::{
-    Adapter, Attachment, Chat, Event, Incoming, Messenger, Part, Person, PostFailure, RemoteFile,
-    Result,
+    Adapter, Address, Attachment, Chat, Event, Incoming, Messenger, Pairing, Part, Person,
+    PostFailure, RemoteFile, Result, Scope,
 };
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -40,8 +40,8 @@ fn open_url(url: &str) -> Result<()> {
 }
 
 impl Messenger for Telegram {
-    fn typing(&self, chat: i64) -> Duration {
-        let body = json!({"chat_id":chat, "action":"typing"});
+    fn typing(&self, chat: Address) -> Duration {
+        let body = address(chat, json!({"action":"typing"}));
         // A typing action lasts at most five seconds. Never queue or replay it.
         match self.request_bytes(
             "sendChatAction",
@@ -67,8 +67,8 @@ impl Messenger for Telegram {
         open_url("https://t.me/BotFather")
     }
 
-    fn pair(bot: &Person, nonce: &str, group: bool) -> Result<()> {
-        open_url(&pick(bot, nonce, group))
+    fn pair(bot: &Person, nonce: &str, pairing: &Pairing) -> Result<()> {
+        open_url(&pick(bot, nonce, pairing))
     }
 
     fn open_chat(chat: &Chat) -> Result<()> {
@@ -307,19 +307,18 @@ fn decode(update: &Value) -> Option<Event> {
         "group" | "supergroup" if id < 0 => {
             if let Some(key) = nonce {
                 // Use the pairing message only. Group settings can change after linking.
-                if !chat["username"].is_null() || chat["is_forum"] == true {
+                if !chat["username"].is_null() {
                     return None;
                 }
-                return Some(Event::PairChat(
-                    key,
-                    actor,
-                    Chat {
-                        id,
-                        title: chat["title"].as_str()?.to_owned(),
-                        message: m["message_id"].as_i64()?,
-                        large: chat["type"] == "supergroup",
-                    },
-                ));
+                let candidate = Chat {
+                    id: Address::Group(id),
+                    scope: Scope::Session,
+                    title: chat["title"].as_str()?.to_owned(),
+                    message: m["message_id"].as_i64()?,
+                    large: chat["type"] == "supergroup",
+                };
+                let forum = chat["is_forum"] == true && candidate.large;
+                return Some(Event::PairChat(key, actor, candidate, forum));
             }
             // Ignore bot commands but keep paths such as /help/capture.png.
             let command = text.trim_start().starts_with('/')
@@ -333,7 +332,17 @@ fn decode(update: &Value) -> Option<Event> {
                 return None;
             }
             Some(Event::Message {
-                chat: id,
+                chat: if chat["is_forum"] == true || m["is_topic_message"] == true {
+                    if m["is_topic_message"] != true || chat["is_forum"] != true {
+                        return None;
+                    }
+                    Address::Topic {
+                        group: id,
+                        thread: m["message_thread_id"].as_i64().filter(|v| *v > 0)?,
+                    }
+                } else {
+                    Address::Group(id)
+                },
                 message: m["message_id"].as_i64()?,
                 actor,
                 text: text.to_owned(),
@@ -368,8 +377,16 @@ impl Telegram {
     }
 }
 
+fn address(chat: Address, mut body: Value) -> Value {
+    body["chat_id"] = json!(chat.group());
+    if let Some(thread) = chat.thread() {
+        body["message_thread_id"] = json!(thread);
+    }
+    body
+}
+
 fn post_with_fallback(
-    chat: i64,
+    chat: Address,
     preferred: bool,
     mut request: impl FnMut(bool) -> std::result::Result<Value, PostFailure>,
 ) -> std::result::Result<(), PostFailure> {
@@ -377,7 +394,12 @@ fn post_with_fallback(
         Err(PostFailure::Rejected(UNSUPPORTED, _)) if preferred => request(false)?,
         result => result?,
     };
-    if sent["chat"]["id"] != chat || !sent["message_id"].is_i64() {
+    if sent["chat"]["id"] != chat.group()
+        || !sent["message_id"].is_i64()
+        || chat
+            .thread()
+            .is_some_and(|thread| sent["message_thread_id"] != thread)
+    {
         return Err(PostFailure::Unknown(UNAVAILABLE));
     }
     Ok(())
@@ -410,7 +432,7 @@ fn heading_entities(part: Part<'_>) -> Option<Value> {
 }
 
 fn send_text(
-    chat: i64,
+    chat: Address,
     part: Part<'_>,
     mut request: impl FnMut(&str, Value) -> std::result::Result<Value, PostFailure>,
 ) -> std::result::Result<usize, PostFailure> {
@@ -426,13 +448,15 @@ fn send_text(
             };
             request(
                 "sendRichMessage",
-                json!({"chat_id":chat, "rich_message":{"markdown":markdown}}),
+                address(chat, json!({"rich_message":{"markdown":markdown}})),
             )
         } else {
             let plain = prefix(text, 4096);
             consumed = plain.len();
-            let mut body =
-                json!({"chat_id":chat, "text":plain, "link_preview_options":{"is_disabled":true}});
+            let mut body = address(
+                chat,
+                json!({"text":plain, "link_preview_options":{"is_disabled":true}}),
+            );
             if let Some(entities) = heading_entities(part) {
                 body["entities"] = entities;
             }
@@ -482,7 +506,7 @@ impl Adapter for Telegram {
         Ok(batch)
     }
 
-    fn post(&self, chat: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
+    fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
         send_text(chat, part, |method, body| self.request(method, body))
     }
 
@@ -496,11 +520,51 @@ impl Adapter for Telegram {
 
     fn post_file(
         &self,
-        chat: i64,
+        chat: Address,
         file: &Attachment,
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
         self.upload(chat, file, caption)
+    }
+
+    fn check_forum(&self, group: i64) -> Result<()> {
+        let chat = self.call("getChat", json!({"chat_id":group}))?;
+        if chat["id"] != group
+            || chat["type"] != "supergroup"
+            || chat["is_forum"] != true
+            || !chat["username"].is_null()
+            || chat["active_usernames"]
+                .as_array()
+                .is_some_and(|names| !names.is_empty())
+        {
+            return Err("Choose a private Telegram group with topics enabled.");
+        }
+        let member = self.call(
+            "getChatMember",
+            json!({"chat_id":group,"user_id":self.bot_id}),
+        )?;
+        if member["user"]["id"] != self.bot_id
+            || member["status"] != "administrator"
+            || member["can_manage_topics"] != true
+        {
+            return Err("Give the bot Manage Topics permission in Telegram.");
+        }
+        Ok(())
+    }
+
+    fn create_topic(&self, group: i64, title: &str) -> Result<i64> {
+        const UNKNOWN: &str = "Topic creation is uncertain. Check Telegram before trying again.";
+        let reply = self
+            .request("createForumTopic", json!({"chat_id":group,"name":title}))
+            .map_err(|error| match error {
+                PostFailure::Unknown(_) => UNKNOWN,
+                PostFailure::Rejected(RATE_LIMIT, _) => RATE_LIMIT,
+                PostFailure::Rejected(_, _) => REJECTED,
+            })?;
+        reply["message_thread_id"]
+            .as_i64()
+            .filter(|v| *v > 1)
+            .ok_or(UNKNOWN)
     }
 
     fn leave(&self, chat: i64) -> Result<()> {
@@ -537,26 +601,26 @@ impl Adapter for Telegram {
     }
 }
 
-fn pick(bot: &Person, key: &str, group: bool) -> String {
-    format!(
-        "https://t.me/{}?{}={}",
-        bot.name,
-        if group { "startgroup" } else { "start" },
-        key
-    )
+fn pick(bot: &Person, key: &str, pairing: &Pairing) -> String {
+    let (command, rights) = match pairing {
+        Pairing::Owner { .. } => ("start", ""),
+        Pairing::Group { .. } => ("startgroup", ""),
+        Pairing::Forum { .. } => ("startgroup", "&admin=manage_topics"),
+    };
+    format!("https://t.me/{}?{command}={key}{rights}", bot.name)
 }
 
 fn open(chat: &Chat) -> String {
     if chat.large {
         format!(
             "https://t.me/c/{}/{}",
-            -chat.id - 1_000_000_000_000_i64,
-            chat.message
+            -chat.id.group() - 1_000_000_000_000_i64,
+            chat.id.thread().unwrap_or(chat.message)
         )
     } else {
         // Basic groups have no t.me/c post links. Web A accepts their
         // signed peer ID in the fragment, without a group invitation.
-        format!("https://web.telegram.org/a/#{}", chat.id)
+        format!("https://web.telegram.org/a/#{}", chat.id.group())
     }
 }
 
@@ -599,10 +663,10 @@ mod tests {
     }
 
     #[test]
-    fn group_visibility_and_topics_only_affect_pairing() {
+    fn separate_forum_pairs_and_never_treat_general_as_a_direct_group() {
         let mut u = json!({"message":{"message_id":12,"chat":{"type":"supergroup","id":-3,"title":"Project"},
             "from":{"id":2,"is_bot":false},"text":format!("/start {}", "a".repeat(32))}});
-        assert!(matches!(decode(&u), Some(Event::PairChat(_, 2, _))));
+        assert!(matches!(decode(&u), Some(Event::PairChat(_, 2, _, false))));
         for field in ["username", "is_forum"] {
             let mut changed = u.clone();
             changed["message"]["chat"][field] = if field == "username" {
@@ -610,12 +674,33 @@ mod tests {
             } else {
                 json!(true)
             };
+            if field == "is_forum" {
+                assert!(matches!(
+                    decode(&changed),
+                    Some(Event::PairChat(_, 2, _, true))
+                ));
+                changed["message"]["text"] = json!("hello");
+                assert!(decode(&changed).is_none());
+                changed["message"]["is_topic_message"] = json!(true);
+                changed["message"]["message_thread_id"] = json!(42);
+                assert!(matches!(
+                    decode(&changed),
+                    Some(Event::Message {
+                        chat: Address::Topic {
+                            group: -3,
+                            thread: 42
+                        },
+                        ..
+                    })
+                ));
+                continue;
+            }
             assert!(decode(&changed).is_none());
             changed["message"]["text"] = json!("hello");
             assert!(matches!(
                 decode(&changed),
                 Some(Event::Message {
-                    chat: -3,
+                    chat: Address::Group(-3),
                     actor: 2,
                     ..
                 })
@@ -654,7 +739,7 @@ mod tests {
             decode(&u),
             Some(Event::Message {
                 actor: 2,
-                chat: -3,
+                chat: Address::Group(-3),
                 ..
             })
         ));
@@ -740,7 +825,7 @@ mod tests {
             "| a | b |",
             "~~done~~",
         ] {
-            let result = send_text(-9, text.into(), |method, body| {
+            let result = send_text(Address::Group(-9), text.into(), |method, body| {
                 assert_eq!(method, "sendRichMessage");
                 assert_eq!(body, json!({"chat_id":-9,"rich_message":{"markdown":text}}));
                 ack()
@@ -751,7 +836,7 @@ mod tests {
         let api = Telegram::new(format!("1:{}", "a".repeat(32))).unwrap();
         assert_eq!(api.parts(&text), vec![text.as_str()]);
         let mut calls = Vec::new();
-        let result = send_text(-9, text.as_str().into(), |method, body| {
+        let result = send_text(Address::Group(-9), text.as_str().into(), |method, body| {
             calls.push(method.to_owned());
             if calls.len() == 1 {
                 answer(400, br#"{"ok":false,"error_code":400}"#)
@@ -764,7 +849,7 @@ mod tests {
         assert_eq!(result.ok(), Some(prefix(&text, 4096).len()));
         for code in [401, 403, 429, 500] {
             let mut attempts = 0;
-            assert!(send_text(-9, "**test**".into(), |_, _| {
+            assert!(send_text(Address::Group(-9), "**test**".into(), |_, _| {
                 attempts += 1;
                 answer(code, br#"{"ok":false}"#)
             })
@@ -772,7 +857,7 @@ mod tests {
             assert_eq!(attempts, 1);
         }
         assert!(matches!(
-            send_text(-9, "plain".into(), |method, body| {
+            send_text(Address::Group(-9), "plain".into(), |method, body| {
                 assert_eq!(method, "sendMessage");
                 assert_eq!(body["text"], "plain");
                 Ok(json!({"chat":{"id":-10},"message_id":123}))

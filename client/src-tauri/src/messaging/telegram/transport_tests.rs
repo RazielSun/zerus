@@ -109,8 +109,10 @@ fn photo_roundtrip_keeps_bytes_and_caption_on_document_fallback() {
         .unwrap();
     assert_eq!(attachment.mime, "image/png");
     assert_eq!(&*attachment.bytes, png);
-    assert!(api.post_file(-5, &attachment, caption.into()).is_ok());
-    assert!(api.post(-5, "**done**".into()).is_ok());
+    assert!(api
+        .post_file(Address::Group(-5), &attachment, caption.into())
+        .is_ok());
+    assert!(api.post(Address::Group(-5), "**done**".into()).is_ok());
     server.join().unwrap();
 }
 
@@ -181,7 +183,7 @@ fn final_activity_reply_posts_local_png_once_as_a_photo_with_caption() {
         assert!(body.windows(png.len()).any(|part| part == png));
     });
     assert!(api
-        .post_file(-5, &image, api.caption(&item.text).into())
+        .post_file(Address::Group(-5), &image, api.caption(&item.text).into())
         .is_ok());
     server.join().unwrap();
 }
@@ -223,7 +225,9 @@ fn activity_bitmap_and_webp_are_delivered_as_photos_and_gif_as_animation() {
             bytes: data.into(),
             reference: String::new(),
         };
-        assert!(api.post_file(-5, &file, "preview".into()).is_ok());
+        assert!(api
+            .post_file(Address::Group(-5), &file, "preview".into())
+            .is_ok());
     }
     server.join().unwrap();
 }
@@ -251,8 +255,8 @@ fn typing_is_a_transient_action_and_respects_the_provider_cooldown() {
             );
         }
     });
-    assert_eq!(api.typing(-5), Duration::from_secs(4));
-    assert_eq!(api.typing(-5), Duration::from_secs(33));
+    assert_eq!(api.typing(Address::Group(-5)), Duration::from_secs(4));
+    assert_eq!(api.typing(Address::Group(-5)), Duration::from_secs(33));
     server.join().unwrap();
 }
 
@@ -303,10 +307,10 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
             text: &text,
             heading: true,
         };
-        assert_eq!(api.post(-5, owner).ok(), Some(text.len()));
+        assert_eq!(api.post(Address::Group(-5), owner).ok(), Some(text.len()));
         assert_eq!(
             api.post(
-                -5,
+                Address::Group(-5),
                 Part {
                     text: &formatted,
                     heading: true
@@ -321,8 +325,79 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
             bytes: vec![1, 2].into(),
             reference: String::new(),
         };
-        assert!(api.post_file(-5, &file, owner).is_ok());
-        assert_eq!(api.post(-5, text.as_str().into()).ok(), Some(text.len()));
+        assert!(api.post_file(Address::Group(-5), &file, owner).is_ok());
+        assert_eq!(
+            api.post(Address::Group(-5), text.as_str().into()).ok(),
+            Some(text.len())
+        );
     }
+    server.join().unwrap();
+}
+
+#[test]
+fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thread() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let request = |method: &str, status, reply: &[u8]| {
+            let bytes = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                status,
+                reply,
+            );
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let group = br#"{"ok":true,"result":{"id":-5,"is_forum":true,"type":"supergroup"}}"#;
+        for allowed in [false, true] {
+            assert_eq!(request("getChat", 200, group), json!({"chat_id":-5}));
+            let member = json!({"ok":true,"result":{"status":"administrator","user":{"id":1},"can_manage_topics":allowed}});
+            assert_eq!(
+                request("getChatMember", 200, member.to_string().as_bytes()),
+                json!({"chat_id":-5,"user_id":1})
+            );
+        }
+        let receipt =
+            br#"{"ok":true,"result":{"message_id":51,"message_thread_id":42,"chat":{"id":-5}}}"#;
+        assert_eq!(
+            request(
+                "createForumTopic",
+                200,
+                br#"{"ok":true,"result":{"message_thread_id":42}}"#
+            ),
+            json!({"chat_id":-5,"name":"Design: Review"})
+        );
+        for body in [
+            request("sendChatAction", 200, br#"{"ok":true,"result":true}"#),
+            request("sendRichMessage", 400, br#"{"ok":false,"error_code":400}"#),
+            request("sendMessage", 200, receipt),
+        ] {
+            assert_eq!(body["chat_id"], -5);
+            assert_eq!(body["message_thread_id"], 42);
+        }
+        let doc = exchange(&listener, "POST /bot1:fixture/sendDocument", 200, receipt);
+        assert!(String::from_utf8_lossy(&doc).contains("name=\"message_thread_id\"\r\n\r\n42\r\n"));
+        request(
+            "sendMessage",
+            200,
+            br#"{"ok":true,"result":{"message_id":52,"message_thread_id":43,"chat":{"id":-5}}}"#,
+        );
+    });
+    assert!(api.check_forum(-5).is_err());
+    api.check_forum(-5).unwrap();
+    let thread = api.create_topic(-5, "Design: Review").unwrap();
+    let target = Address::Topic { group: -5, thread };
+    assert_eq!(api.typing(target), Duration::from_secs(4));
+    assert!(api.post(target, "**done**".into()).is_ok());
+    let file = Attachment {
+        name: "notes.txt".into(),
+        mime: "text/plain".into(),
+        bytes: b"notes"[..].into(),
+        reference: String::new(),
+    };
+    assert!(api.post_file(target, &file, "".into()).is_ok());
+    assert!(matches!(
+        api.post(target, "plain".into()),
+        Err(PostFailure::Unknown(_))
+    ));
     server.join().unwrap();
 }

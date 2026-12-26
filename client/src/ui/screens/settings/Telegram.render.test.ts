@@ -2,6 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
+import { applyGrouping, emptyGrouping } from "../../../store/organization";
+import { emptyBatch } from "../../../types";
 import type { ChatView } from "../../../bridge";
 import { setExtensionEnabled } from "../../../extensions/registry";
 import { TelegramForm } from "./Telegram";
@@ -246,4 +248,73 @@ it("acknowledges only the visible delivery failure on the current binding", asyn
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "dismiss", key: "binding", notice: "refusal" }, target.selection);
   await vi.waitFor(() => expect(button("Dismiss")).toBeUndefined());
   expect(document.body.textContent).toContain("Connected");
+});
+
+it("pairs and confirms an all-project forum before enabling automatic exports", async () => {
+  const forum = { key: "all", project: null, title: "Workspace" };
+  const ready = { ...connected, forums: [forum] };
+  mock.mockResolvedValueOnce(connected)
+    .mockResolvedValueOnce({ ...connected, pending: "pick", group: forum.title })
+    .mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce({ ...ready, automatic: true })
+    .mockResolvedValue(connected);
+  mount();
+  await vi.waitFor(() => expect(button("Choose topic group")).toBeTruthy());
+  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle().disabled).toBe(true);
+  button("Choose topic group").click();
+  await vi.waitFor(() => expect(button("Use group")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select_forum", key: "account", project: null }, undefined);
+  expect(document.body.textContent).toContain("Workspace");
+  expect(document.body.textContent).toContain("Everyone in the group");
+  button("Use group").click();
+  await vi.waitFor(() => expect(toggle().disabled).toBe(false));
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "confirm", ticket: "pick" }, undefined);
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  toggle().click();
+  await vi.waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "automatic", key: "account", enabled: true }, undefined);
+  button("Clear default").click();
+  await vi.waitFor(() => expect(toggle().disabled).toBe(true));
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "remove_forum", key: "all" }, undefined);
+});
+
+it("adds and disables a project topic without asking the bot to leave the group", async () => {
+  const suggested = { key: "project-key", project: "design", title: "Design forum" };
+  const ready = { ...connected, suggested };
+  mock.mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce({ ...linked, chat: suggested.title, scope: "project" })
+    .mockResolvedValue(ready);
+  mount(true);
+  await vi.waitFor(() => expect(button("Add session to export")).toBeTruthy());
+  expect(document.body.textContent).toContain(suggested.title);
+  expect(document.body.textContent).toContain("Project override");
+  expect(button("Separate group")).toBeTruthy();
+  button("Add session to export").click();
+  await vi.waitFor(() => expect(button("Disable export")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "project-key" }, target.selection);
+  expect(button("Disconnect")).toBeUndefined();
+  button("Disable export").click();
+  await vi.waitFor(() => expect(button("Add session to export")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "unlink", key: "binding" }, target.selection);
+});
+
+it("uses the selected Zerus project ID for the topic group, even after the name changes", async () => {
+  const setName = (name: string) => applyGrouping({ ...emptyBatch(), grouping: { ...emptyGrouping(), loaded: true,
+    headers: [{ id: "p", name, color: null, accessible: true, collapsed: false, is_default: false, palette: 0 }] } });
+  setName("Design");
+  try {
+    mock.mockResolvedValue(connected);
+    mount();
+    await vi.waitFor(() => expect(button("Choose topic group")).toBeTruthy());
+    document.getElementById("telegram-scope")!.click();
+    await vi.waitFor(() => expect(button("Design")).toBeTruthy());
+    button("Design").click();
+    setName("Redesign");
+    expect(document.getElementById("telegram-scope")?.textContent).toContain("Redesign");
+    button("Choose topic group").click();
+    expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select_forum", key: "account", project: "p" }, undefined);
+  } finally {
+    applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
+  }
 });

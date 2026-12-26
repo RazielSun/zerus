@@ -1,13 +1,16 @@
 //! One bounded queue per built-in messenger. Only enabled extensions own a
 //! worker, a store lock and credentials. Disabled queues sleep until notified.
-use super::{claim, telegram::Telegram, Host, Messenger, Request, Result, Worker, UNAVAILABLE};
+use super::{
+    claim, telegram::Telegram, topics::Launch, Host, Messenger, Request, Result, Worker,
+    UNAVAILABLE,
+};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use zerus_client_core::settings::Settings;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Messaging(Vec<Arc<Endpoint>>);
 
 struct Endpoint {
@@ -17,6 +20,7 @@ struct Endpoint {
 }
 
 enum Message {
+    Created(u64, Launch),
     Reload,
     Request(u64, Request),
 }
@@ -62,6 +66,39 @@ pub fn start(
 }
 
 impl Messaging {
+    pub(crate) fn created(
+        &self,
+        app: &tauri::AppHandle,
+        computer: &str,
+        launch: &str,
+        project: &str,
+        created: i64,
+    ) {
+        if launch.is_empty() || project.is_empty() || created <= 0 {
+            return;
+        }
+        for e in &self.0 {
+            let version = e.revision.load(Ordering::Acquire);
+            let _ = e.tx.try_send(Message::Created(
+                version,
+                Launch {
+                    changed: {
+                        use tauri::Emitter;
+                        let app = app.clone();
+                        Arc::new(move || {
+                            let _ = app.emit("external-chat-export", ());
+                        })
+                    },
+                    computer: computer.into(),
+                    launch: launch.into(),
+                    project: project.into(),
+                    created,
+                    expires: Instant::now() + Duration::from_secs(120),
+                },
+            ));
+        }
+    }
+
     pub(super) fn request(&self, provider: &str, request: Request) -> Result<()> {
         let endpoint = self
             .0
@@ -141,6 +178,14 @@ fn serve<A: Messenger>(
                     Err(_) => return,
                 },
             };
+            if let Message::Created(sent, launch) = message {
+                if let Ok((w, _)) = &mut active {
+                    if sent == activation.version && activation.check().is_ok() {
+                        w.enqueue(launch);
+                    }
+                }
+                continue;
+            }
             if let Message::Request(sent, (cmd, session, reply)) = message {
                 let result = match &mut active {
                     Ok((w, _)) if sent == activation.version && activation.check().is_ok() => {
@@ -164,8 +209,15 @@ impl<A: Messenger> Worker<A> {
         {
             self.cancel();
         }
+        if !self.launches.is_empty() && self.api.is_some() && Instant::now() >= *next {
+            self.advance_launch();
+        }
         if !self.polling() {
-            return None;
+            if self.launches.is_empty() || self.api.is_none() {
+                return None;
+            }
+            *next = Instant::now() + Duration::from_millis(400);
+            return Some(Duration::from_millis(400));
         }
         if self.typing.is_none() && self.store.links.iter().any(|link| !link.paused) {
             self.typing = super::typing::Watch::start(

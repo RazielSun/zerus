@@ -1,9 +1,11 @@
-import { createSignal, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { telegram } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { createChatView } from "../../../store/externalChat";
+import { grouping, headerOf } from "../../../store/organization";
+import { Dropdown } from "../../lib/Dropdown";
 import { TextInput } from "../../lib/TextField";
-import { Actions, Row } from "./ui";
+import { Actions, Row, ToggleRow } from "./ui";
 
 export function TelegramForm() {
   const { view, busy, problem, tested, confirming, setConfirming, run } = createChatView(telegram);
@@ -25,18 +27,23 @@ export function TelegramForm() {
         <Row label={trNoop("Bot")} hint={tr("Use External Chat in a session menu to connect a private group.")}>
           <strong dir="ltr">@{view()?.bot?.name}</strong>
         </Row>
-        <Show when={confirming()} fallback={
-          <Actions>
-            <button class="btn" disabled={busy()} onClick={() => run({ op: "test" })}>{tr("Test connection")}</button>
-            <button class="btn" disabled={busy()} onClick={() => setConfirming(true)}>{tr("Disconnect")}</button>
-            <Show when={tested() && !problem()}><span role="status">{tr("Connection successful")}</span></Show>
-          </Actions>
-        }>
-          <p class="set-hint" role="status">{busy() ? tr("Disconnecting…") : tr("Disconnect every session and remove the saved token from this computer?")}</p>
-          <Actions>
-            <button class="btn" disabled={busy()} onClick={() => setConfirming(false)}>{tr("Cancel")}</button>
-            <button class="btn danger" disabled={busy()} onClick={() => run({ op: "disconnect", key: view()!.account! })}>{tr("Disconnect")}</button>
-          </Actions>
+        <Show when={!confirming()}>
+          <TopicGroups view={view} busy={busy} run={run} />
+        </Show>
+        <Show when={!view()?.pending}>
+          <Show when={confirming()} fallback={
+            <Actions>
+              <button class="btn" disabled={busy()} onClick={() => run({ op: "test" })}>{tr("Test connection")}</button>
+              <button class="btn" disabled={busy()} onClick={() => setConfirming(true)}>{tr("Disconnect")}</button>
+              <Show when={tested() && !problem()}><span role="status">{tr("Connection successful")}</span></Show>
+            </Actions>
+          }>
+            <p class="set-hint" role="status">{busy() ? tr("Disconnecting…") : tr("Disconnect every session and remove the saved token from this computer?")}</p>
+            <Actions>
+              <button class="btn" disabled={busy()} onClick={() => setConfirming(false)}>{tr("Cancel")}</button>
+              <button class="btn danger" disabled={busy()} onClick={() => run({ op: "disconnect", key: view()!.account! })}>{tr("Disconnect")}</button>
+            </Actions>
+          </Show>
         </Show>
       </Match>
       <Match when={view()?.pending}>
@@ -68,4 +75,46 @@ export function TelegramForm() {
     </Switch>
     <Show when={problem()}>{issue => <p role="alert" class="dlg-error">{issue()}</p>}</Show>
   </>;
+}
+
+function TopicGroups(props: Pick<ReturnType<typeof createChatView>, "view" | "busy" | "run">) {
+  const { view, busy, run } = props;
+  const [project, setProject] = createSignal("");
+  const scope = (id?: string | null) => id ? headerOf(id)?.name ?? tr("Unavailable project") : tr("All projects");
+  const projects = () => [
+    { value: "", label: tr("All projects") },
+    ...grouping().headers.filter(h => h.accessible).map(h => ({ value: h.id, label: h.name })),
+  ];
+  return <Show when={view()?.pending} fallback={<>
+    <Row label={trNoop("Topic groups")} for="telegram-scope" wide
+      hint={project() ? tr("Topics use the session name. This group takes priority over All projects.") : tr("Topics use the project and session names, for example “Design: Review”.")}>
+      <Dropdown id="telegram-scope" class="field" disabled={busy()} value={project()} options={projects()} onChange={setProject} />
+    </Row>
+    <Actions>
+      <button class="btn" disabled={busy() || (!!project() && !headerOf(project())?.accessible)}
+        onClick={() => run({ op: "select_forum", key: view()!.account!, project: project() || null })}>
+        {tr("Choose topic group")}
+      </button>
+    </Actions>
+    <For each={view()?.forums}>{forum =>
+      <Row label={<bdi>{scope(forum.project)}</bdi>} hint={<bdi>{forum.title}</bdi>}>
+        <button class="btn" disabled={busy()} aria-label={tr("Stop using %1 for new exports", forum.title)}
+          onClick={() => run({ op: "remove_forum", key: forum.key })}>{tr("Clear default")}</button>
+      </Row>}
+    </For>
+    <ToggleRow label={trNoop("Automatically export new sessions")} checked={!!view()?.automatic}
+      disabled={busy() || !view()?.forums?.length} onChange={enabled => run({ op: "automatic", key: view()!.account!, enabled })}
+      hint={tr("Applies to new sessions started here. Existing exports keep their groups. Use External Chat in a session menu to add or disable an export.")} />
+  </>}>
+    <Row label={trNoop("Topic group")} hint={<bdi>{scope(view()?.forum_project)}</bdi>}>
+      <Show when={view()?.group} fallback={<span role="status">{tr("Waiting for Telegram…")}</span>}>
+        {group => <strong><bdi>{group()}</bdi></strong>}
+      </Show>
+    </Row>
+    <p class="set-hint">{tr("Choose a private Telegram group with topics enabled. Allow the bot to manage topics. Everyone in the group can read exported messages and files.")}</p>
+    <Actions>
+      <button class="btn" disabled={busy()} onClick={() => run({ op: "cancel", ticket: view()!.pending! })}>{tr("Cancel")}</button>
+      <button class="btn primary" disabled={busy() || !view()?.group} onClick={() => run({ op: "confirm", ticket: view()!.pending! })}>{tr("Use group")}</button>
+    </Actions>
+  </Show>;
 }

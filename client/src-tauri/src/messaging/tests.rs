@@ -17,6 +17,7 @@ struct FakeAdapter {
     disable_on_poll: Option<Arc<AtomicU64>>,
     pending_failed: Cell<bool>,
     sent: RefCell<Vec<(i64, String)>>,
+    topics: RefCell<Vec<(i64, String)>>,
     no_network: Cell<bool>,
     lost_ack: Cell<bool>,
     rate_limit: Cell<bool>,
@@ -57,7 +58,7 @@ impl Adapter for FakeAdapter {
     }
     fn post_file(
         &self,
-        chat: i64,
+        chat: Address,
         file: &Attachment,
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
@@ -69,12 +70,12 @@ impl Adapter for FakeAdapter {
             .unwrap()
             .caption(text)
     }
-    fn post(&self, id: i64, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
+    fn post(&self, id: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
         let text = part.text;
         if self.rate_limit.get() {
             return Err(PostFailure::Rejected("limited", 30));
         }
-        self.sent.borrow_mut().push((id, text.into()));
+        self.sent.borrow_mut().push((id.group(), text.into()));
         if self.lost_ack.get() {
             return Err(PostFailure::Unknown(UNAVAILABLE));
         }
@@ -88,6 +89,14 @@ impl Adapter for FakeAdapter {
                 .unwrap()
                 .parts(text)
         }
+    }
+    fn check_forum(&self, _: i64) -> Result<()> {
+        Ok(())
+    }
+    fn create_topic(&self, group: i64, title: &str) -> Result<i64> {
+        let mut topics = self.topics.borrow_mut();
+        topics.push((group, title.to_owned()));
+        Ok(41 + topics.len() as i64)
     }
     fn leave(&self, _: i64) -> Result<()> {
         unreachable!()
@@ -217,7 +226,8 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         problem: None,
         polled: None,
         chat: Chat {
-            id: -17,
+            scope: Scope::Session,
+            id: Address::Group(-17),
             title: "Example".into(),
             message: 5,
             large: false,
@@ -238,7 +248,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         links: vec![binding],
         offset: 0,
         last_update: 0,
-        cleanup: None,
+        ..Store::default()
     };
     (
         temp,
@@ -258,6 +268,8 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
             stopped: false,
             next: 0,
             input_next: 0,
+            auto_error: None,
+            launches: VecDeque::new(),
         },
     )
 }
@@ -274,7 +286,7 @@ fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
     Incoming {
         id,
         event: Some(Event::Message {
-            chat,
+            chat: Address::Group(chat),
             actor,
             message: id,
             text: "private prompt".into(),
@@ -479,7 +491,7 @@ fn disk_failure_cannot_admit_input() {
 fn pairing_fences_only_its_own_backlog_and_keeps_the_open_chat_link() {
     let (_temp, mut w) = fixture();
     let mut second = w.store.links[0].clone();
-    second.chat.id = -18;
+    second.chat.id = Address::Group(-18);
     second.id.selection.session = "second".into();
     w.store.offset = 10;
     let api = w.api.as_ref().unwrap();
@@ -560,7 +572,7 @@ fn pairing_skips_history_and_never_steals_a_chat_or_session() {
     another.selection.session = "elsewhere".into();
     assert_eq!(w.attach(another, original.chat.clone()), Err(LINKED));
     let mut chat = original.chat;
-    chat.id = -100;
+    chat.id = Address::Group(-100);
     assert_eq!(w.attach(original.id, chat), Err(LINKED));
     assert_eq!(w.store.links.len(), 1);
 }
@@ -576,7 +588,7 @@ fn only_the_verified_owner_can_select_a_group_with_the_current_ticket() {
     let key = p.nonce.clone();
     w.pending = Some(p);
     for (id, actor, nonce) in [(1, 8, key.clone()), (2, 7, "old".into()), (3, 7, key)] {
-        let event = Event::PairChat(nonce, actor, link.chat.clone());
+        let event = Event::PairChat(nonce, actor, link.chat.clone(), false);
         w.api.as_ref().unwrap().incoming.replace(vec![Incoming {
             id,
             event: Some(event),
@@ -974,7 +986,7 @@ fn aliases_share_one_binding_and_legacy_duplicates_are_paused() {
     let (_temp, mut w) = fixture();
     let mut other = w.store.links[0].clone();
     other.id.selection.computer = "second".into();
-    other.chat.id = -18;
+    other.chat.id = Address::Group(-18);
     assert_eq!(
         w.store.index(&other.id.selection, Some("computer")),
         Some(0)
@@ -1092,7 +1104,7 @@ fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
         id: 10,
         event: Some(Event::Message {
             actor,
-            chat,
+            chat: Address::Group(chat),
             message: 10,
             text: caption.into(),
             file: Some(RemoteFile {
@@ -1238,7 +1250,8 @@ fn list_badges_exposes_only_bound_session_identity_and_chat_label() {
     worker.pending = Some(Pending::new(Pairing::Group {
         id: worker.store.links[0].id.clone(),
         candidate: Some(Chat {
-            id: -20,
+            scope: Scope::Session,
+            id: Address::Group(-20),
             title: "Not confirmed".into(),
             message: 100,
             large: false,
@@ -1250,7 +1263,7 @@ fn list_badges_exposes_only_bound_session_identity_and_chat_label() {
         serde_json::to_value(list.bindings).unwrap(),
         json!([{
             "computer":"", "machine":"computer", "session":"durable", "conversation":"conversation",
-            "chat":"Example"
+            "chat":"Example","scope":"session"
         }])
     );
     assert!(worker.pending.is_some());
@@ -1357,5 +1370,289 @@ fn changed_reply_file_is_not_substituted_on_retry_and_unknown_is_not_replayed() 
         w.tick().unwrap();
         assert_eq!(&*w.api.as_ref().unwrap().uploads.borrow(), &["reply.png"]);
         assert_eq!(w.store.links[0].uncertain, unknown);
+    }
+}
+
+fn forum(group: i64, project: Option<&str>) -> Forum {
+    Forum {
+        group,
+        project: project.map(str::to_owned),
+        title: "Forum".into(),
+        key: group.to_string(),
+    }
+}
+
+#[test]
+fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
+    let (_temp, mut w) = fixture();
+    let mut legacy = serde_json::to_value(&w.store).unwrap();
+    for field in ["forums", "inactive_topics", "automatic_since"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    legacy["links"][0]["chat"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scope");
+    assert_eq!(legacy["links"][0]["chat"]["id"], -17);
+    w.store = serde_json::from_value(legacy).unwrap();
+    assert!(w.store.valid_topics());
+    assert_eq!(w.store.links[0].chat.scope, Scope::Session);
+    assert!(w.store.automatic_since.is_none());
+    assert_eq!(
+        w.configure_forum(None, w.store.links[0].chat.clone()),
+        Err(LINKED)
+    );
+    w.store.forums = vec![forum(-20, None), forum(-21, Some("p"))];
+    assert_eq!(w.store.forum("p").unwrap().group, -21);
+    assert_eq!(w.store.forum("other").unwrap().group, -20);
+    assert_eq!(
+        w.attach_topic(
+            w.store.links[0].id.clone(),
+            &forum(-21, Some("p")),
+            "Design",
+            true
+        ),
+        Err(LINKED)
+    );
+    assert!(w.api.as_ref().unwrap().topics.borrow().is_empty());
+    assert_eq!(
+        topics::topic_name(Some("Design"), "Review"),
+        "Design: Review"
+    );
+    assert_eq!(topics::topic_name(None, "  Обзор\n  🎉  "), "Обзор 🎉");
+    let title = topics::topic_name(Some(&"ю".repeat(160)), &"😀".repeat(160));
+    assert_eq!(title.chars().count(), 128);
+    assert!(title.contains(": 😀"));
+}
+
+#[test]
+fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_replay() {
+    let (_temp, mut w) = fixture();
+    let id = w.store.links.remove(0).id;
+    let group = forum(-21, Some("design"));
+    let mut sibling = id.clone();
+    sibling.selection.session = "sibling".into();
+    w.attach_topic(id.clone(), &group, "Review", false).unwrap();
+    w.attach_topic(sibling, &group, "Spec", true).unwrap();
+    let first = Address::Topic {
+        group: -21,
+        thread: 42,
+    };
+    let second = Address::Topic {
+        group: -21,
+        thread: 43,
+    };
+    w.store = load(&w.file);
+    assert!(w.store.valid_topics());
+    w.store.recover();
+    assert_eq!(w.store.accepts(first, 7), Some(0));
+    assert_eq!(w.store.accepts(second, 7), Some(1));
+    assert_eq!(w.store.accepts(first, 8), None);
+    assert_eq!(w.store.accepts(Address::Group(-21), 7), None);
+    assert_eq!(
+        w.store.accepts(
+            Address::Topic {
+                group: -21,
+                thread: 44
+            },
+            7
+        ),
+        None
+    );
+    assert_eq!(w.store.links[0].cursor.seq, 2);
+    assert_eq!(w.store.links[1].cursor.seq, 0);
+    let sealed = w
+        .api
+        .as_ref()
+        .unwrap()
+        .inbox_key(&w.store.links[0])
+        .unwrap()
+        .seal_message("private".into(), None)
+        .unwrap();
+    let mut crossed = w.store.links[0].clone();
+    crossed.chat.id = second;
+    assert!(w
+        .api
+        .as_ref()
+        .unwrap()
+        .inbox_key(&crossed)
+        .unwrap()
+        .open(&sealed)
+        .is_err());
+    let link = w.store.links.remove(0);
+    w.store.remember_topic(link);
+    w.persist().unwrap();
+    assert_eq!(w.store.accepts(first, 7), None);
+    assert_eq!(w.store.accepts(second, 7), Some(0));
+    let pending = |chat, message| Incoming {
+        id: 10,
+        event: Some(Event::Message {
+            chat,
+            actor: 7,
+            message,
+            text: "ignored".into(),
+            file: None,
+        }),
+    };
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![pending(first, 54), pending(second, 93)]);
+    w.attach_topic(id, &group, "Review", false).unwrap();
+    assert_eq!(w.store.links[1].input_after, 54);
+    assert_eq!(w.store.links[1].chat.id, first);
+    assert!(w.store.inactive_topics.is_empty());
+    assert_eq!(w.api.as_ref().unwrap().topics.borrow().len(), 2);
+    let duplicate = w.store.links[1].clone();
+    w.store.links.push(duplicate);
+    w.store.recover();
+    assert!(!w.store.links[0].paused);
+    assert!(w.store.links[1].paused && w.store.links[2].paused);
+}
+
+#[test]
+fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_never_leaves_a_forum() {
+    use zerus_client_core::{swarm, Change, ComputerId, ComputerStatus, MachineMeta, ViewRow};
+    let (temp, mut fixture) = fixture();
+    let original = fixture.store.links.remove(0);
+    let s = original.id.selection.clone();
+    let pump = crate::pump::Pump::default();
+    let host = Host {
+        pump: pump.clone(),
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut worker = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    worker.store = fixture.store;
+    worker.store.forums = vec![forum(-20, None), forum(-21, Some("p"))];
+    let launch = topics::Launch {
+        changed: Arc::new(|| {}),
+        computer: String::new(),
+        launch: "launch".into(),
+        project: "p".into(),
+        created: 100,
+        expires: Instant::now() + Duration::from_secs(30),
+    };
+    worker.enqueue(launch.clone());
+    assert!(worker.launches.is_empty());
+    worker.store.automatic_since = Some(101);
+    worker.enqueue(launch.clone());
+    assert!(worker.launches.is_empty());
+    worker.store.automatic_since = Some(99);
+    worker.enqueue(launch.clone());
+    worker.enqueue(launch.clone());
+    worker.advance_launch();
+    assert_eq!(worker.launches.len(), 1);
+    pump.push(Change::Machine {
+        computer: ComputerId::local(),
+        machine: MachineMeta {
+            ok: Some(true),
+            machine_id: Some("computer".into()),
+            ..Default::default()
+        },
+    });
+    pump.push(Change::Computer {
+        computer: ComputerId::local(),
+        status: ComputerStatus::Live,
+    });
+    pump.push(Change::Upsert {
+        computer: ComputerId::local(),
+        key: "run:run".into(),
+        row: ViewRow {
+            name: "codex/repo/review".into(),
+            title: "Review".into(),
+            machine: "workstation".into(),
+            agent: "codex".into(),
+            run_id: Some(s.run.clone()),
+            session_id: Some(s.session.clone()),
+            conversation_id: Some(s.conversation.clone()),
+            launch_id: Some("launch".into()),
+            ..Default::default()
+        },
+    });
+    let present = |revision, assigned| {
+        let org = json!({"default_project":"ungrouped","projects":[{"id":"ungrouped","name":"Inbox","sessions":[]},
+            {"id":"p","name":"Design","sessions":assigned}]});
+        pump.present(
+            &org,
+            Arc::new(swarm::members(&org)),
+            revision,
+            Default::default(),
+        );
+    };
+    present(1, json!([]));
+    assert!(worker.launched_session(&launch).is_none());
+    present(2, json!(["workstation\ncodex/repo/review"]));
+    assert!(worker.launched_session(&launch).as_ref() == Some(&s));
+    assert_eq!(worker.suggestion(&s).unwrap().1, "Review");
+    assert_eq!(worker.export(&s, "-20", false), Err(STALE));
+    worker
+        .handle(Command::RemoveForum { key: "-21".into() }, None)
+        .unwrap();
+    assert_eq!(worker.suggestion(&s).unwrap().1, "Design: Review");
+    let mut link = original;
+    link.chat = Chat {
+        scope: Scope::Project,
+        id: Address::Topic {
+            group: -21,
+            thread: 42,
+        },
+        title: "Forum".into(),
+        message: 42,
+        large: true,
+    };
+    worker.store.links.push(link);
+    // No API is installed. Any attempted leave would fail the command.
+    let result = worker
+        .handle(
+            Command::Unlink {
+                key: "binding".into(),
+            },
+            Some(s),
+        )
+        .unwrap();
+    assert!(result.binding.is_none());
+    assert_eq!(load(&worker.file).inactive_topics.len(), 1);
+    worker
+        .handle(Command::RemoveForum { key: "-20".into() }, None)
+        .unwrap();
+    assert_eq!(load(&worker.file).automatic_since, None);
+}
+
+#[test]
+fn forum_picker_requires_owner_nonce_and_topics() {
+    let (_temp, mut w) = fixture();
+    let mut group = w.store.links.remove(0).chat;
+    group.large = true;
+    let pending = Pending::new(Pairing::Forum {
+        project: None,
+        candidate: None,
+    });
+    let token = pending.nonce.clone();
+    w.pending = Some(pending);
+    for (id, actor, nonce, forum) in [
+        (1, 8, token.clone(), true),
+        (2, 7, "old".into(), true),
+        (3, 7, token.clone(), false),
+        (4, 7, token, true),
+    ] {
+        w.api.as_ref().unwrap().incoming.replace(vec![Incoming {
+            id,
+            event: Some(Event::PairChat(nonce, actor, group.clone(), forum)),
+        }]);
+        w.tick().unwrap();
+        let pending = w.pending.as_ref().unwrap();
+        assert_eq!(pending.problem.is_some(), id == 3);
+        assert_eq!(
+            matches!(
+                pending.pairing,
+                Pairing::Forum {
+                    candidate: Some(_),
+                    ..
+                }
+            ),
+            id == 4
+        );
+        assert!(w.store.forums.is_empty());
     }
 }

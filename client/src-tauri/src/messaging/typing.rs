@@ -1,13 +1,13 @@
 //! Typing is transient. A slow upload, long poll or SSH read must not starve
 //! refreshes, and a failed refresh must never delay actual message delivery.
-use super::{runtime::Activation, Binding, Host, Identity, Messenger};
+use super::{runtime::Activation, Address, Binding, Host, Identity, Messenger};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 #[derive(Clone, PartialEq)]
 struct Target {
-    chat: i64,
+    chat: Address,
     id: Identity,
 }
 
@@ -87,8 +87,8 @@ impl Watch {
 }
 
 fn refresh(
-    due: &mut HashMap<i64, Instant>,
-    chat: i64,
+    due: &mut HashMap<Address, Instant>,
+    chat: Address,
     working: bool,
     now: Instant,
     send: impl FnOnce() -> Duration,
@@ -121,7 +121,7 @@ mod tests {
         ] {
             refresh(
                 &mut due,
-                chat,
+                Address::Group(chat),
                 working,
                 start + Duration::from_secs(sec),
                 || {
