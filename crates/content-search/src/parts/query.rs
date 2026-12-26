@@ -73,7 +73,7 @@ impl Index {
         take: usize,
     ) -> Result<Page> {
         ensure!(
-            self.has_parts()?,
+            cursor.parts.is_none() || self.has_parts()?,
             "part index is unavailable; start a new search"
         );
         let _read = self
@@ -81,55 +81,56 @@ impl Index {
             .is_autocommit()
             .then(|| self.db.unchecked_transaction())
             .transpose()?;
-        let position = cursor.parts.as_mut().expect("a part cursor");
-        // Split the same posting budget between two indexed prefixes. Bodies
-        // are looked up only for the chosen head; prefixes retain small tuples.
-        let bound = CANDIDATES / 2;
-        let native = if position.native_done {
-            Vec::new()
-        } else {
-            let mut statement = self.db.prepare_cached(
-                "SELECT at,id FROM grams WHERE gram=?1 AND (at,id)<(?2,?3)
-                ORDER BY at DESC,id DESC LIMIT ?4",
-            )?;
-            let rows = statement.query_map(params![gram, cursor.at, cursor.id, bound], |r| {
-                Ok((r.get::<_, f64>(0)?, r.get::<_, i64>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        // A cursor issued before the first publication must never add a
+        // new lane, even when a group finishes between pages.
+        let mut absent = Position {
+            upper: 0,
+            at: 0.0,
+            parent: 1,
+            part: 1,
+            seen: 0,
+            native_done: false,
+            done: true,
         };
-        let parts = if position.done {
-            Vec::new()
+        let bound = if cursor.parts.is_some() {
+            CANDIDATES / 2
         } else {
-            let mut statement = self.db.prepare_cached(
-                "SELECT at,parent,part FROM part_grams
-                WHERE gram=?1 AND (at,parent,part)<(?2,?3,?4)
-                ORDER BY at DESC,parent DESC,part DESC LIMIT ?5",
-            )?;
-            let rows = statement.query_map(
-                params![gram, position.at, position.parent, position.part, bound],
-                |r| {
-                    Ok((
-                        r.get::<_, f64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                },
-            )?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+            CANDIDATES + 1
         };
+        let position = cursor.parts.as_mut().unwrap_or(&mut absent);
+        let mut messages = (!position.native_done)
+            .then(|| fts::MESSAGES.prepare(&self.db))
+            .transpose()?;
+        let mut windows = (!position.done)
+            .then(|| fts::PARTS.prepare(&self.db))
+            .transpose()?;
+        let mut native = messages
+            .as_mut()
+            .map(|s| s.prefix(gram, (cursor.at, cursor.id, cursor.id), bound))
+            .transpose()?;
+        let mut parts = windows
+            .as_mut()
+            .map(|s| s.prefix(gram, (position.at, position.parent, position.part), bound))
+            .transpose()?;
+        let mut ordinary_head = native
+            .as_mut()
+            .map(fts::Prefix::next)
+            .transpose()?
+            .flatten();
+        let mut part_head = parts.as_mut().map(fts::Prefix::next).transpose()?.flatten();
         let (mut n, mut p, mut candidates, mut bytes) = (0, 0, 0, 0);
         let mut hits = Vec::new();
         let more = loop {
             // An exhausted full prefix may hide a newer head than the other
             // stream. Continue in a new bounded page, never skip past it.
-            if n == native.len() {
-                if !position.native_done && native.len() == bound {
+            if ordinary_head.is_none() {
+                if n == bound {
                     break true;
                 }
                 position.native_done = true;
             }
-            if p == parts.len() {
-                if !position.done && parts.len() == bound {
+            if part_head.is_none() {
+                if p == bound {
                     break true;
                 }
                 position.done = true;
@@ -142,25 +143,26 @@ impl Index {
             }
             // All ordinary messages at a timestamp precede part groups at the
             // same timestamp, so each original's parts remain consecutive.
-            let ordinary = !position.native_done && (position.done || native[n].0 >= parts[p].0);
+            let ordinary = ordinary_head.map(|k| k.0) >= part_head.map(|k| k.0);
+            let (at, parent, id) =
+                if ordinary { ordinary_head } else { part_head }.expect("one live stream");
             let hit = if ordinary {
-                let (_, id) = native[n];
-                let raw: Option<(Payload, bool)> = self
+                let raw: Option<Payload> = self
                     .db
                     .query_row(
                         "SELECT substr(CAST(m.body AS BLOB),1,?2),length(CAST(m.body AS BLOB)),
-                        substr(CAST(s.target AS BLOB),1,?3),length(CAST(s.target AS BLOB)),s.active
-                    FROM messages m JOIN sources s ON s.id=m.source WHERE m.id=?1",
-                        params![id, BATCH_BYTES, 20 << 10],
-                        |r| Ok((Payload::read(r)?, r.get(4)?)),
+                        substr(CAST(s.target AS BLOB),1,?3),length(CAST(s.target AS BLOB))
+                    FROM messages m JOIN sources s ON s.id=m.source WHERE m.id=?1 AND s.active=1 AND m.id<=?4",
+                        params![id, BATCH_BYTES, 20 << 10, cursor.upper],
+                        Payload::read,
                     )
                     .optional()?;
                 match raw {
-                    Some((payload, true)) if id <= cursor.upper => decode(pattern, &payload, None)?,
+                    Some(payload) => decode(pattern, &payload, None)?,
                     _ => None,
                 }
             } else {
-                let (_, parent, part) = parts[p];
+                let part = id;
                 if position.seen == parent {
                     None
                 } else {
@@ -210,24 +212,26 @@ impl Index {
                 }
                 bytes += size;
                 if !ordinary {
-                    position.seen = parts[p].1;
+                    position.seen = parent;
                 }
                 hits.push(hit);
             }
             if ordinary {
-                (cursor.at, cursor.id) = native[n];
+                (cursor.at, cursor.id) = (at, id);
+                ordinary_head = native.as_mut().unwrap().next()?;
                 n += 1;
             } else {
-                let (at, parent, part) = parts[p];
+                part_head = parts.as_mut().unwrap().next()?;
                 p += 1;
                 position.at = at;
                 position.parent = parent;
-                position.part = part;
+                position.part = id;
                 if position.seen == parent {
                     // The remaining windows are the same already-returned
                     // original, including across the next cursor boundary.
                     position.part = 0;
-                    while p < parts.len() && parts[p].0 == at && parts[p].1 == parent {
+                    while part_head.is_some_and(|k| k.0 == at && k.1 == parent) {
+                        part_head = parts.as_mut().unwrap().next()?;
                         p += 1;
                     }
                 }

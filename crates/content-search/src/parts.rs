@@ -72,6 +72,7 @@ impl Index {
                     WHERE source=NEW.source AND message=NEW.message AND state<>2; END;
             INSERT INTO meta VALUES('part_publication','0');",
         )?;
+        fts::PARTS.create(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -216,11 +217,12 @@ impl Index {
                 tx.last_insert_rowid()
             }
         };
-        let mut posting = tx.prepare_cached("INSERT OR IGNORE INTO part_grams VALUES(?,?,?,?)")?;
-        for gram in postings {
-            posting.execute(params![gram, message.at, parent, physical])?;
+        if inserted && !fts::PARTS.insert(&tx, (message.at, parent, physical), &postings)? {
+            let mut posting = tx.prepare_cached("INSERT INTO part_grams VALUES(?,?,?,?)")?;
+            for gram in postings {
+                posting.execute(params![gram, message.at, parent, physical])?;
+            }
         }
-        drop(posting);
         // A former small version cannot coexist as a second original result.
         tx.execute(
             "DELETE FROM messages WHERE source=? AND message=?",
