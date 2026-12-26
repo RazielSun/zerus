@@ -615,8 +615,9 @@ fn live_extension_proves_only_a_bounded_consistent_suffix() {
             false,
         ),
         ("not json\n".to_owned(), false),
-        ("{}\n".repeat(129), false),
-        (" ".repeat((512 << 10) + 1), false),
+        ("{}\n".repeat(384), true),
+        ("{}\n".repeat(385), false),
+        (" ".repeat(READ_BYTES + 1), false),
     ] {
         let (_temp, state, _, transcript, mut store) = source_fixture(false);
         let cursor = |store: &Store| {
@@ -641,7 +642,7 @@ fn live_extension_proves_only_a_bounded_consistent_suffix() {
             if eligible { 2 } else { 0 }
         );
         assert_eq!(reply["unavailable_sessions"], usize::from(!eligible));
-        assert!(reply["proof"]["records"].as_u64().unwrap() <= 128);
+        assert!(reply["proof"]["records"].as_u64().unwrap() <= 384);
         assert_eq!(reply["catalog"]["pending_paths"], 1);
         assert_eq!(before, cursor(&store));
     }
@@ -688,4 +689,26 @@ fn appended_replacements_are_excluded_without_losing_other_messages_or_repeating
     assert_eq!(reply["proof"]["records"], 1);
     assert_eq!(reply["catalog"]["pending_paths"], 1);
     assert_eq!(reply["unavailable_sessions"], 0);
+}
+
+#[test]
+fn another_append_after_a_short_worker_slice_checks_the_entire_unread_suffix() {
+    use std::io::Write;
+    let (_temp, state, _, transcript, mut store) = source_fixture(false);
+    let mut writer = fs::OpenOptions::new().append(true).open(transcript).unwrap();
+    let correction = json!({"type":"event_msg","payload":{
+        "type":"agent_message","id":"m6","message":"corrected"}});
+    writeln!(writer, "{{}}\n{correction}").unwrap();
+    let first = page(&mut store, &state, None, &budget());
+    assert_eq!(first["results"][0]["message_id"], "m5");
+    let slice = Budget { records: 1, ..budget() };
+    let work = store.consume(&state, &slice, &AtomicBool::new(false)).unwrap();
+    assert_eq!(work.ingestion.records, 1);
+    // The correction precedes the length sampled by the worker. Starting
+    // there would expose m6 again. Only the first empty row was consumed.
+    writeln!(writer, "{{}}").unwrap();
+    let second = page(&mut store, &state, None, &budget());
+    assert_eq!(second["proof"]["records"], 2);
+    assert_eq!(second["results"][0]["message_id"], "m5");
+    assert_eq!(second["unavailable_sessions"], 0);
 }

@@ -436,8 +436,10 @@ impl Store {
         if metadata.len() > stamp.len {
             // Growth must never make a failed Kimi locator check, changed
             // binding or replaced file eligible for publication.
-            if !string(&record, "archive_id").is_empty() || cursor.skipping
-                || cursor.offset != stamp.len || cursor.chunk_version == 0
+            if !string(&record, "archive_id").is_empty()
+                || cursor.skipping
+                || cursor.offset > stamp.len
+                || cursor.chunk_version == 0
             {
                 return Ok(SourceProof::Unavailable);
             }
@@ -449,9 +451,10 @@ impl Store {
     }
 }
 
-// Only a previously caught-up live transcript can use this path. Its binding,
-// file identity and both saved samples have already been checked. Read just
-// the growth, once per source per page. Never advance an input cursor here.
+// A worker may have consumed only part of an earlier append. Start at its
+// verified line boundary, never the older file length: a replacement or a
+// new ownership marker may be in the intervening rows. Check the entire
+// unread suffix once per source per page without advancing the input cursor.
 fn verify_extension(
     record: Value,
     mut file: fs::File,
@@ -461,10 +464,11 @@ fn verify_extension(
     budget: &Budget,
     cancel: &AtomicBool,
 ) -> Result<SourceProof> {
-    const MAX_BYTES: u64 = 512 << 10;
-    const MAX_ROWS: usize = 128;
+    // At most one worker read and three ingestion slices. Leave room in
+    // a fresh 512-record page for journal proofs and other sources.
+    const MAX_ROWS: usize = 384;
     let size = growth.end - growth.start;
-    if size > MAX_BYTES {
+    if size > READ_BYTES as u64 {
         return Ok(SourceProof::Unavailable);
     }
     if size as usize > budget.bytes.saturating_sub(progress.bytes) {

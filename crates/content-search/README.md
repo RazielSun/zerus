@@ -92,9 +92,11 @@ three seconds in the same session, run, conversation and archive. It keeps
 native repeats, truncated previews and distinct tool events. The renderer
 still receives only the public preview and its navigation fields.
 
-When a previously caught-up live transcript grows, a query checks its binding,
-file identity, saved head and cursor samples, then validates up to 512 KiB and
-128 appended rows once per source per page within the existing proof budget.
+When a live transcript grows, a query checks its binding, file identity, saved
+head and cursor samples. It validates the whole unread suffix from the last
+consumed line, including any earlier append only partly ingested by the worker.
+The cap is one worker read (2 MiB) and three ingestion slices (384 rows) per
+source per page, within the shared 8 MiB, 512-record and 500 ms query budget.
 The query never advances the ingestion cursor. It can keep older verified hits,
 excluding snapshots and IDs reused in the suffix. Journal hits still need
 their own proof. An oversized, unstable or invalid suffix leaves the source

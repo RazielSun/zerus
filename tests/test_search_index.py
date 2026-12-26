@@ -237,6 +237,25 @@ class SearchIndex(unittest.TestCase):
         self.assertEqual(third["results"][0]["message_id"], "new-turn")
         self.assertEqual(third["fallback"]["results"][0]["message_id"], "new-turn")
 
+    def test_several_worker_slices_of_growth_preserve_earlier_hits(self):
+        _, _, transcript = self.fixture()
+        self.warm_source()
+        self.hold_worker_launch(self.state / "content-search-v1/index.sqlite3")
+        # A burst of metadata followed by a public reply between two searches.
+        noise = json.dumps(dict(type="response_item", payload=dict(
+            type="function_call_output", output="x" * 2420))) + "\n"
+        with transcript.open("a") as out:
+            out.write(noise * 305)
+            out.write(json.dumps(dict(type="event_msg", timestamp=43,
+                      payload=dict(type="agent_message", id="new-turn", message="needle new turn"))) + "\n")
+        pending = self.indexed()
+        self.assertEqual([r["message_id"] for r in pending["results"]], ["public-one"])
+        self.assertEqual(pending["fallback"]["results"][0]["message_id"], "new-turn")
+        self.assertEqual(pending["proof"]["records"], 306)
+        self.assertLessEqual(pending["proof"]["bytes"], 8 << 20)
+        self.assertEqual(pending["unavailable_sessions"], 0)
+        self.assertEqual(pending["catalog"]["pending_paths"], 1)
+
     def test_claude_growth_keeps_older_hits_until_a_foreign_session_marker(self):
         identity, binding, transcript = self.fixture()
         name = "claude/example/search"
