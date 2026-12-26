@@ -1,5 +1,5 @@
 import { TextInput } from "../lib/TextField";
-import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { Index, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack } from "solid-js";
 import { tr } from "../../i18n";
 import { questionText } from "./question-text";
 import { trText } from "../../text";
@@ -13,7 +13,7 @@ import { nativeBinding, nativeRoute } from "./native-entry";
 import { Body } from "./Activity";
 import type { FormView, OptionView } from "../../types";
 
-/** The shown question card (Qt's QuestionCard), between Activity and the composer (SessionsWindow.cpp:918, 1030). */
+/** The pending question at the end of Activity. */
 export function QuestionCard() {
   // Rebuilt for a new card or a rebuilt one only: typing never remounts the fields.
   const ident = createMemo(() => { const q = questions.view(); return q ? `${q.card}\n${q.revision}` : undefined; });
@@ -96,7 +96,7 @@ function Card(props: { arrived: boolean }) {
   };
   // The owner's "needs attention" card: icon, heading and Asked on top; counters below when there are any.
   return (
-    <div class="cmp-col"><div class="qcard" data-optional={c().skip.visible || undefined} classList={{ arrived: props.arrived }} ref={el} role="group" aria-label={trText(c().heading)} onKeyDown={guardKeys}>
+    <div id={`activity-question-${createUniqueId()}`} class="qcard" data-optional={c().skip.visible || undefined} classList={{ arrived: props.arrived }} ref={el} role="group" aria-label={trText(c().heading)} onKeyDown={guardKeys}>
       <div class="qcard-head">
         <Icon name="circle-question-mark" size={16} class="warn" />
         <b class="qcard-title">{trText(c().heading)}</b><span class="grow" />
@@ -138,7 +138,7 @@ function Card(props: { arrived: boolean }) {
         <Show when={c().deny.visible}><button type="button" class="btn small ghost" disabled={!questions.enabled(c().deny)} onClick={() => void questions.decide(false)}>{trText(c().deny.label)}</button></Show>
         <Show when={c().approve.visible}><button type="button" class="btn small primary" disabled={!questions.enabled(c().approve)} onClick={() => void questions.decide(true)}>{questions.label(c().approve)}</button></Show>
       </div>
-    </div></div>
+    </div>
   );
 }
 
@@ -148,22 +148,20 @@ function Form(props: { id: string; onKey: (e: KeyboardEvent) => void }) {
   return (
     <Show when={f()}>{(form) => (
       <div class="qcard-page">
-        <div class="qcard-scroll">
-          <Show when={form().markdown} fallback={<p class="qcard-prompt wrap-pre">{questionText(props.id, form().prompt)}</p>}><div class="qcard-prompt"><Body text={form().prompt} /></div></Show>
-          <Show when={form().body}>
-            <Show when={form().markdown} fallback={<p class="qcard-body wrap-pre" classList={{ mono: form().monospace_body }}>{questionText(props.id, form().body)}</p>}><div class="qcard-body"><Body text={form().body} /></div></Show>
+        <Show when={form().markdown} fallback={<p class="qcard-prompt wrap-pre">{questionText(props.id, form().prompt)}</p>}><div class="qcard-prompt"><Body text={form().prompt} /></div></Show>
+        <Show when={form().body}>
+          <Show when={form().markdown} fallback={<p class="qcard-body wrap-pre" classList={{ mono: form().monospace_body }}>{questionText(props.id, form().body)}</p>}><div class="qcard-body"><Body text={form().body} /></div></Show>
+        </Show>
+        <Show when={form().mode_visible}><p class="qcard-mode">{trText(form().mode)}</p></Show>
+        <div class="qcard-options">
+          <Index each={form().options}>{(o) => <Choice form={form()} id={o().id} group={group} onKey={props.onKey} />}</Index>
+          {/* Other keeps its own row, and the answer line opens inside it once Other is chosen. */}
+          <Show when={form().other}>
+            <div class="qother" classList={{ on: !!form().other?.checked, off: !form().other?.enabled }}>
+              <Choice form={form()} group={group} other onKey={props.onKey} />
+              <Show when={form().text?.visible}><AnswerLine id={props.id} onKey={props.onKey} /></Show>
+            </div>
           </Show>
-          <Show when={form().mode_visible}><p class="qcard-mode">{trText(form().mode)}</p></Show>
-          <div class="qcard-options">
-            <Index each={form().options}>{(o) => <Choice form={form()} id={o().id} group={group} onKey={props.onKey} />}</Index>
-            {/* Other keeps its own row, and the answer line opens inside it once Other is chosen. */}
-            <Show when={form().other}>
-              <div class="qother" classList={{ on: !!form().other?.checked, off: !form().other?.enabled }}>
-                <Choice form={form()} group={group} other onKey={props.onKey} />
-                <Show when={form().text?.visible}><AnswerLine id={props.id} onKey={props.onKey} /></Show>
-              </div>
-            </Show>
-          </div>
         </div>
         <Show when={!form().other && form().text?.visible}><AnswerLine id={props.id} onKey={props.onKey} /></Show>
       </div>

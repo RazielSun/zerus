@@ -51,7 +51,7 @@ import { folderEntries, folderRequest } from "../../store/sessionFolders";
 import { watchDetailRemoval } from "./detail-removal";
 import { lazyView } from "../lazy-view";
 import { LazyBoundary } from "../lazy-boundary";
-import { ComposerDialogsSlot, QuestionSlot } from "./lazy-slots";
+import { ComposerDialogsSlot } from "./lazy-slots";
 // Opened on demand, outside the entry chunk and preloaded on idle (zerus-ycycu).
 const TerminalTab = lazyView(() => import("./Terminal"), (m) => m.TerminalTab);
 
@@ -388,7 +388,7 @@ export function SessionDetail() {
                           <p class="qcard-body">{tr("Sign in to DeepSeek to start using this session. Complete sign-in in the official DeepSeek UI, then return here.")}</p>
                           <div class="qcard-actions"><button class="btn small" onClick={() => nativeRoute(selected())()}>{tr("Sign in to DeepSeek…")}</button></div>
                         </div></div></Show>
-                        <HeldMessage /><PendingZerusSubmission /><QuestionSlot />
+                        <HeldMessage /><PendingZerusSubmission />
                       </Show>
                       <div class="cmp-col"><Composer /></div>
                       </ActivityView>

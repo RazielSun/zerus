@@ -95,12 +95,12 @@
   .act-col .act-msg .act-error[data-uncertain] { color: var(--activity-review); }
   .act-col .act-message-head .act-stamp[data-delivery="failed"], .act-col .act-msg .act-error { color: var(--activity-error); }
 
-  .cmp-col .qcard {
+  :is(.act-col,.cmp-col) .qcard {
     --decision: var(--activity-review);
     border-color: var(--decision); border-radius: 8px;
     background: color-mix(in srgb, var(--decision) 9%, var(--z-color-surface));
   }
-  .cmp-col .qcard[data-optional] { --decision: var(--activity-quiet); background: var(--z-color-surface); }
-  .cmp-col .qcard-head :is(.qcard-title,svg.warn) { color: var(--decision); }
-  .cmp-col .qcard-head .qcard-dim { color: var(--activity-meta); }
+  :is(.act-col,.cmp-col) .qcard[data-optional] { --decision: var(--activity-quiet); background: var(--z-color-surface); }
+  :is(.act-col,.cmp-col) .qcard-head :is(.qcard-title,svg.warn) { color: var(--decision); }
+  :is(.act-col,.cmp-col) .qcard-head .qcard-dim { color: var(--activity-meta); }
 }

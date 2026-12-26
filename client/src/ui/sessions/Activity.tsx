@@ -60,6 +60,8 @@ import { processActivityReply } from "../../extensions/activity";
 import { createToolHistory } from "../../extensions/activityHistory";
 import { onMediaNotice, type MediaScope } from "../../store/media";
 import { searchHitItems } from "./search-hit";
+import { QuestionSlot } from "./lazy-slots";
+import { questions } from "../../store/questions";
 import { ActivityPending } from "./ActivityPending";
 import { createOwnMessageNavigation, setOwnMessageNavigation } from "./own-message-navigation";
 
@@ -1089,7 +1091,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         const nearest = activityNearestRow(source().events(), keys, saved.seq);
         if (nearest !== undefined) anchor = keys.indexOf(nearest);
       }
-      const candidates = placed() ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
+      const candidates = placed() && view.loaded ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
       setMeasuring([...candidates].filter(index => {
         const id = items[index].id;
         return pending.has(id) || content.get(id) !== measuredContent.get(id);
@@ -1220,10 +1222,12 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   // Stay at the bottom while it is in view; keep the reading position when an older page lands above.
   /** The newest event's seq the view has seen, for the count of new ones. */
   let newest: number | undefined;
-  // The composer can restore local receipts before Watch delivers the first
-  // page. They can be measured, but they do not finish opening the transcript.
-  const canPlaceLatest = () => !placed() && !restoring() && view.loaded && markdownReady()
-    && !measuring().length && (!view.items.length || virtualItems().length > 0);
+  // Local receipts alone cannot finish opening the transcript. A question
+  // can be answered independently while the first page is still pending.
+  const liveQuestions = () => !source().readOnly && !subagentOpen();
+  const openingQuestion = createMemo(() => !view.loaded && liveQuestions() && !!questions.view());
+  const canPlaceLatest = () => !placed() && !restoring() && markdownReady()
+    && (openingQuestion() || (view.loaded && !measuring().length && (!view.items.length || virtualItems().length > 0)));
   const end = createActivityEnd(
     () => ({ top: scroller.scrollTop, height: scroller.scrollHeight, viewport: scroller.clientHeight }),
     () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" }),
@@ -1244,6 +1248,13 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       });
     },
   );
+  createEffect(() => {
+    if (placed() || !openingQuestion()) return;
+    // Prefer a saved reading position unless the page needed to restore it stalls.
+    if (restoring() && source().stalled?.()) {
+      setRestoring(undefined); setFollowing(true); clearUnseen(); end.pin();
+    } else end.changed();
+  });
   createEffect(on(markdownReady, (ready) => { if (ready) end.changed(); }, { defer: true }));
   createEffect(on(() => virtualItems().length, () => { if (!placed()) end.changed(); }, { defer: true }));
   createEffect(() => {
@@ -1289,7 +1300,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     else reading.changed();
   });
   const reading = createActivityAnchor({
-    visible: () => activityReadingRows(scroller).visible(),
+    visible: () => activityReadingRows(scroller, true).visible(),
     offset: measuredOffset,
     adjust: (delta) => {
       activityReadingRows(scroller).adjust(delta);
@@ -1405,7 +1416,14 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (shown.readOnly || subagentOpen() || shown.target()?.id !== key || !scroller.isConnected) return false;
     return replyVisible({
       settled: () => placed() && !preview() && !motion.deferred(),
-      below: () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      below: () => {
+        // A pending form is outside the recorded replies. Reading the last
+        // reply still counts, but scrolling past it into a tall form does not.
+        const transcript = scroller.querySelector(".qcard") && scroller.querySelector(".act-virtual");
+        if (!transcript) return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        const bottom = transcript.getBoundingClientRect().bottom, viewport = scroller.getBoundingClientRect();
+        return bottom <= viewport.top ? Infinity : bottom - viewport.bottom;
+      },
       viewport: () => scroller.clientHeight,
       // Read dwell uses the visible card, even during a live transition.
       offset: (id) => {
@@ -1434,8 +1452,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       motion.selection(inside);
     };
     document.addEventListener("selectionchange", selectionChanged);
-    // Content includes Markdown, images and tool disclosures; the viewport
-    // also resizes when the composer or a question card changes height.
+    // The column includes Markdown, images, tool disclosures and the live
+    // question. The viewport also resizes when the composer changes height.
     const changed = () => {
       // Preserve the asynchronous initial placement and the gesture gate.
       // Live changes need the final scroll offset before sampling the rows.
@@ -1805,7 +1823,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
             <div class="act-older hint">{tr("Older events have expired from the journal.")}</div>
           </Show>
           <Show when={!states().archived} fallback={<div class="notice"><Icon name="archive" size={14} /><div>{tr("This conversation is archived.")}</div></div>}>
-            <Show when={view.loaded || view.items.length} fallback={<ActivityPending source={source()} session={s()} />}>
+            <Show when={view.loaded || (!placed() && view.items.length && !openingQuestion())} fallback={<ActivityPending source={source()} session={s()} />}>
               <Show when={view.items.length} fallback={<Show when={!states().working}><div class="act-empty"><b>{empty().title}</b><p class="muted">{empty().text}</p></div></Show>}>
                 {/* Reserve the current virtual extent through range swaps. Without
                     it, a synchronous layout between removing rows and updating
@@ -1869,6 +1887,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
             </Show>
           </Show>
           </Show>
+          {/* Keep the live form mounted outside the virtual rows. Appends go
+              above it and the same scroller owns both history and answers. */}
+          <Show when={liveQuestions()}><QuestionSlot /></Show>
         </div>
       </div>
     </div>

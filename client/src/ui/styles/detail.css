@@ -926,11 +926,11 @@
 /* A required question card hides the composer's input without unmounting it. */
 .composer [hidden] { display: none !important; }
 
-/* The question card (Qt's QuestionCard), between Activity and the composer, in
-   the reading column. Questions and approvals read as needing attention, after
-   the owner's prototype: warn border and tint, card-coloured option rows. */
+/* Short histories leave the question at the bottom. Long questions scroll
+   with the transcript, including the answer controls. */
+.act-col > .qcard { flex: none; margin-top: auto; }
 .qcard { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--z-color-warn-bg);
-  border: 1px solid var(--z-color-warn); border-radius: 12px; max-height: 60vh; }
+  border: 1px solid var(--z-color-warn); border-radius: 12px; }
 /* Only a question arriving in an open session rises in; opening one paints in place. */
 .qcard.arrived { animation: rise var(--z-motion-slow) var(--ease) both; }
 .qcard-head, .qcard-meta, .qcard-actions { display: flex; align-items: center; gap: 8px; }
@@ -939,7 +939,6 @@
 .qcard-dim, .qcard-mode { color: var(--z-color-muted); font-size: 11px; }
 .qcard-head .qcard-dim { flex: none; }
 .qcard-page { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.qcard-scroll { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 40px; }
 .qcard-prompt { color: var(--z-color-text-2); line-height: 1.5; }
 .qcard-body { color: var(--z-color-muted); font-size: 11px; }
 /* An approval's command or patch. */
