@@ -24,6 +24,7 @@ import { LocalPackages } from "./ExtensionPackages";
 import { ExtensionCatalog } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
+import { ExtensionPublishers } from "./ExtensionPublishers";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -139,7 +140,10 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter>("all");
+  const [filter, setFilter] = createSignal<Filter | "publishers">("all");
+  const [publisherQuery, setPublisherQuery] = createSignal("");
+  const publishing = () => filter() === "publishers";
+  const managing = () => !publishing() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
@@ -247,6 +251,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     filter() === "disabled" && local().some(p => !p.enabled);
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
+  const noMatches = () => {
+    const key = filter();
+    return key !== "publishers" && !counts()[key];
+  };
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
   // Match local tools without inflating the listing count or opening them.
   const searchTools = () => showing("catalog") && words().length > 0 && !exactId() && packages.supported();
@@ -271,6 +279,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (!destination) return;
     claimReview();
     reset();
+    setPublisherQuery("");
+    if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
@@ -280,6 +290,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   let tools!: HTMLDivElement;
   const focusFirst = () => {
     const root = tools.parentElement;
+    if (publishing()) {
+      root?.querySelector<HTMLElement>(".ep-publisher > summary, .ep-empty button")?.focus();
+      return;
+    }
     const target = root?.querySelector<HTMLElement>(".extension-disclosure, .ec-card, .pc-developers > summary")
       ?? root?.querySelector<HTMLElement>(".ec-discover, .ec-import > summary, [data-setting=extension-packages] button:enabled");
     target?.focus();
@@ -308,19 +322,24 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <div class="extension-tools" ref={tools}>
         <div class="extension-navigation">
           <div class="extension-areas" role="group" aria-label={tr("Extensions")}>
-            <button type="button" aria-pressed={filter() !== "catalog"} data-area="manage"
-              onClick={() => { if (filter() === "catalog") setFilter("all"); }}>
+            <button type="button" aria-pressed={managing()} data-area="manage"
+              onClick={() => { if (!managing()) setFilter("all"); }}>
               <Icon name="layers" size={17} />{tr("My extensions")}<span>{counts().all}</span>
             </button>
             <button type="button" aria-pressed={filter() === "catalog"} data-filter="catalog"
               data-setting="extension-catalog" onClick={() => setFilter("catalog")}>
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
             </button>
+            <button type="button" aria-pressed={publishing()} data-area="publishers"
+              data-setting="extension-publishers" onClick={() => { claimReview(); setFilter("publishers"); }}>
+              <Icon name="users" size={17} />{tr("Publishers")}
+            </button>
           </div>
-          <CatalogSearch label={tr("Search extensions and capabilities")} value={query()} onChange={setQuery}
-            openFirst={focusFirst} />
+          <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
+            value={publishing() ? publisherQuery() : query()}
+            onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
         </div>
-        <div class="extension-filters" hidden={filter() === "catalog"} role="group" aria-label={tr("Filter extensions")}>
+        <div class="extension-filters" hidden={!managing()} role="group" aria-label={tr("Filter extensions")}>
           <For each={(Object.keys(filters) as Filter[]).filter(key => key !== "catalog")}>{key =>
             <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => setFilter(key)}>
               {tr(filters[key])} <span>{counts()[key]}</span>
@@ -328,7 +347,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           }</For>
         </div>
       </div>
-      <Show when={expired()}>
+      <Show when={publishing()}>
+        <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
+      </Show>
+      <Show when={expired() && !publishing()}>
         <p class="set-foot" role="status">{tr("Zerus closed the catalog because its validity period ended or the clock changed. Open a current edition.")}</p>
       </Show>
       <Show when={extensionsReady() && !settingsAvailable()}>
@@ -360,7 +382,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={!counts()[filter()] && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
+      <Show when={noMatches() && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
         && !(filter() === "catalog" && repository())}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>
