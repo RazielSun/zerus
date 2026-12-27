@@ -112,6 +112,7 @@ pub enum Input {
         preferences: Preferences,
     },
     Press,
+    FinishRecording,
     /// Stop and preview. Backgrounding the app alone never requests a stop.
     Stop {
         forget_send: bool,
@@ -366,6 +367,7 @@ impl Loop {
                     preferences,
                 } => composer.update(target, input_visible, preferences),
                 Input::Press => composer.press(),
+                Input::FinishRecording => composer.finish_recording(),
                 Input::Stop { forget_send } => composer.stop_recording(forget_send),
                 Input::Send => composer.send(),
                 Input::SaveAgain(id) => composer.save_again(&id),

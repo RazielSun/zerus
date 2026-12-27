@@ -2115,7 +2115,7 @@ impl Composers {
         let too_long = composer.draft.text.len() > MAX_TEXT_BYTES;
         let mut own_error = composer.waiting.is_none() && composer.error;
         let mut status = if composer.recording_owner.is_some() {
-            "Recording voice. Space / Esc to stop.".into()
+            "Recording voice. Esc to preview.".into()
         } else if let Some(error) = &composer.storage_error {
             error.clone()
         } else if let Some(waiting) = &composer.waiting {

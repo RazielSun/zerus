@@ -151,7 +151,7 @@ fn send_while_recording_saves_then_sends_once() {
     assert_eq!(shown.voice_label, "Send (0:02)");
     assert_eq!(
         shown.hint.as_deref(),
-        Some("Recording. Send, or Stop to preview. Space / Esc to stop")
+        Some("Recording. Space to send, Esc to preview.")
     );
     assert_eq!(shown.providers[0].label, "arch / Whisper");
     // Send while recording: stop, save, then send.
@@ -219,6 +219,56 @@ fn without_a_confirmed_provider_send_keeps_the_recording_for_review() {
         driver.composer.notice().1,
         "Review the transcription provider before sending. The recording is kept."
     );
+}
+
+#[test]
+fn space_follows_the_latched_action_and_escape_always_keeps_the_recording() {
+    for preview_before_send in [true, false] {
+        for escape in [true, false] {
+            let prefs = Preferences {
+                preview_before_send,
+                ..preferences()
+            };
+            let mut driver = Driver::new(target(), prefs);
+            assert!(driver.composer.finish_recording().is_empty());
+            let effects = driver.composer.press();
+            driver.take(effects);
+            driver.profiles(providers());
+            let effects = driver.composer.started();
+            driver.take(effects);
+            // Settings may change in a second window during a recording.
+            let effects = driver.composer.update(
+                target(),
+                true,
+                Preferences {
+                    preview_before_send: !preview_before_send,
+                    ..preferences()
+                },
+            );
+            driver.take(effects);
+            let stop = if escape {
+                driver.composer.stop_recording(false)
+            } else {
+                driver.composer.finish_recording()
+            };
+            assert_eq!(stop, [Effect::StopRecorder { video: false }]);
+            assert!(driver.composer.finish_recording().is_empty());
+            let effects = driver.composer.recorded(pcm(1), None);
+            driver.take(effects);
+            assert_eq!(driver.save(true).form_state["submitted"], false);
+            assert!(driver.calls.is_empty());
+            if escape || preview_before_send {
+                assert!(driver.shown().play_enabled && driver.saves.is_empty());
+                assert_eq!(driver.shown().state, State::Preview);
+                assert!(driver.composer.finish_recording().is_empty());
+                assert!(driver.calls.is_empty());
+            } else {
+                assert_eq!(driver.save(true).form_state["submitted"], true);
+                assert_eq!(driver.calls.len(), 1);
+                assert_eq!(driver.shown().state, State::Submitting);
+            }
+        }
+    }
 }
 
 #[test]

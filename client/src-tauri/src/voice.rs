@@ -47,6 +47,7 @@ struct OpenVoice {
     driver: VoiceDriver,
     active: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
+    handle: Option<u64>,
     visible: bool,
 }
 
@@ -85,6 +86,7 @@ impl Voices {
 pub enum VoiceInput {
     Update { input_visible: bool },
     Press,
+    FinishRecording,
     Stop { forget_send: bool },
     Send,
     SaveAgain { id: String },
@@ -111,6 +113,7 @@ impl VoiceInput {
         Some(match self {
             VoiceInput::Update { .. } => return None,
             VoiceInput::Press => Input::Press,
+            VoiceInput::FinishRecording => Input::FinishRecording,
             VoiceInput::Stop { forget_send } => Input::Stop { forget_send },
             VoiceInput::Send => Input::Send,
             VoiceInput::SaveAgain { id } => Input::SaveAgain(id),
@@ -137,6 +140,7 @@ impl VoiceInput {
 /// replay reaches only an explicit `ZERUS_CLIENT_HGS`, never the real CLI.
 #[tauri::command]
 pub async fn voice_open(
+    app: tauri::AppHandle,
     state: State<'_, Voices>,
     composers: State<'_, crate::composer::Composers>,
     key: String,
@@ -157,6 +161,7 @@ pub async fn voice_open(
     let recording = Arc::new(AtomicBool::new(false));
     let recording_sink = Arc::clone(&recording);
     let (owner, composers) = (key.clone(), composers.inner().clone());
+    let activity = app.clone();
     let driver = VoiceDriver::start(
         state.hgs.clone(),
         Arc::clone(&state.drafts),
@@ -167,10 +172,11 @@ pub async fn voice_open(
             }
             match &out {
                 Out::Shown { shown } => {
-                    recording_sink.store(
-                        shown.state == zerus_client_core::voice_composer::State::Recording,
-                        Ordering::Release,
-                    );
+                    let capturing =
+                        shown.state == zerus_client_core::voice_composer::State::Recording;
+                    if recording_sink.swap(capturing, Ordering::AcqRel) != capturing {
+                        shortcut::activity(&activity);
+                    }
                     #[cfg(debug_assertions)]
                     fixture::note(
                         "shown",
@@ -198,12 +204,16 @@ pub async fn voice_open(
                 driver,
                 active,
                 recording,
+                handle: None,
                 visible: true,
             },
         );
     // Dropping never waits: the replaced driver's thread ends on its own.
     if let Some(previous) = &previous {
         previous.active.store(false, Ordering::SeqCst);
+        if previous.recording.load(Ordering::Acquire) {
+            shortcut::activity(&app);
+        }
     }
     drop(previous);
     Ok(())
@@ -241,6 +251,17 @@ pub async fn voice_input(
         }
         return Ok(());
     }
+    open.handle = Some(handle);
+    apply_input(open, handle, &composers, &settings, input)
+}
+
+fn apply_input(
+    open: &mut OpenVoice,
+    handle: u64,
+    composers: &crate::composer::Composers,
+    settings: &crate::settings::Store,
+    input: VoiceInput,
+) -> Result<(), String> {
     let Some(target) = composers.voice_target(handle) else {
         open.driver.input(Input::Stop { forget_send: true });
         return Err("The voice composer is not current.".into());
@@ -272,6 +293,7 @@ pub async fn voice_input(
 /// is cancelled, a saved one stays in its draft.
 #[tauri::command]
 pub async fn voice_close(
+    app: tauri::AppHandle,
     state: State<'_, Voices>,
     composers: State<'_, crate::composer::Composers>,
     key: String,
@@ -283,6 +305,9 @@ pub async fn voice_close(
         .remove(&key);
     if let Some(driver) = &driver {
         driver.active.store(false, Ordering::SeqCst);
+        if driver.recording.load(Ordering::Acquire) {
+            shortcut::activity(&app);
+        }
     }
     composers.voice_recording(&key, None);
     drop(driver);
