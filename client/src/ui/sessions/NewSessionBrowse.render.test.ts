@@ -23,10 +23,10 @@ vi.mock("../../store/newSession", async (original) => {
     ...actual,
     newSession: () => fixture.model?.newSession(), newSessionActions: actions,
     closeNewSession: () => fixture.model?.closeNewSession(),
-    startNewSession: (confirm: Parameters<Model["startNewSession"]>[0]) => fixture.model?.startNewSession(confirm),
+    startNewSession: (...args: Parameters<Model["startNewSession"]>) => fixture.model?.startNewSession(...args),
   };
 });
-vi.mock("../../bridge", () => ({ listDirectories: vi.fn(), createDirectory: vi.fn() }));
+vi.mock("../../bridge", () => ({ listDirectories: vi.fn(), createDirectory: vi.fn(), externalChat: vi.fn().mockResolvedValue(null) }));
 
 import * as bridge from "../../bridge";
 import { folder, project, setup, settle } from "../../store/newSessionFake";
@@ -89,5 +89,30 @@ describe("remote Windows Browse publication", () => {
     await settle();
     const nativeForm = t.world.of("newSessionForm").at(-1)?.args[0] as NewSessionFormInput;
     expect(nativeForm.form).toMatchObject({ path: chosen, style: "windows" });
+  });
+});
+
+it("can override group auto-export with an owner topic before submitting the launch", async () => {
+  const t = setup(world => {
+    world.projects = [project("work", "Work", [folder("local", "", "/workspace/example")], { is_default: true })];
+  });
+  fixture.model = t.store;
+  await t.open({ agent: "codex", project: "work", path: "/workspace/example" });
+  vi.mocked(bridge.externalChat).mockResolvedValueOnce({
+    bot: { id: 8, name: "fixture_bot" }, account: "account", binding: null, chat: null,
+    paused: false, pending: null, candidate: null, group: null, problem: null,
+    forums: [{ key: "team", title: "Work group", project: "work", automatic: true }],
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  dispose = render(() => createComponent(NewSessionDialog, {}), host);
+  await settle();
+  const select = document.querySelector<HTMLElement>("#ns-external-chat")!;
+  expect(select.textContent).toContain("Work group");
+  select.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  expect(select.textContent).toContain("@fixture_bot");
+  document.querySelector<HTMLButtonElement>(".ns-start")!.click();
+  await settle();
+  expect(t.world.of("creationSubmit")[0].args[0]).toMatchObject({
+    external_chat: { provider: "messaging.telegram", mode: "private", account: "account" },
   });
 });

@@ -4,7 +4,9 @@ import { TextInput } from "../lib/TextField";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { trText } from "../../text";
 import * as bridge from "../../bridge";
-import type { PathStyle } from "../../types";
+import type { LaunchChat, PathStyle } from "../../types";
+import { availableMessengers } from "../../extensions/messaging";
+import { automaticFor } from "../../store/externalChat";
 import { Icon } from "../lib/icons";
 import { MachineTile, type MachineState } from "../components/MachineTile";
 import { FolderBrowserDialog } from "../components/FolderBrowser";
@@ -156,6 +158,28 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
   const accounts = createLaunchFilter(s);
   const canStart = () => !!form()?.start_enabled && !s().starting && !s().submitted && !accounts.outside();
   const project = () => s().projects[s().project];
+  const [route, setRoute] = createSignal<LaunchChat>();
+  const [chat, setChat] = createSignal<{ provider: string; label: string; account: string; bot: string; forums: bridge.ChatForum[] }>();
+  // One local status read per enabled adapter. A picked route stays pinned
+  // through project changes and admission, even if the integration goes away.
+  createEffect(() => {
+    const messenger = availableMessengers().find(m => m.privateTopics);
+    if (!messenger) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    void bridge.externalChat(messenger.id, { op: "status" }).then(view => {
+      if (!stale && view?.account && view.bot && !route())
+        setChat({ provider: messenger.id, label: messenger.settings.label, account: view.account, bot: view.bot.name, forums: view.forums ?? [] });
+    }).catch(() => undefined);
+  });
+  const inheritedChat = () => {
+    const id = project()?.id ?? "";
+    const forums = chat()?.forums ?? [];
+    const forum = forums.find(f => f.project === id) ?? forums.find(f => f.project == null);
+    return forum && automaticFor(forum, id)
+      ? tr("Automatic export to “%1”", forum.title)
+      : tr("Follow settings (no automatic export)");
+  };
   const computer = () => s().computers[s().computer];
   const folder = () => s().folders[s().folder];
   const online = () => computer()?.online ?? false;
@@ -265,7 +289,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
   const start = (e: Event) => {
     e.preventDefault();
     if (!canStart()) return;
-    void startNewSession((text) => props.confirm.ask(text));
+    void startNewSession((text) => props.confirm.ask(text), route());
   };
 
   // Enter on a line edit, the check box, the Effort list and the buttons Qt
@@ -316,6 +340,21 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
               onPick={(key) => act.chooseComputer(s().computers.findIndex((row) => computerKey(row) === key))} />
           </div>
         </div>
+        <Show when={chat()}>{messenger =>
+          <div class="form-row">
+            <label for="ns-external-chat">{messenger().label}</label>
+            <Dropdown id="ns-external-chat" class="field" data-keys="select" aria-label={tr("External Chat")}
+              disabled={!editable()} value={route()?.mode ?? "inherit"}
+              options={[
+                { value: "inherit", label: inheritedChat() },
+                { value: "private", label: tr("Only you — private topic with @%1", messenger().bot) },
+                { value: "off", label: tr("Do not export this session") },
+              ]}
+              onChange={mode => setRoute(mode === "private"
+                ? { mode, provider: messenger().provider, account: messenger().account }
+                : mode === "off" ? { mode } : undefined)} />
+          </div>}
+        </Show>
         <Show when={s().newProjectRow}>
           <div class="form-row">
             <label for="ns-new-project" classList={{ "ns-reserved": !s().newProjectVisible }}>{tr("New project")}</label>

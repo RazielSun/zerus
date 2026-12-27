@@ -1021,7 +1021,7 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     };
   }
 
-  async function start(confirm: (text: string) => Promise<boolean>): Promise<{ id: string; plan: LaunchPlan } | undefined> {
+  async function start(confirm: (text: string) => Promise<boolean>, chat?: LaunchPlan["external_chat"]): Promise<{ id: string; plan: LaunchPlan } | undefined> {
     if (closed || starting || submitted) return undefined;
     starting = true;
     emit();
@@ -1040,7 +1040,8 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       // One Start submits once: set before the submission, cleared only by a refusal.
       submitted = true;
       emit();
-      const plan = await b.newSessionPlan(input, picked);
+      const base = await b.newSessionPlan(input, picked);
+      const plan = chat ? { ...base, external_chat: chat } : base;
       if (closed) return undefined;
       let admission: CreationAdmission;
       try {
@@ -1331,10 +1332,10 @@ export function createNewSessionStore(deps: NewSessionDeps, launches: FolderLaun
   }
 
   /** Start: the steps of `start` (743-778); the dialog closes only once the creation is admitted (777). */
-  async function startNewSession(confirm: (text: string) => Promise<boolean>): Promise<void> {
+  async function startNewSession(confirm: (text: string) => Promise<boolean>, chat?: LaunchPlan["external_chat"]): Promise<void> {
     const open = dialog;
     if (!open) return;
-    const admitted = await open.start(confirm);
+    const admitted = await open.start(confirm, chat);
     if (!admitted) return;
     if (dialog === open) closeNewSession();
     // An admitted creation reaches its card whatever became of the dialog.
@@ -1432,5 +1433,5 @@ export const folderExists = (folder: LaunchFolder): Promise<boolean | undefined>
 export const selectedHostTarget = (): string => app.selectedHostTarget();
 /** Cancel, Escape and the close button (`reject`, 476): with no foreground work, closing is always allowed. */
 export const closeNewSession = (): void => app.closeNewSession();
-export const startNewSession = (confirm: (text: string) => Promise<boolean>): Promise<void> => app.startNewSession(confirm);
+export const startNewSession = (confirm: (text: string) => Promise<boolean>, chat?: LaunchPlan["external_chat"]): Promise<void> => app.startNewSession(confirm, chat);
 export const onCreationAdmitted = (listener: (id: string, plan: LaunchPlan) => void) => app.onCreationAdmitted(listener);

@@ -2002,6 +2002,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
                         &session.launch_id,
                         text(operation, "group"),
                         operation["created"].as_i64().unwrap_or_default(),
+                        operation.get("external_chat"),
                     );
                 }
                 Ok(placed)

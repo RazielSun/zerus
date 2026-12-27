@@ -9,8 +9,20 @@ pub(super) fn callback(query: &Value) -> Option<Event> {
     if bot["is_bot"] != true || query["from"]["is_bot"] != false {
         return None;
     }
-    let group = message["chat"]["id"].as_i64().filter(|v| *v < 0)?;
-    let chat = if message["is_topic_message"] == true {
+    let group = message["chat"]["id"].as_i64()?;
+    let chat = if group >= 0 {
+        if group == 0
+            || message["chat"]["type"] != "private"
+            || query["from"]["id"] != group
+            || message["is_topic_message"] != true
+        {
+            return None;
+        }
+        Address::Private {
+            owner: group,
+            thread: message["message_thread_id"].as_i64().filter(|v| *v > 1)?,
+        }
+    } else if message["is_topic_message"] == true {
         Address::Topic {
             group,
             thread: message["message_thread_id"].as_i64().filter(|v| *v > 1)?,
@@ -96,6 +108,7 @@ impl Telegram {
         }
         body["disable_notification"] = json!(true);
         let sent = self.request("sendMessage", address(chat, body))?;
+        verify_message(chat, &sent)?;
         sent["message_id"]
             .as_i64()
             .filter(|id| *id > 0 && sent["chat"]["id"] == chat.group())

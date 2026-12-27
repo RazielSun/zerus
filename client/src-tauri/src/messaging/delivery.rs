@@ -529,6 +529,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             updated_at,
             working,
             title,
+            ..
         } = self.host.stamp(&link.id)?;
         // A rename need not change the Activity timestamp.
         if self.sync_topic_title(i, &title, now)? {
@@ -564,7 +565,69 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let page = self
             .host
             .read(&link.id, link.cursor.seq, link.cursor.updates_enabled())?;
-        let (next, message) = page.delivery(&link.cursor, link.progress.as_ref())?;
+        let (next, message) = if link.chat.id.private() {
+            page.preview_delivery(&link.cursor, link.progress.as_ref())?
+        } else {
+            page.delivery(&link.cursor, link.progress.as_ref())?
+        };
+        if link.chat.id.private() {
+            if !working
+                || page.run != link.id.selection.run
+                || message.as_ref().is_some_and(|m| !m.update)
+            {
+                link.draft.id = None;
+                link.draft.visible_until = None;
+            }
+            if let Some(preview) = message.as_ref().filter(|m| m.update) {
+                // Commit the Activity cursor once. There is no preview retry,
+                // timer, attachment access or durable outgoing reservation.
+                let current = page.run == link.id.selection.run;
+                link.cursor = next;
+                link.id.selection.run = page.run;
+                link.polled = Some((Instant::now(), updated_at));
+                self.persist()?;
+                let link = &mut self.store.links[i];
+                if current
+                    && working
+                    && !link.uncertain
+                    && link.draft.limited_until.is_none_or(|t| t <= Instant::now())
+                    && matches!(
+                        self.host.stamp(&link.id)?,
+                        Stamp {
+                            working: true,
+                            current_run: true,
+                            needs_action: false,
+                            ..
+                        }
+                    )
+                {
+                    self.activation.check()?;
+                    let id = *link.draft.id.get_or_insert_with(|| {
+                        ((Uuid::new_v4().as_u128() as u32) & 0x7fff_ffff).max(1)
+                    });
+                    match self
+                        .api
+                        .as_ref()
+                        .ok_or(LOCKED)?
+                        .draft(link.chat.id, id, &preview.text)
+                    {
+                        Ok(()) => {
+                            link.draft.visible_until =
+                                Some(Instant::now() + Duration::from_secs(30))
+                        }
+                        Err(PostFailure::Rejected(_, delay)) => {
+                            link.draft.limited_until = Instant::now()
+                                .checked_add(Duration::from_secs(delay.max(1) as u64));
+                        }
+                        Err(PostFailure::Unknown(_)) => {}
+                    }
+                    if let Some(watch) = &self.typing {
+                        watch.update(&self.store.links);
+                    }
+                }
+                return Ok(true);
+            }
+        }
         // A failed transcript read is not proof of expiry. Keep the confirmed
         // offset until the window recovers or a regular message needs to go.
         let expired = pending_update

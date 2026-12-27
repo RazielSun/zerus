@@ -1321,7 +1321,7 @@ export type ChatForum = {
   key: string; title: string; project: string | null;
   automatic?: boolean; overrides?: Record<string, boolean>; access_count?: number; access_projects?: Record<string, number>;
 };
-export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string; scope?: ChatScope };
+export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string; private_topic?: boolean; scope?: ChatScope };
 export interface ChatSpeechProvider {
   name: string;
   computer: string;
@@ -1361,7 +1361,8 @@ export type ChatCommand =
   | { op: "inherit_automatic"; key: string; project: string }
   | { op: "updates"; key: string; enabled: boolean | null }
   | { op: "update_defaults"; key: string; project: string | null; enabled: boolean | null }
-  | { op: "export"; key: string; updates?: boolean }
+  | { op: "export" | "private_topic"; key: string; updates?: boolean }
+  | { op: "move_topic"; key: string; destination: string }
   | { op: "open_forum" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
@@ -1375,6 +1376,7 @@ export interface ChatView {
   update_defaults?: { enabled: boolean; projects: Record<string, boolean> };
   update_project?: string;
   trusted_count?: number;
+  private_topic?: boolean;
   scope?: ChatScope | null;
   suggested?: ChatForum | null;
   forums?: ChatForum[];

@@ -123,11 +123,11 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
       if (closed || attempt !== generation) return;
       // Only fixed native errors are returned. The token must not be echoed.
       setError(chatError(provider, reason));
-      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "updates", "update_defaults", "sync_profile", "voice", "automatic", "inherit_automatic", "remove_forum", "open_forum"].includes(command.op))
+      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "private_topic", "move_topic", "updates", "update_defaults", "sync_profile", "voice", "automatic", "inherit_automatic", "remove_forum", "open_forum"].includes(command.op))
         setView(await request({ op: "status" }).catch(() => undefined));
     } finally {
       // Unlink can remove the binding even if leaving the group fails.
-      if (["confirm", "unlink", "disconnect", "export", "remove_forum", "automatic", "inherit_automatic"].includes(command.op)) refreshLinks();
+      if (["confirm", "unlink", "disconnect", "export", "private_topic", "move_topic", "remove_forum", "automatic", "inherit_automatic"].includes(command.op)) refreshLinks();
       if (!closed && attempt === generation) {
         setBusy(false);
         if (!refresh) setConfirming(false);

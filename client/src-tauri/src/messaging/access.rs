@@ -185,7 +185,9 @@ impl Store {
             .links
             .iter()
             .position(|l| l.chat.id == chat && !l.paused)?;
-        (actor == self.account.as_ref()?.owner.id || self.grant(i, actor).is_some()).then_some(i)
+        (actor == self.account.as_ref()?.owner.id
+            || (!chat.private() && self.grant(i, actor).is_some()))
+        .then_some(i)
     }
 
     pub(super) fn menu_grant(&self, i: usize, actor: i64, date: i64) -> Option<bool> {
@@ -199,6 +201,9 @@ impl Store {
     }
 
     pub(super) fn grant(&self, i: usize, actor: i64) -> Option<&Grant> {
+        if self.links[i].chat.id.private() {
+            return None;
+        }
         self.members(&Target::Session(i))
             .find(|g| g.person.id == actor)
     }
@@ -382,6 +387,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.store.forums[*i].group,
             ),
         };
+        if group >= 0 {
+            return Err(STALE);
+        }
         let matching = |p: &&Picker| p.scope == scope && p.expires > Instant::now();
         let (own, parent) = self.store.list(&t);
         let change = !matches!(

@@ -274,6 +274,56 @@ impl Page {
         });
     }
 
+    // A private preview is a snapshot, never a backlog. Consume the eligible
+    // window together and let a regular publication win immediately. A row
+    // newer than that publication belongs to a later snapshot.
+    pub(in crate::messaging) fn preview_delivery(
+        &self,
+        prior: &Cursor,
+        resume: Option<&super::super::Progress>,
+    ) -> Result<(Cursor, Option<Publication>)> {
+        let mut next = prior.clone();
+        let normal = self.outgoing(&mut next, resume.map(|p| (prior, p.digest.as_str())))?;
+        let Some(position) = &mut next.updates else {
+            return Ok((next, normal));
+        };
+        if position.at.is_none() {
+            position.at = self.updates.end;
+            return Ok((next, normal));
+        }
+        if normal.is_some() {
+            if let Some(boundary) = self
+                .rows
+                .iter()
+                .find(|(row, _)| row["seq"].as_i64() == Some(next.seq))
+                .map(|(row, _)| at(row))
+                .filter(|t| Some(*t) > position.at)
+            {
+                *position = Position {
+                    at: Some(boundary),
+                    ids: Vec::new(),
+                };
+            }
+            return Ok((next, normal));
+        }
+        if self.more_journal {
+            return Ok((next, None));
+        }
+        let mut latest = None;
+        for row in &self.updates.rows {
+            if position.accepts(row) {
+                position.advance(row);
+                latest = Some(row);
+            }
+        }
+        Ok((
+            next,
+            latest
+                .map(|row| self.update_message(row, None))
+                .transpose()?,
+        ))
+    }
+
     // Merge by native time without consuming an answer when an earlier
     // update wins. A partial regular publication always resumes first.
     pub(in crate::messaging) fn delivery(

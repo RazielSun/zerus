@@ -91,6 +91,8 @@ enum PostFailure {
 }
 
 struct Stamp {
+    current_run: bool,
+    needs_action: bool,
     updated_at: Option<f64>,
     working: bool,
     title: String,
@@ -200,6 +202,8 @@ trait Adapter {
         files: &[Attachment],
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure>;
+    /// A preview can expire or fail without touching durable sends.
+    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure>;
     /// Number of source bytes confirmed, including a shorter plain-text fallback.
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
     fn request_user(&self, owner: i64, request: i32) -> Result<()>;
@@ -252,8 +256,17 @@ struct Progress {
     retry_at: i64,
 }
 
+#[derive(Clone, Default)]
+struct Draft {
+    id: Option<u32>,
+    visible_until: Option<Instant>,
+    limited_until: Option<Instant>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
+    #[serde(skip)]
+    draft: Draft,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_override: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -342,6 +355,7 @@ impl Binding {
 
     fn stop_updates(&mut self) {
         self.cursor.stop_updates();
+        self.draft = Draft::default();
         if self.progress.as_ref().is_some_and(|p| p.update) {
             self.progress = None;
         }
@@ -389,6 +403,11 @@ impl Store {
         for i in 0..self.links.len() {
             let (prior, rest) = self.links.split_at_mut(i);
             let link = &mut rest[0];
+            // The first live snapshot after restart is a new preview baseline.
+            // Retain every ordinary receipt, including pending multipart finals.
+            if link.chat.id.private() {
+                link.cursor.stop_updates();
+            }
             link.uncertain |= std::mem::take(&mut link.sending);
             link.uncertain |= std::mem::take(&mut link.posting);
             // Old stores allowed two aliases for one session. Never pick a
@@ -522,6 +541,15 @@ pub enum Command {
         project: Option<String>,
         enabled: Option<bool>,
     },
+    PrivateTopic {
+        key: String,
+        #[serde(default)]
+        updates: Option<bool>,
+    },
+    MoveTopic {
+        key: String,
+        destination: String,
+    },
     Export {
         key: String,
         #[serde(default)]
@@ -559,6 +587,8 @@ struct ChatBinding {
     session: String,
     conversation: String,
     chat: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    private_topic: bool,
     scope: Scope,
 }
 
@@ -571,6 +601,7 @@ impl From<&Binding> for ChatBinding {
             session: s.session.clone(),
             conversation: s.conversation.clone(),
             chat: link.chat.title.clone(),
+            private_topic: link.chat.id.private(),
             scope: link.chat.scope,
         }
     }
@@ -596,6 +627,8 @@ pub struct View {
     bot: Option<Person>,
     account: Option<String>,
     chat: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    private_topic: bool,
     binding: Option<String>,
     updates: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -750,11 +783,21 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     }
 
     fn attach(&mut self, id: Identity, chat: Chat, choice: Option<bool>) -> Result<()> {
-        if self.store.links.len() >= LIMIT {
+        self.attach_existing(id, chat, choice, None)
+    }
+
+    fn attach_existing(
+        &mut self,
+        id: Identity,
+        chat: Chat,
+        choice: Option<bool>,
+        replace: Option<usize>,
+    ) -> Result<()> {
+        if self.store.links.len() >= LIMIT && replace.is_none() {
             return Err("Disconnect an external chat before adding another.");
         }
         let owner = self.store.account.as_ref().ok_or(STALE)?.owner.id;
-        if self.store.index(&id.selection, Some(&id.machine)).is_some()
+        if self.store.index(&id.selection, Some(&id.machine)) != replace
             || self
                 .store
                 .links
@@ -804,6 +847,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             input_after,
             page.link_cursor(show_updates),
             choice,
+            replace,
         )
     }
 
@@ -866,11 +910,21 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         input_after: i64,
         cursor: Cursor,
         update_override: Option<bool>,
+        replace: Option<usize>,
     ) -> Result<()> {
+        self.activation.check()?;
+        if let Some(i) = replace {
+            self.check_move(i, &id)?;
+            let previous = self.store.links.remove(i);
+            if previous.chat.id.thread().is_some() {
+                self.store.remember_topic(previous);
+            }
+        }
         self.store
             .inactive_topics
             .retain(|old| old.chat.id != chat.id);
         self.store.links.push(Binding {
+            draft: Draft::default(),
             update_override,
             access: Default::default(),
             batches: Vec::new(),
@@ -970,6 +1024,7 @@ impl<A: Messenger> Worker<A> {
             bot: account.map(|a| a.bot.clone()),
             account: account.map(|a| a.key.clone()),
             chat: link.map(|l| l.chat.title.clone()),
+            private_topic: link.is_some_and(|l| l.chat.id.private()),
             binding: link.map(|l| l.key.clone()),
             updates: update_override.unwrap_or(inherited),
             update_defaults: (s.is_none() && account.is_some())
@@ -1351,6 +1406,13 @@ impl<A: Messenger> Worker<A> {
                     self.validate_project(project.as_deref())?;
                 }
                 self.set_update_defaults(project, enabled)?;
+            }
+            Command::PrivateTopic { key, updates } => {
+                self.export_private(s.ok_or(STALE)?, &key, None, updates, None)
+                    .map_err(topics::TopicError::message)?;
+            }
+            Command::MoveTopic { key, destination } => {
+                self.move_topic(s.ok_or(STALE)?, &key, &destination)?;
             }
             Command::Export { key, updates } => {
                 self.export(s.ok_or(STALE)?, &key, None, updates)

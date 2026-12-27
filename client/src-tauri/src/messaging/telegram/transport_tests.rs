@@ -590,7 +590,7 @@ fn one_silent_topic_card_is_edited_acknowledged_and_deleted() {
         );
         let send = body(
             "sendMessage",
-            json!({"ok":true,"result":{"message_id":50,"chat":{"id":-20}}}),
+            json!({"ok":true,"result":{"message_id":50,"message_thread_id":19,"chat":{"id":-20}}}),
         );
         assert_eq!(send["disable_notification"], true);
         assert_eq!(send["reply_parameters"]["message_id"], 49);
@@ -868,4 +868,136 @@ fn upgrade_requires_every_profile_field_to_be_empty_before_writing() {
         Err(UNAVAILABLE)
     );
     server.join().unwrap();
+}
+
+#[test]
+fn owner_private_topic_round_trip_and_group_notifications_on_the_wire() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let body = |method: &str, status, response: Value| -> Value {
+            let request = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                status,
+                response.to_string().as_bytes(),
+            );
+            serde_json::from_slice(&request).unwrap()
+        };
+        let ok = |result: Value| json!({"ok":true,"result":result});
+        body("getMe", 200, ok(json!({"id":1,"has_topics_enabled":true})));
+        let create = body("createForumTopic", 200, ok(json!({"message_thread_id":42})));
+        assert_eq!(create, json!({"chat_id":7,"name":"Design: Review"}));
+        for rich in [true, false] {
+            let request = if rich {
+                body("sendRichMessageDraft", 200, ok(json!(true)))
+            } else {
+                body(
+                    "sendRichMessageDraft",
+                    400,
+                    json!({"ok":false,"error_code":400}),
+                );
+                body("sendMessageDraft", 200, ok(json!(true)))
+            };
+            assert_eq!(request["chat_id"], 7);
+            assert_eq!(request["message_thread_id"], 42);
+            assert_eq!(request["draft_id"], 11);
+            assert!(request["can_stop"].is_null());
+        }
+        let final_reply = body(
+            "sendRichMessage",
+            200,
+            ok(json!({"chat":{"id":7},"message_thread_id":42,"message_id":51})),
+        );
+        assert_eq!(final_reply["message_thread_id"], 42);
+        assert!(final_reply["disable_notification"].is_null());
+        for silent in [true, true, false] {
+            let post = body(
+                "sendMessage",
+                200,
+                ok(json!({"chat":{"id":-5},"message_thread_id":19,"message_id":52})),
+            );
+            assert_eq!(post["disable_notification"] == true, silent);
+        }
+    });
+    let chat = Address::Private {
+        owner: 7,
+        thread: 42,
+    };
+    api.check_forum(7).unwrap();
+    assert_eq!(api.create_topic(7, "Design: Review").unwrap(), 42);
+    assert!(api.draft(chat, 11, "First").is_ok());
+    assert!(api.draft(chat, 11, "Second").is_ok());
+    assert!(api.post(chat, "**Done**".into()).is_ok());
+    let group = Address::Topic {
+        group: -5,
+        thread: 19,
+    };
+    assert!(api.draft(group, 11, "Never in group").is_err());
+    for heading in [true, false] {
+        assert!(api
+            .post(
+                group,
+                Part {
+                    text: "Step",
+                    heading,
+                    update: true
+                }
+            )
+            .is_ok());
+    }
+    assert!(api.post(group, "Final".into()).is_ok());
+    server.join().unwrap();
+}
+
+#[test]
+fn only_specific_private_threads_can_carry_owner_input_and_buttons() {
+    let mut update = json!({"message":{"message_id":9,"chat":{"type":"private","id":7},"from":{"id":7,"is_bot":false},"text":"hello"}});
+    assert!(decode(&update).is_none());
+    let chat = Address::Private {
+        owner: 7,
+        thread: 6,
+    };
+    update["message"]["message_thread_id"] = json!(6);
+    update["message"]["is_topic_message"] = json!(true);
+    assert!(matches!(decode(&update),Some(Event::Message{chat:c,..}) if c==chat));
+    update["message"]["forward_origin"] = json!({"type":"hidden_user","sender_user_name":"Sam"});
+    assert!(matches!(decode(&update),Some(Event::Message{chat:c,forward:Some(_),..}) if c==chat));
+    update["message"]["from"]["id"] = json!(8);
+    assert!(decode(&update).is_none());
+    let mut cb = json!({"callback_query":{"id":"query","data":format!("z1:{}:send","a".repeat(32)),
+        "from":{"id":7,"is_bot":false},"message":{"chat":{"type":"private","id":7},"message_id":8,
+        "message_thread_id":6,"is_topic_message":true,"from":{"id":1,"is_bot":true}}}});
+    assert!(matches!(decode(&cb),Some(Event::Control(c)) if c.chat==chat));
+    cb["callback_query"]["from"]["id"] = json!(8);
+    assert!(decode(&cb).is_none());
+}
+
+#[test]
+fn private_topic_link_is_owner_scoped_and_disabled_mode_is_read_only() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        exchange(
+            &listener,
+            "POST /bot1:fixture/getMe",
+            200,
+            br#"{"ok":true,"result":{"id":1}}"#,
+        );
+    });
+    assert!(matches!(
+        api.check_forum(7),
+        Err(crate::messaging::topics::TopicError::Stop(_))
+    ));
+    server.join().unwrap();
+    let chat = Chat {
+        id: Address::Private {
+            owner: 7,
+            thread: 52,
+        },
+        topic: Some(super::super::TopicTitle::new(Some("Design"), "Review")),
+        scope: Scope::Session,
+        title: "@fixture_bot".to_string(),
+        message: 52,
+        large: false,
+    };
+    assert_eq!(open(&chat), "https://t.me/fixture_bot/52");
 }
