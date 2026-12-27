@@ -145,17 +145,26 @@ function BotProfile(props: { chat: Chat }) {
   const profile = () => view()?.profile;
   const syncing = () => profile()?.status === "syncing";
   const options = [
-    ["fold", () => tr("Paper Z")],
-    ["buddy", () => tr("Bot buddy")],
-    ["flight", () => tr("Flight")],
-    ["prompt", () => tr("Terminal chat")],
-    ["swift", () => tr("Swift bird")],
+    ["frost", () => tr("Frost")],
+    ["chitin", () => tr("Emerald")],
+    ["prism", () => tr("Amethyst")],
+    ["flame", () => tr("Flame")],
+    ["platinum", () => tr("Silver blades")],
     ["mark", () => tr("Zerus mark")],
     ["chat", () => tr("Chat bubble")],
     ["pilot", () => tr("Robot pilot")],
     ["jade", () => tr("Jade glass")],
     ["orbit", () => tr("Paper plane")],
   ] as const;
+  // Keep the installed photo selectable for people who used an earlier build.
+  const previous = [
+    ["fold", () => tr("Paper Z")],
+    ["buddy", () => tr("Bot buddy")],
+    ["flight", () => tr("Flight")],
+    ["prompt", () => tr("Terminal chat")],
+    ["swift", () => tr("Swift bird")],
+  ] as const;
+  const photos = createMemo(() => [...options, ...previous.filter(([id]) => id === profile()?.avatar)]);
   function apply() {
     const avatar = choice();
     if (!avatar || syncing() || busy()) return;
@@ -183,7 +192,7 @@ function BotProfile(props: { chat: Chat }) {
     </div>
     <Show when={choice()}>
       <div class="tg-avatar-list" role="group" aria-label={tr("Choose a bot photo")}>
-        <For each={options}>{([id, label]) =>
+        <For each={photos()}>{([id, label]) =>
           <button type="button" aria-pressed={choice() === id} disabled={busy() || syncing()} onClick={() => setChoice(id)}>
             <AvatarPhoto avatar={id} size={64} />{label()}
           </button>}
