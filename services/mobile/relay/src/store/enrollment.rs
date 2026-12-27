@@ -491,6 +491,21 @@ impl Store {
             return Err(Error::CONFLICT);
         }
         let rows=t.all("SELECT revision,record FROM membership_changes WHERE workspace_id=? AND revision>? AND revision<=? ORDER BY revision LIMIT ?",args![&c.workspace,after,ceiling,limit+1]).await?;
+        // A live node polling its current head only needs one bit. Device
+        // authentication coalesces last_seen writes for five minutes. Allow a
+        // further minute for long polls and count a new pairing as activity.
+        // Never reveal activity on a retired node's tombstone path.
+        let snapshot_idle = c.role == Role::Node
+            && i(&retired, "revoked") == 0
+            && after == ceiling
+            && t.one(
+                "SELECT id FROM devices WHERE workspace_id=? AND revoked=0 AND
+                 (COALESCE(last_seen,paired_at) IS NULL OR COALESCE(last_seen,paired_at)>=?)
+                 LIMIT 1",
+                args![&c.workspace, now() - LAST_SEEN_INTERVAL - 60.0],
+            )
+            .await?
+            .is_none();
         t.commit().await?;
         let more = rows.len() > limit;
         let mut changes = Vec::new();
@@ -501,9 +516,11 @@ impl Store {
                 serde_json::from_str::<Value>(s(&row, "record")).map_err(|_| Error::UNAVAILABLE)?,
             );
         }
-        Ok(
-            json!({"changes":changes,"membership_head":state["membership_head"],"membership_revision":state["membership_revision"],"next_after":if more{Some(cursor)}else{None}}),
-        )
+        let mut page = json!({"changes":changes,"membership_head":state["membership_head"],"membership_revision":state["membership_revision"],"next_after":if more{Some(cursor)}else{None}});
+        if snapshot_idle {
+            page["snapshot_idle_v1"] = json!(true);
+        }
+        Ok(page)
     }
     async fn enrollment_bytes(&self, t: &mut Tx, w: &str, bytes: i64) -> Result<()> {
         self.enrollment_accounting(t, w, bytes, false).await

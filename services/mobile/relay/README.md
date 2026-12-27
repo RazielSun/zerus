@@ -164,6 +164,21 @@ workspace ID or accepts client-selected priority.
 | `GET /v2/events` | Ordered generic hints with `id,computer_id,kind,scope_id,alert_kind,created_at`; phones refresh authenticated private content. |
 | `POST /v2/push`, `DELETE /v2/push` | Existing bounded provider registration/removal and generic wake delivery. |
 
+### Idle snapshot scheduling
+
+Only a live computer polling `GET /v2/node/membership` at the current revision
+can receive the optional `snapshot_idle_v1: true` field. It means no
+non-revoked phone in this workspace has a recorded authentication time
+(or initial pairing time for a phone that has never authenticated) within
+six minutes. Authentication updates `last_seen` at most once every five
+minutes. The extra minute accommodates long polls. Unknown times keep the
+ordinary cadence. No device identities or timestamps are added to the page.
+
+The [connector](../connector/README.md#idle-phones) uses this scheduling hint
+only after checking the signed membership page. A phone coming back online
+updates the existing activity record through normal authentication. Phone
+and retired computer responses stay unchanged.
+
 ### WebSocket result readiness
 
 `encrypted_transport.result_stream` in `/v2/capabilities` advertises version 1.

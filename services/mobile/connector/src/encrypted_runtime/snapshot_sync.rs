@@ -104,7 +104,7 @@ impl Snapshots {
         slot: &str,
         machine: &str,
         plain: &[u8],
-        now: u64,
+        patch_at: Option<u64>,
     ) -> Result<Option<Frame>> {
         if plain.len() < 4096 {
             return Ok(None);
@@ -117,7 +117,7 @@ impl Snapshots {
         if let Some(base) = self
             .bases
             .get(slot)
-            .filter(|b| b.age.within(now, FULL_SECONDS))
+            .filter(|b| patch_at.is_some_and(|now| b.age.within(now, FULL_SECONDS)))
         {
             if let Some(patch) = patch(&base.bytes, plain) {
                 compressed = compress_to_vec_zlib(&patch, 1);
@@ -232,20 +232,32 @@ mod tests {
         assert!(!state.enabled("generation", "other", 101));
         let raw = document("initial");
         let slot = "gateway/phone";
-        let full = state.frame(slot, "machine", &raw, 100).unwrap().unwrap();
+        let full = state
+            .frame(slot, "machine", &raw, Some(100))
+            .unwrap()
+            .unwrap();
         assert!(full.full);
         assert!(
             state
-                .frame(slot, "machine", &document("first"), 101)
+                .frame(slot, "machine", &document("first"), Some(101))
                 .unwrap()
                 .unwrap()
                 .full
         );
         state.confirmed(slot, &raw, Some(&full), 100);
+        // An idle upload must remain readable after this source expires.
+        let idle = state
+            .frame(slot, "machine", &document("first"), None)
+            .unwrap()
+            .unwrap();
+        assert!(idle.full && unpack(&idle)["base"].is_null());
         let mut fixture = json!({"full":unpack(&full)});
         for (i, update) in ["first", "changed 🐈"].into_iter().enumerate() {
             let bytes = document(update);
-            let frame = state.frame(slot, "machine", &bytes, 102).unwrap().unwrap();
+            let frame = state
+                .frame(slot, "machine", &bytes, Some(102))
+                .unwrap()
+                .unwrap();
             assert!(!frame.full);
             assert!(frame.bytes.len() < full.bytes.len());
             let packet = unpack(&frame);
@@ -281,14 +293,14 @@ mod tests {
         assert!(state.full_due(slot, 130));
         assert!(
             state
-                .frame(slot, "machine", &raw, 130)
+                .frame(slot, "machine", &raw, Some(130))
                 .unwrap()
                 .unwrap()
                 .full
         );
         assert!(
             state
-                .frame(slot, "machine", &raw, 99)
+                .frame(slot, "machine", &raw, Some(99))
                 .unwrap()
                 .unwrap()
                 .full
@@ -304,10 +316,13 @@ mod tests {
     fn snapshot_sync_bounds_anchors_and_falls_back_to_full() {
         let mut state = Snapshots::default();
         let data = document("body");
-        assert!(state.frame("a", "machine", b"small", 0).unwrap().is_none());
+        assert!(state
+            .frame("a", "machine", b"small", Some(0))
+            .unwrap()
+            .is_none());
         for i in 0..MAX_BASES + 2 {
             let frame = state
-                .frame(&i.to_string(), "machine", &data, 0)
+                .frame(&i.to_string(), "machine", &data, Some(0))
                 .unwrap()
                 .unwrap();
             state.confirmed(&i.to_string(), &data, Some(&frame), 0);

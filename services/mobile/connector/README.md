@@ -206,7 +206,7 @@ receipt. Once sealed, exact retries reuse the stored ciphertext.
 
 Every successful v2 heartbeat posts the route manifest and complete presence
 and notification signals, including withdrawals. The connector also checks
-each reader's current authorization. After an explicit successful snapshot
+each reader's current authorization. During ordinary use, after a successful snapshot
 acknowledgement, an unchanged route and recipient can skip the full encrypted
 upload until the first heartbeat at or after 30 seconds. This does not delay
 new replies, questions, session changes, read state or membership changes.
@@ -221,8 +221,31 @@ The connector keeps at most 4,096 acknowledgements in memory, one per journal
 snapshot slot. A failed heartbeat clears them. Withdrawal discards the
 affected slots. After restart the connector publishes a full snapshot even
 if it can reuse the journal's ciphertext. An unconfirmed upload invalidates
-the previous acknowledgement before any retry. The relay and phone formats
-are unchanged.
+the previous acknowledgement before any retry.
+
+#### Idle phones
+
+The relay can include `snapshot_idle_v1: true` in the node's normal membership
+poll at the current head. It checks the workspace's last recorded phone
+activity with a six-minute threshold. The hint is valid for less than 30
+seconds at the same head. Missing hints, older relays and authenticated phone
+requests restore ordinary publication. No extra poll or persistent reader
+state is required.
+
+While idle, each acknowledged route and recipient can coalesce listing changes
+until the first heartbeat at or after five minutes. New or withdrawn alerts,
+a delivery policy change, a reader or membership change and a transition
+between idle and active publication bypass that delay. A returning phone can
+initially see the last published listing. The next successful refresh that
+sees activity publishes the current listing and wakes the usual event stream.
+Idle frames are self-contained. Suppressed tiered updates keep the previous
+published revision available for paging. Signals, route manifests, native
+observations and command polling continue at their usual cadence.
+
+Run `cargo test --locked --lib measure_idle_snapshot_uploads -- --ignored --nocapture`
+to compare snapshot POST body sizes over twelve changing synthetic listings
+with and without the hint. The measurement excludes other requests and
+network overhead.
 
 ### Opt-in encrypted inventory
 

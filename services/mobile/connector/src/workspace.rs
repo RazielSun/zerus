@@ -393,9 +393,10 @@ pub fn public_status(config_path: &Path) -> Result<Value> {
     Ok(result)
 }
 
-async fn synchronize(store: &Store, profile: &mut Profile, relay: &Relay) -> Result<()> {
-    synchronize_record(store, profile, relay).await?;
-    profile.validate().map_err(Into::into)
+async fn synchronize(store: &Store, profile: &mut Profile, relay: &Relay) -> Result<bool> {
+    let idle = synchronize_record(store, profile, relay).await?;
+    profile.validate()?;
+    Ok(idle)
 }
 fn publish_membership(
     store: &Store,
@@ -434,7 +435,9 @@ fn publish_membership(
 }
 /// Activation may consume a verified self-tombstone. Ordinary authorization
 /// continues through `synchronize`, which requires the identity to be active.
-async fn synchronize_record(store: &Store, profile: &mut Profile, relay: &Relay) -> Result<()> {
+/// The returned idle hint is untrusted scheduling information. It is never
+/// persisted in a profile or used to validate an identity or membership.
+async fn synchronize_record(store: &Store, profile: &mut Profile, relay: &Relay) -> Result<bool> {
     profile.validate_record()?;
     for _ in 0..32 {
         let response = call(
@@ -494,20 +497,30 @@ async fn synchronize_record(store: &Store, profile: &mut Profile, relay: &Relay)
         // including a self-tombstone followed by an invalid successor.
         publish_membership(store, profile, membership, heads)?;
         if response["next_after"].is_null() {
-            return Ok(());
+            return Ok(changes.is_empty() && response["snapshot_idle_v1"] == true);
         }
     }
     Err(fail("Workspace membership update is still in progress"))
 }
 pub async fn refresh_and_approve(private_dir: &Path, relay: &Relay) -> Result<Profile> {
+    Ok(refresh_for_publication(private_dir, relay).await?.0)
+}
+pub(crate) async fn refresh_for_publication(
+    private_dir: &Path,
+    relay: &Relay,
+) -> Result<(Profile, bool)> {
     let store = io(Store::lock(private_dir, false))?;
     let profile: Profile =
         stored(&store, ACTIVE)?.ok_or_else(|| fail("No encrypted workspace is configured"))?;
     refresh_locked(&store, profile, relay).await
 }
-async fn refresh_locked(store: &Store, mut profile: Profile, relay: &Relay) -> Result<Profile> {
+async fn refresh_locked(
+    store: &Store,
+    mut profile: Profile,
+    relay: &Relay,
+) -> Result<(Profile, bool)> {
     profile.validate()?;
-    synchronize(store, &mut profile, relay).await?;
+    let mut idle = synchronize(store, &mut profile, relay).await?;
     let mut invitations: Vec<RetainedInvitation> = stored(store, INVITATIONS)?.unwrap_or_default();
     if invitations.len() > MAX_INVITATIONS {
         return Err(fail("Invalid workspace invitation state"));
@@ -585,6 +598,7 @@ async fn refresh_locked(store: &Store, mut profile: Profile, relay: &Relay) -> R
             )
             .await?;
             cc(profile.membership.apply_next(&approval.membership))?;
+            idle = false;
             profile
                 .historical_heads
                 .insert(profile.membership.revision, profile.membership.head.clone());
@@ -594,7 +608,7 @@ async fn refresh_locked(store: &Store, mut profile: Profile, relay: &Relay) -> R
         }
     }
     save(store, INVITATIONS, &invitations)?;
-    Ok(profile)
+    Ok((profile, idle))
 }
 
 /// The person's latch statement on a child's question route
@@ -881,7 +895,7 @@ pub async fn manage(
                     .ok_or_else(|| fail("No encrypted workspace is configured"))?;
                 validate_config_profile_binding(&config, &private_dir, &profile)?;
                 let relay = relay(&profile, allow_insecure_test)?;
-                let mut report = refresh_locked(&store, profile, &relay).await?.report();
+                let mut report = refresh_locked(&store, profile, &relay).await?.0.report();
                 report["config_revision"] = json!(revision);
                 Ok(report)
             }
