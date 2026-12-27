@@ -6,7 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Instant;
 
 mod bridge;
-mod protocol;
+use crate::providers::voice::codex as protocol;
 
 fn flag() -> PathBuf {
     root().join("codex-direct-audio-v1")
@@ -62,35 +62,56 @@ pub(in crate::state) fn launchable(argv: &[String]) -> bool {
     {
         return false;
     }
-    supported_args(argv)
-}
-
-fn supported_args(argv: &[String]) -> bool {
+    // Node launchers introduce another process between the supervised PID
+    // and the WebSocket peer. Leave them on the existing terminal path.
+    let Some(binary) = crate::platform::which("codex").and_then(|p| fs::canonicalize(p).ok())
+    else {
+        return false;
+    };
+    if matches!(
+        binary.extension().and_then(|s| s.to_str()),
+        Some("js" | "mjs" | "cjs")
+    ) {
+        return false;
+    }
+    let Some(home) = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| crate::platform::home_dir().map(|p| p.join(".codex")))
+    else {
+        return false;
+    };
+    let mut model = None;
     let mut args = argv.iter().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dangerously-bypass-approvals-and-sandbox" | "--no-alt-screen" => (),
             "-m" | "--model" => {
-                if args
-                    .next()
-                    .is_none_or(|a| !crate::providers::safe_scalar(a))
-                {
+                let Some(value) = args.next() else {
+                    return false;
+                };
+                if model.replace(value.as_str()).is_some() {
                     return false;
                 }
             }
             "-c" | "--config" => {
-                if args.next().is_none_or(|a| {
-                    !["model=", "model_reasoning_effort=", "service_tier="]
-                        .iter()
-                        .any(|prefix| a.starts_with(prefix))
-                }) {
+                let Some((key, value)) = args.next().and_then(|a| a.split_once('=')) else {
                     return false;
+                };
+                match key {
+                    "model" => {
+                        if model.replace(value.trim_matches(['\'', '"'])).is_some() {
+                            return false;
+                        }
+                    }
+                    "model_reasoning_effort" | "service_tier" => (),
+                    _ => return false,
                 }
             }
             _ => return false,
         }
     }
-    true
+    hook_health::read_bounded(&home.join("config.toml"), 1024 * 1024)
+        .is_ok_and(|bytes| protocol::candidate(bytes.as_deref().unwrap_or_default(), model))
 }
 
 pub(in crate::state) fn run(argv: &[String], name: &str, run: &str) -> Result<i32> {
@@ -284,7 +305,13 @@ impl Offer {
             || Some(audio.len() as u64) != job["audio"]["bytes"].as_u64()
             || job["direct_sha256"] != format!("{:x}", Sha256::digest(&audio))
         {
-            return Err("Stored recording changed".into());
+            failure(
+                &mut job,
+                "recording_changed",
+                "The stored recording changed. No audio was sent.",
+            );
+            store.save(&mut job)?;
+            return Ok(None);
         }
         let url = format!("data:audio/wav;base64,{}", STANDARD.encode(audio));
         let _guard = lock(None)?;
@@ -301,10 +328,15 @@ impl Offer {
         {
             return Ok(None);
         }
-        let earlier:bool=store.db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE conversation=?1 AND (created,id)<(?2,?3) AND state NOT IN ('submitted','failed','cancelled','uncertain'))",params![string(&job,"conversation_id"),job["created_at"].as_f64(),id], |r|r.get(0)).map_err(err)?;
-        if earlier {
+        let earlier: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation=?1 AND (created,id)<(?2,?3)
+             AND state NOT IN ('submitted','failed','cancelled','uncertain'))",
+            params![string(&job,"conversation_id"),job["created_at"].as_f64(),id], |r|r.get(0)
+        ).map_err(err)?;
+        if earlier || !enabled() {
             return Ok(None);
         }
+        recovery::cancel_for_input(&current)?;
         job["state"] = json!("direct_offered");
         job["offered_at"] = json!(now());
         job["boundary"] = boundary(&current);
@@ -340,6 +372,7 @@ impl Offer {
             && item["type"] == "userMessage"
             && item["clientId"] == self.job["id"]
             && item["content"].as_array().is_some_and(|a| a.len() == 2)
+            && item["content"][0]["type"] == "text"
             && item["content"][0]["text"] == "[Voice message]"
             && item["content"][1]["type"] == "audio"
             && item["content"][1]["url"] == self.url
@@ -357,12 +390,48 @@ impl Offer {
             .is_some_and(|(turn, (echo, _))| turn == echo)
     }
     fn finish(mut self) -> Result<()> {
-        if let Some((turn, item)) = self.echo {
+        if let Some((turn, item)) = self
+            .echo
+            .filter(|(turn, _)| self.turn.as_ref() == Some(turn))
+        {
             self.job["native_binding"] = json!({"provider_source":"codex_transcript","provider_message_id":item,"turn_id":turn});
             let receipt = json!({"status":"submitted","submitted_at":self.job["offered_at"]});
             settle(&mut self.job, Some(&receipt), false);
             Store::open()?.save(&mut self.job)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_matching_audio_echo_and_rpc_prove_delivery() {
+        let mut offer = Offer {
+            job: json!({"id":"message","conversation_id":"thread","speech":{"model":"model"}}),
+            rpc: "rpc".into(),
+            url: "data:audio/wav;base64,AAAA".into(),
+            turn: None,
+            echo: None,
+            started: Instant::now(),
+        };
+        let request = offer.request();
+        let event = json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn",
+            "item":{"type":"userMessage","clientId":"message","id":"item","content":request["params"]["input"]}}});
+        assert!(!offer.observe(&json!({"id":"wrong","result":{"turn":{"id":"turn"}}})));
+        let mut altered = event.clone();
+        altered["params"]["item"]["content"][1]["url"] = json!("another");
+        assert!(!offer.observe(&altered));
+        assert!(!offer.observe(&json!({"id":"rpc","result":{"turn":{"id":"turn"}}})));
+        for key in ["turnId", "threadId"] {
+            let mut other = event.clone();
+            other["params"][key] = json!("other");
+            assert!(!offer.observe(&other));
+        }
+        let mut other = event.clone();
+        other["params"]["item"]["clientId"] = json!("other");
+        assert!(!offer.observe(&other));
+        assert!(offer.observe(&event));
     }
 }

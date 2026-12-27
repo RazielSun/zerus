@@ -1087,53 +1087,77 @@ fn a_voice_draft_moves_once_from_the_name_key() {
     assert_eq!(by_name[0].1, "", "a name key moves nothing");
 }
 
-fn direct_preview(prefs:Preferences, mut reply:Value)->Driver {
-    let mut driver = Driver::new(Target{session:"codex/p/test".into(),..target()}, Preferences {preview_before_send:true,..prefs});
-    let effects=driver.composer.press();
+fn direct_preview(prefs: Preferences, mut reply: Value) -> Driver {
+    let mut driver = Driver::new(
+        Target {
+            session: "codex/p/test".into(),
+            ..target()
+        },
+        Preferences {
+            preview_before_send: true,
+            ..prefs
+        },
+    );
+    let effects = driver.composer.press();
     driver.take(effects);
-    reply["direct"]=json!({"direct":id(11),"account":"native-codex","model":"gpt-6.3-astra"});
+    reply["direct"] = json!({"direct":id(11),"account":"native-codex","model":"gpt-6.3-astra"});
     driver.profiles(reply);
-    let effects=driver.composer.started();
+    let effects = driver.composer.started();
     driver.take(effects);
-    let effects=driver.composer.stop_recording(false);
+    let effects = driver.composer.stop_recording(false);
     driver.take(effects);
-    let effects=driver.composer.recorded(pcm(1),None);
+    let effects = driver.composer.recorded(pcm(1), None);
     driver.take(effects);
     driver.save(true);
     driver
 }
 
 #[test]
-fn direct_audio_requires_consent_and_cannot_replace_the_preferred_transcriber(){
-    let mut reply=providers();
-    reply["features"]=json!(["voice_direct_v1"]);
-    let mut d=direct_preview(preferences(),reply.clone());
-    assert_eq!(d.composer.selected_profile()["profile_id"],"local");
-    let effects=d.composer.choose_provider(2);
+fn direct_audio_requires_consent_and_cannot_replace_the_preferred_transcriber() {
+    let mut reply = providers();
+    reply["features"] = json!(["voice_direct_v1"]);
+    let mut d = direct_preview(preferences(), reply.clone());
+    assert_eq!(d.composer.selected_profile()["profile_id"], "local");
+    let effects = d.composer.choose_provider(2);
     d.take(effects);
     d.save(true);
-    assert_eq!(d.composer.selected_profile()["direct"],id(11));
-    let effects=d.composer.send();
+    assert_eq!(d.composer.selected_profile()["direct"], id(11));
+    let effects = d.composer.send();
     d.take(effects);
-    let Some(Ask::DirectAudio{ticket,..})=d.asks.pop_front() else {panic!()};
-    let effects=d.composer.send_confirmed(ticket,false);
+    let Some(Ask::DirectAudio { ticket, .. }) = d.asks.pop_front() else {
+        panic!()
+    };
+    let effects = d.composer.send_confirmed(ticket, false);
     d.take(effects);
     assert!(d.calls.is_empty());
-    assert_eq!(d.composer.state(),State::Preview);
-    let effects=d.composer.send();
+    assert_eq!(d.composer.state(), State::Preview);
+    let effects = d.composer.send();
     d.take(effects);
-    let Some(Ask::DirectAudio{ticket,model,..})=d.asks.pop_front() else {panic!()};
-    assert_eq!(model,"gpt-6.3-astra");
-    let effects=d.composer.send_confirmed(ticket,true);
+    let Some(Ask::DirectAudio { ticket, model, .. }) = d.asks.pop_front() else {
+        panic!()
+    };
+    assert_eq!(model, "gpt-6.3-astra");
+    let effects = d.composer.send_confirmed(ticket, true);
     d.take(effects);
     d.save(true);
-    let (_,Call::Voice{payload,..})=d.call() else {panic!()};
-    assert_eq!(payload["speech"]["direct"],id(11));
-    assert!(d.other.iter().all(|effect|!matches!(effect,Effect::RememberProfile(p) if p.contains_key("direct"))));
-    assert!(d.composer.send_confirmed(ticket,true).is_empty());
-    let mut automatic=direct_preview(Preferences::default(),json!({"features":["voice_direct_v1"],"computers":[]}));
-    assert_eq!(automatic.composer.selected_profile()["direct"],id(11));
-    assert!(matches!(automatic.composer.send().as_slice(),[Effect::Ask(Ask::DirectAudio{..})]));
-    let legacy=direct_preview(Preferences::default(),providers());
-    assert_eq!(legacy.shown().providers.len(),2);
+    let (_, Call::Voice { payload, .. }) = d.call() else {
+        panic!()
+    };
+    assert_eq!(payload["speech"]["direct"], id(11));
+    assert!(d
+        .other
+        .iter()
+        .all(|effect| !matches!(effect,Effect::RememberProfile(p) if p.contains_key("direct"))));
+    assert!(d.composer.send_confirmed(ticket, true).is_empty());
+    let mut automatic = direct_preview(
+        Preferences::default(),
+        json!({"features":["voice_direct_v1"],"computers":[]}),
+    );
+    assert_eq!(automatic.composer.selected_profile()["direct"], id(11));
+    assert!(matches!(
+        automatic.composer.send().as_slice(),
+        [Effect::Ask(Ask::DirectAudio { .. })]
+    ));
+    let legacy = direct_preview(Preferences::default(), providers());
+    assert_eq!(legacy.shown().providers.len(), 2);
 }

@@ -213,7 +213,13 @@ pub enum Ask {
     /// context" and Cancel (the default); answer [`VoiceComposer::send_confirmed`].
     ColdCache { warning: String, ticket: u64 },
     /// Disclose the exact destination before sending the original audio.
-    DirectAudio { host: String, account: String, model: String, warning: String, ticket: u64 },
+    DirectAudio {
+        host: String,
+        account: String,
+        model: String,
+        warning: String,
+        ticket: u64,
+    },
     /// "Discard voice recording?", "Delete the saved, unsent voice recording
     /// for {session}?", "Discard recording" and Cancel (the default); answer
     /// [`VoiceComposer::discard_confirmed`].
@@ -459,10 +465,20 @@ fn canonical_uuid(text: &str) -> bool {
         && text.chars().any(|c| c != '-' && c != '0')
 }
 
-fn direct_profile(data: &Map<String,Value>) -> bool {
-    data.len()==3 && data.get("direct").and_then(Value::as_str).is_some_and(canonical_uuid)
-    && ["account","model"].iter().all(|key| data.get(*key).and_then(Value::as_str).is_some_and(|v|
-        !v.is_empty() && v.len()<=120 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))))
+fn direct_profile(data: &Map<String, Value>) -> bool {
+    data.len() == 3
+        && data
+            .get("direct")
+            .and_then(Value::as_str)
+            .is_some_and(canonical_uuid)
+        && ["account", "model"].iter().all(|key| {
+            data.get(*key).and_then(Value::as_str).is_some_and(|v| {
+                !v.is_empty()
+                    && v.len() <= 120
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+        })
 }
 fn profile_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
@@ -871,13 +887,25 @@ impl VoiceComposer {
         }
         // Direct audio is scoped to one live session. It must never become
         // a machine-wide speech preference or handle draft transcription.
-        if !self.target.draft_only && reply.get("features").and_then(Value::as_array).is_some_and(|v| v.iter().any(|f| f=="voice_direct_v1")) {
-            if let Some(data) = reply.get("direct").and_then(Value::as_object).filter(|d| direct_profile(d)) {
+        if !self.target.draft_only
+            && reply
+                .get("features")
+                .and_then(Value::as_array)
+                .is_some_and(|v| v.iter().any(|f| f == "voice_direct_v1"))
+        {
+            if let Some(data) = reply
+                .get("direct")
+                .and_then(Value::as_object)
+                .filter(|d| direct_profile(d))
+            {
                 if self.selected_profile.is_empty() || self.selected_profile == *data {
                     selected = Some(self.providers.len());
                 }
                 self.providers.push(Provider {
-                    label: format!("Codex / Direct audio ({})",data["model"].as_str().unwrap_or_default()),
+                    label: format!(
+                        "Codex / Direct audio ({})",
+                        data["model"].as_str().unwrap_or_default()
+                    ),
                     profile: data.clone(),
                 });
             }
@@ -935,7 +963,8 @@ impl VoiceComposer {
                 &Value::Object(chosen.clone()),
                 &Value::Object(self.selected_profile.clone()),
             )
-            && ((named("machine_id") && named("profile_id")) || (!self.target.draft_only && direct_profile(&chosen)))
+            && ((named("machine_id") && named("profile_id"))
+                || (!self.target.draft_only && direct_profile(&chosen)))
         {
             chosen
         } else {
@@ -958,7 +987,9 @@ impl VoiceComposer {
             if self.notice == REVIEW_PROVIDER {
                 self.notice.clear();
             }
-            if !direct_profile(&profile) { self.effects.push(Effect::RememberProfile(profile)); }
+            if !direct_profile(&profile) {
+                self.effects.push(Effect::RememberProfile(profile));
+            }
             self.save_profile_selection();
         }
         self.take()
@@ -1327,9 +1358,16 @@ impl VoiceComposer {
             self.effects.push(Effect::Ask(if direct {
                 Ask::DirectAudio {
                     host: self.target.host.clone(),
-                    account: self.selected_profile["account"].as_str().unwrap_or_default().into(),
-                    model: self.selected_profile["model"].as_str().unwrap_or_default().into(),
-                    warning, ticket,
+                    account: self.selected_profile["account"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                    model: self.selected_profile["model"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                    warning,
+                    ticket,
                 }
             } else {
                 Ask::ColdCache { warning, ticket }
@@ -1375,7 +1413,9 @@ impl VoiceComposer {
             self.attempted_rejection_generation = integer(self.rejection.get("generation"));
         }
         self.operation_id = text(&Value::Object(payload.clone()), "request_id").to_owned();
-        if !direct_profile(&chosen) { self.effects.push(Effect::RememberProfile(chosen)); }
+        if !direct_profile(&chosen) {
+            self.effects.push(Effect::RememberProfile(chosen));
+        }
         payload.insert("audio".into(), voice::audio(&self.pcm));
         if !self.video.is_empty() {
             let mut media = self.video_meta.clone();

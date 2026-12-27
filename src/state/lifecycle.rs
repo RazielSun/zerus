@@ -723,6 +723,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if new_codex && first.is_empty() && !fresh
             && allocation.is_some() && codex_no_daemon && voice::direct::launchable(&base)
+            && agent_help(&base[0]).is_ok_and(|help| help.split_whitespace().any(|word| word == "--remote"))
         {
             eprintln!("hgs: Codex direct audio preview, review /hooks if prompted");
             return voice::direct::run(&base,&name,&token);

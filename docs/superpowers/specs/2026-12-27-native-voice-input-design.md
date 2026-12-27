@@ -5,6 +5,17 @@ T-3d42d5 build on T-iv8wfe. Scope covers **Codex and Claude Code only**.
 The [executable contract](../../../design/voice-provider-capabilities/contract.rs)
 models routing. It is independent of the installed application.
 
+## Implementation update, 2026-12-27
+
+T-ve35vm adds a [desktop preview](../../voice-messages.md#direct-codex-audio-preview)
+for new Linux and macOS sessions. Enable the launch preference on the
+conversation host and confirm each recording separately. No persistent
+account grant is issued. This supersedes the proposed consent caching below.
+The Codex adapter observes the existing terminal connection. A separate
+voice client never attaches to a running session. The initial qualifying
+combination is the built-in ChatGPT route and `gpt-6.3-astra`. Routim requires
+a new spoken challenge after its worker change reaches the service.
+
 ## Decision
 
 Use an optional versioned `provider.voice` capability in the existing
@@ -201,9 +212,9 @@ Run the routing checks from the repository root.
 
 The prototype checks selection, fallback, stale evidence, profile pinning,
 authorization, extension isolation and one-off admission in memory. The demo
-connects to a real App Server with synthetic data. Persistent transactions,
-real session supervision and changes to Activity remain future work.
-Before rollout require two competing workers, restarts on both sides of each
+connects to a real App Server with synthetic data. The [native contract](../../../tests/test_codex_voice_native.py)
+also exercises the preview through a real terminal and private loopback
+provider with synthetic eligibility metadata. Before enabling it by default require two competing workers, restarts on both sides of each
 write, cancellation, duplicate requests, a lost response, two accounts, a
 remote conversation, a profile edit and a model switch. Verify Activity
 playback and transcript behavior throughout. Keep direct audio behind preview

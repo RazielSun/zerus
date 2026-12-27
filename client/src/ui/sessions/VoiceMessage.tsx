@@ -2,7 +2,7 @@ import { Show, createMemo, createSignal, onCleanup, useContext } from "solid-js"
 import { voiceDelivery } from "../../bridge";
 import { toast } from "../../store/notices";
 import { menu, now, setMenu, type MenuEntry } from "../../store/ui";
-import type { VoiceShown } from "../../store/voice";
+import { directOption, voiceProviderLabel, type VoiceShown } from "../../store/voice";
 import { tr, trc } from "../../i18n";
 import { Icon } from "../lib/icons";
 import type { MediaMessage } from "./types";
@@ -13,7 +13,7 @@ import { extensionEnabled } from "../../extensions/registry";
 function choices(v: VoiceShown) {
   return v.providers.filter(option => {
     const profile = option.profile as { profile_id?: string; machine_id?: string } | null;
-    return profile?.machine_id && profile.profile_id;
+    return directOption(option.profile) || (profile?.machine_id && profile.profile_id);
   });
 }
 
@@ -116,7 +116,7 @@ export function voiceControls(it: MediaMessage, player: Player) {
       items.push({ heading:tr("Voice provider") });
       const available = new Set(choices(v));
       v.providers.forEach((p,index) => {
-        if (available.has(p)) items.push({ label:p.label, checked:index === v.provider,
+        if (available.has(p)) items.push({ label:voiceProviderLabel(p), checked:index === v.provider,
           action:safe(() => { void voice.input({ kind:"choose_provider",index }); }) });
       });
     }

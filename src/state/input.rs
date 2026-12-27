@@ -26,6 +26,7 @@ pub(super) fn direct_ready(name: &str, run: &str, conversation: &str) -> Result<
     if record["agent"] != "codex" || codex_queue::has_earlier(&record)? {
         return Err("Waiting for the Codex queue".into());
     }
+    checked_send_terminal(&record)?;
     Ok(record)
 }
 pub(crate) mod composer;

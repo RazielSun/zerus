@@ -5,6 +5,14 @@ import { toast } from "./notices";
 import { pauseMessagePlayback } from "./mediaPlayback";
 import { tr } from "../i18n";
 
+export function directOption(profile: unknown) {
+  return !!profile && typeof profile === "object" && "direct" in profile && typeof profile.direct === "string";
+}
+
+export function voiceProviderLabel(provider: VoiceShown["providers"][number]) {
+  return directOption(provider.profile) ? "Codex / " + tr("Direct audio") : provider.label;
+}
+
 export type VoiceState = "idle" | "starting" | "recording" | "saving" | "preview" | "submitting" | "uncertain";
 export interface VoiceShown {
   key: string; id: string; state: VoiceState; recording: boolean; hint: string | null;

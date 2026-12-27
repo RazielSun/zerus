@@ -4088,6 +4088,15 @@ it("keeps recording across app switches and hands one Activity preview over to t
   expect(menu()?.items.some(item => "label" in item && item.label === "Local")).toBe(true);
   expect(host.querySelector(".media")!.textContent).not.toContain("Delete draft");
   setMenu(undefined);
+  show({ provider:null, send_enabled:false, providers:[{ label:"Codex", profile:{ direct:uuid(4) } }] });
+  expect(action()?.textContent).toBe("Choose");
+  host.querySelector<HTMLButtonElement>(".vm-more")!.click();
+  const option = menu()?.items.find(item => "label" in item && item.label === "Codex / Direct audio");
+  if (!option || !("action" in option)) throw new Error("Missing direct audio choice");
+  option.action?.();
+  setMenu(undefined);
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String), view.handle, { kind:"choose_provider", index:0 });
   show({ provider:null, send_enabled:false });
   expect(action()?.textContent).toBe("Choose");
   show({ state:"submitting", send_enabled:false, discard_enabled:false, refresh_enabled:false });

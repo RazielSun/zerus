@@ -1548,6 +1548,32 @@ mod tests {
     fn request() -> Value {
         json!({"action":"submit","request_id":ID,"expected_run_id":"run","expected_conversation_id":"conversation","speech":{"machine_id":ID,"profile_id":"fixture"},"audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1,"data_base64":"AAAAAA=="}})
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn direct_offer_is_irreversible_even_after_restart_and_lost_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+        let mut store = Store::open_at(&path).unwrap();
+        let mut value = job();
+        value["speech"] = json!({"direct":ID,"model":"model","account":"fixture"});
+        value["state"] = json!("direct_pending");
+        let mut offered = store.insert(&value, "fingerprint", &wav(&[0, 0])).unwrap();
+        let mut cancel = offered.clone();
+        assert!(cancel_job(&mut cancel));
+        offered["state"] = json!("direct_offered");
+        offered["offered_at"] = json!(now()-60.);
+        assert!(store.save(&mut offered).unwrap());
+        assert!(!store.save(&mut cancel).unwrap());
+        assert!(!cancel_job(&mut offered));
+        drop(store);
+        let store = Store::open_at(&path).unwrap();
+        direct::step(&store,store.get(ID).unwrap().unwrap()).unwrap();
+        let mut uncertain = store.get(ID).unwrap().unwrap();
+        assert_eq!(uncertain["state"], "uncertain");
+        assert!(!cancel_job(&mut uncertain));
+        settle(&mut offered, Some(&json!({"status":"submitted"})), false);
+        assert!(!store.save(&mut offered).unwrap());
+    }
     #[test]
     fn wav_original_preserves_every_sample() {
         let pcm = [0, 0, 255, 127, 0, 128, 255, 255];

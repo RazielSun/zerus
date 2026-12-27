@@ -98,13 +98,15 @@ impl Channel {
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             return Err("Malformed Codex server response".into());
         };
-        self.protocol.from_server(&value);
+        self.protocol.observe_server(&value);
         let mut internal = false;
         if let Some(offer) = &mut self.pending {
             internal = value["id"] == offer.rpc && value.get("method").is_none();
             if offer.observe(&value) {
                 if let Some(offer) = self.pending.take() {
-                    offer.finish()?;
+                    // An unavailable journal leaves the durable offer uncertain.
+                    // It must not tear down the person's terminal or replay.
+                    let _ = offer.finish();
                 }
             }
         }
@@ -130,7 +132,14 @@ impl Channel {
             return Ok(());
         }
         let id = command.trim_end();
-        let reply = if let Some(route) = self.protocol.route(target) {
+        let route = self.protocol.qualified_model().map(|model| {
+            let account = target["account_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("native-codex");
+            json!({"direct":target["codex_voice"]["generation"],"model":model,"account":account})
+        });
+        let reply = if let Some(route) = route.filter(rejection::direct_route) {
             if id == "profile" {
                 json!({"thread":self.protocol.thread,"route":route})
             } else if uuid(&json!(id)) && self.pending.is_none() && self.protocol.ready() {
@@ -201,7 +210,7 @@ pub(super) fn serve(
                 match ws.read() {
                     Ok(Message::Text(text)) => {
                         let v: Value = serde_json::from_str(&text).map_err(err)?;
-                        channel.protocol.from_client(&v);
+                        channel.protocol.observe_client(&v);
                         writeln!(writer, "{text}").map_err(err)?;
                     }
                     Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => {

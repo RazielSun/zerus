@@ -1,5 +1,9 @@
 //! Optional provider.voice 1.0. Legacy providers retain their speech path.
 //! Only the conversation host may qualify a live transport for this slot.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "codex_voice.rs"]
+pub(crate) mod codex;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Input {
     Transcript,
