@@ -123,7 +123,7 @@ pub(super) fn atomic_observed(
     contents: &str,
     publication: Option<&mut super::listing_metadata::Publication>,
 ) -> Result<()> {
-    atomic_checked(path, contents, publication, || Ok(()))
+    atomic_checked(path, contents, publication, || Ok(()), None)
 }
 
 fn atomic_checked(
@@ -131,6 +131,7 @@ fn atomic_checked(
     contents: &str,
     mut publication: Option<&mut super::listing_metadata::Publication>,
     check: impl FnOnce() -> Result<()>,
+    mut timing: Option<&mut HookLockTiming>,
 ) -> Result<()> {
     refuse_picker_io()?;
     let parent = path.parent().ok_or("cannot write file without parent")?;
@@ -142,20 +143,28 @@ fn atomic_checked(
         .map_err(|e| e.to_string())?;
     temp.write_all(contents.as_bytes())
         .map_err(|e| e.to_string())?;
+    if let Some(t) = &mut timing { t.file_start = t.elapsed(); }
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    if let Some(t) = &mut timing { t.file_end = t.elapsed(); }
     if let Some(p) = publication.as_deref_mut() {
         p.staged(temp.as_file());
     }
     check()?;
     let file = crate::platform::persist(temp, path).map_err(|e| e.to_string())?;
+    let sync_parent = || {
+        let started = timing.as_ref().map(|t| t.elapsed());
+        let result = crate::platform::sync_dir(parent).map_err(|e| e.to_string());
+        if let (Some(t), Some(start)) = (timing, started) { t.dir_sync = t.elapsed() - start; }
+        result
+    };
     if let Some(p) = publication {
-        crate::platform::sync_dir(parent).map_err(|e| e.to_string())?;
+        sync_parent()?;
         p.published(file);
         Ok(())
     } else {
         // Keep the original non-observed descriptor lifetime and I/O sequence.
         drop(file);
-        crate::platform::sync_dir(parent).map_err(|e| e.to_string())
+        sync_parent()
     }
 }
 
@@ -192,6 +201,7 @@ pub(super) fn hook_lock(profile: bool, on_wait: impl FnOnce()) -> Result<(Guard,
         sample = Some(HookLockTiming {
             acquired, acquired_us, wait_us: acquired.duration_since(requested).as_micros(),
             ready_us: 0, terminal_start_us: 0, terminal_us: 0, write_start_us: 0,
+            process_end: 0, listing_end: 0, file_start: 0, file_end: 0, dir_sync: 0,
         });
         Ok(guard)
     })?;
@@ -209,6 +219,11 @@ pub(super) struct HookLockTiming {
     pub(super) terminal_start_us: u128,
     pub(super) terminal_us: u128,
     pub(super) write_start_us: u128,
+    process_end: u128,
+    listing_end: u128,
+    file_start: u128,
+    file_end: u128,
+    dir_sync: u128,
 }
 
 impl HookLockTiming {
@@ -228,6 +243,10 @@ impl HookLockTiming {
             "recovery_us": self.ready_us,
             "terminal_us": self.terminal_us - self.terminal_start_us,
             "publish_us": held_us - self.write_start_us,
+            "prepare_us": self.process_end.saturating_sub(self.write_start_us),
+            "reserve_us": self.listing_end - self.process_end,
+            "file_sync_us": self.file_end - self.file_start,
+            "dir_sync_us": self.dir_sync,
         }));
     }
 }
@@ -783,6 +802,10 @@ pub(super) fn own_path(record: &Value) -> Result<PathBuf> {
 }
 
 pub(super) fn write(record: &mut Value) -> Result<()> {
+    write_profiled(record, None)
+}
+
+pub(super) fn write_profiled(record: &mut Value, timing: Option<&mut HookLockTiming>) -> Result<()> {
     refuse_picker_io()?;
     record["updated"] = json!(now());
     let (path, by_id) = write_path(record)?;
@@ -794,7 +817,7 @@ pub(super) fn write(record: &mut Value) -> Result<()> {
     {
         native_domain::check_legacy_creation(string(record, "name"))?;
     }
-    atomic_record(&path, record)?;
+    atomic_record_profiled(&path, record, timing)?;
     if by_id {
         // A session in the ID layout never writes at a label's path.
         session_index::note(record, session_index::Kind::IdRecord);
@@ -908,13 +931,17 @@ pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> 
 
 /// Saved live/archive writes compact command previews and settled job history.
 pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
+    atomic_record_profiled(path, record, None)
+}
+
+fn atomic_record_profiled(path: &Path, record: &mut Value, timing: Option<&mut HookLockTiming>) -> Result<()> {
     ensure_session_id(record);
     if path.starts_with(root()) {
         session_detail::prepare(record)?;
     } else {
         processes::compact(record);
     }
-    publish_record(path, record, || Ok(()))
+    publish_record_profiled(path, record, || Ok(()), timing)
 }
 
 // Process-index witnesses are part of the bytes. Encode after the witness
@@ -932,20 +959,33 @@ pub(super) fn publish_record(
     record: &mut Value,
     check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    publish_record_profiled(path, record, check, None)
+}
+
+fn publish_record_profiled(
+    path: &Path,
+    record: &mut Value,
+    check: impl FnOnce() -> Result<()>,
+    timing: Option<&mut HookLockTiming>,
+) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::process_index_writer::write_at(&root(), path, record, |record| {
+        let mut timing = timing;
+        if let Some(t) = &mut timing { t.process_end = t.elapsed(); }
         super::listing_metadata::write_at(&root(), path, record, |publication| {
-            atomic_checked(path, &record_contents(record)?, publication, check)
+            if let Some(t) = &mut timing { t.listing_end = t.elapsed(); }
+            atomic_checked(path, &record_contents(record)?, publication, check, timing)
         })
     })?;
     #[cfg(windows)]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
+        let _ = timing;
         check()?;
         atomic_record_windows(path, &record_contents(record)?, publication)
     })?;
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
-        atomic_checked(path, &record_contents(record)?, publication, check)
+        atomic_checked(path, &record_contents(record)?, publication, check, timing)
     })?;
     super::archive_references::note(path, record);
     Ok(())
