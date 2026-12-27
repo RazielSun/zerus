@@ -108,6 +108,8 @@ impl super::Sessions for Host {
     fn stamp(&self, id: &Identity) -> Result<super::Stamp> {
         let row = self.current(id)?;
         Ok(super::Stamp {
+            current_run: row.run_id.as_ref() == Some(&id.selection.run),
+            needs_action: row.needs_action,
             updated_at: row.updated_at,
             working: row.status == "working",
             title: row.title,

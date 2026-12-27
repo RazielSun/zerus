@@ -2813,6 +2813,32 @@ Private commands work before the first session is linked. They never submit
 an agent request, change permissions or confirm a pairing. The setup link
 uses its own one-time code. Forwarded or stale commands are ignored.
 
+#### Private topics with the bot
+
+Enable topics in private chats in BotFather. The setting affects everyone
+using the bot. Review [Telegram’s terms for Stars purchases](https://telegram.org/tos/bot-developers#6-2-6-enabling-topics-in-private-chats)
+before enabling it. Zerus never switches it on automatically.
+
+Choose **External Chat → Only you → Connect private topic**. The bot creates
+a topic named after the project and session in its conversation with the
+paired owner. **Open in Telegram** opens that topic. Only that account in
+that exact topic can send requests. Group grants and administrators have
+no access. The main bot conversation and any unrelated topics stay separate.
+
+In **New session**, the Telegram field follows project settings by default.
+Choose **Only you** or **Do not export this session** before starting to
+override automatic export from the first message. If private setup fails,
+open **External Chat** to check the connection. No group receives a fallback
+copy. The choice applies to this session only.
+
+To move an existing link, wait for the current response and any pending
+deliveries to finish. Choose **Move to private topic** or the suggested
+group and confirm. Only new messages use the destination. Old history stays
+where it was. The agent still has the conversation context. Start a new
+session before sharing with a group if that context must stay private.
+Disconnecting a private topic leaves its history in Telegram. Reconnecting
+reuses the remembered thread and skips messages sent while disconnected.
+
 #### Sharing a group with topics
 
 In **Settings → Integrations → Telegram**, a connected bot and the groups
@@ -2834,7 +2860,7 @@ enabled or use an existing one.
 **External Chat → Choose another group…** uses a private group without topics
 for just that session. Each session has a single active destination.
 Changing or unlinking a group or moving a session leaves its current
-export in place. Disable it before selecting a different destination.
+export in place. To choose another standalone group, disconnect first.
 
 Each project and its Telegram group share a row with an **Auto-export**
 switch. Hover over the switch or focus it with Tab to see which sessions
@@ -2984,6 +3010,14 @@ that already had progress enabled keep an explicit opt-in after upgrading.
 New links, including automatic topics, inherit by default. Existing links
 start at their next successful sync after a default is enabled. Earlier
 updates are skipped and final replies are unaffected.
+
+Group progress messages use silent delivery. Telegram can still show a
+notification without sound. In private topics, a new public Activity step
+updates a temporary draft. Multiple steps in one snapshot produce only the
+latest preview. Telegram removes an idle draft after 30 seconds. Zerus
+sends no periodic draft refreshes and never replays missed previews.
+The typing indicator can return while the agent is working. Final replies
+use normal Telegram delivery and follow the recipient’s notification settings.
 
 Only new text updates visible in Activity with **Detailed output**
 off are eligible. Telegram shows a localized **💭 Progress** heading

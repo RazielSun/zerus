@@ -8,6 +8,7 @@ use tokio::sync::watch;
 #[derive(Clone, PartialEq)]
 struct Target {
     chat: Address,
+    preview_until: Option<Instant>,
     id: Identity,
 }
 
@@ -17,6 +18,7 @@ fn targets(links: &[Binding]) -> Vec<Target> {
         .filter(|l| !l.paused)
         .map(|l| Target {
             chat: l.chat.id,
+            preview_until: l.draft.visible_until,
             id: l.id.clone(),
         })
         .collect()
@@ -53,9 +55,12 @@ impl Watch {
                         Ok(_) => {}
                     }
                     for target in &active {
-                        let working = host
-                            .current(&target.id)
-                            .is_ok_and(|row| row.status == "working");
+                        let working = target
+                            .preview_until
+                            .is_none_or(|until| until <= Instant::now())
+                            && host
+                                .current(&target.id)
+                                .is_ok_and(|row| row.status == "working");
                         if activation.check().is_err() || !matches!(rx.has_changed(), Ok(false)) {
                             break;
                         }

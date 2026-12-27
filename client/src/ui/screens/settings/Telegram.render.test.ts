@@ -165,7 +165,7 @@ it("confirms one group for the selected session and disconnects only that bindin
     .mockResolvedValueOnce(linked).mockResolvedValue(connected);
   mount(true);
   await vi.waitFor(() => expect(button("Select Telegram Group")).toBeTruthy());
-  expect(document.body.textContent).toContain("private Telegram group without topics");
+  expect(button("Connect private topic")).toBeTruthy();
   button("Select Telegram Group").click();
   await vi.waitFor(() => expect(button("Connect")).toBeTruthy());
   expect(document.body.textContent).toContain("Everyone in the group can read");
@@ -830,4 +830,31 @@ it("refreshes sync status and keeps a profile failure separate from the connecti
   expect(document.body.textContent).toContain("Bot connected");
   await vi.advanceTimersByTimeAsync(3000);
   expect(mock).toHaveBeenCalledTimes(2);
+});
+
+
+it("connects a private topic by account key and requires confirmation before changing audiences", async () => {
+  const suggested = { key: "team", project: "design", title: "Design forum" };
+  const privateLink = { ...linked, chat: "@fixture_bot", private_topic: true, suggested };
+  mock.mockResolvedValueOnce({ ...connected, suggested })
+    .mockResolvedValueOnce(privateLink)
+    .mockResolvedValueOnce({ ...linked, scope: "project", suggested });
+  mount(true);
+  await vi.waitFor(() => expect(button("Connect to “Design forum”")).toBeTruthy());
+  document.querySelector<HTMLButtonElement>(".chat-choices button")!.click();
+  expect(button("Connect to “Design forum”")).toBeUndefined();
+  expect(document.body.textContent).not.toContain("Everyone in the group can read");
+  progressSwitch().click();
+  button("Connect private topic").click();
+  await vi.waitFor(() => expect(button("Open in Telegram")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "private_topic", key: "account", updates: true }, target.selection);
+  expect(document.querySelector(".chat-access")).toBeNull();
+  button("Move to “Design forum”").click();
+  expect(document.body.textContent).toContain("remembers the private conversation");
+  button("Cancel").click();
+  expect(mock).toHaveBeenCalledTimes(2);
+  button("Move to “Design forum”").click();
+  document.querySelector<HTMLButtonElement>(".dlg-foot .primary")!.click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "move_topic", key: "binding", destination: "team" }, target.selection);
+  await vi.waitFor(() => expect(button("Move to private topic")).toBeTruthy());
 });

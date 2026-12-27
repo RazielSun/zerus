@@ -41,18 +41,23 @@ impl TopicError {
 pub(super) enum Address {
     Group(i64),
     Topic { group: i64, thread: i64 },
+    // Private topics never use group access lists or a group's General route.
+    Private { owner: i64, thread: i64 },
 }
 
 impl Address {
+    pub fn private(self) -> bool {
+        matches!(self, Self::Private { .. })
+    }
     pub fn group(self) -> i64 {
         match self {
-            Self::Group(id) | Self::Topic { group: id, .. } => id,
+            Self::Group(id) | Self::Topic { group: id, .. } | Self::Private { owner: id, .. } => id,
         }
     }
     pub fn thread(self) -> Option<i64> {
         match self {
             Self::Group(_) => None,
-            Self::Topic { thread, .. } => Some(thread),
+            Self::Topic { thread, .. } | Self::Private { thread, .. } => Some(thread),
         }
     }
     pub fn conflicts(self, other: Self) -> bool {
@@ -162,7 +167,16 @@ impl Store {
                 .chain(self.inactive_topics.iter().map(|l| &l.chat))
                 .all(|chat| match chat.id {
                     Address::Group(id) => {
-                        chat.scope == Scope::Session && !self.forums.iter().any(|f| f.group == id)
+                        id < 0
+                            && chat.scope == Scope::Session
+                            && !self.forums.iter().any(|f| f.group == id)
+                    }
+                    Address::Private { owner, thread } => {
+                        owner > 0
+                            && thread > 1
+                            && chat.scope == Scope::Session
+                            && chat.topic.is_some()
+                            && self.account.as_ref().is_some_and(|a| a.owner.id == owner)
                     }
                     Address::Topic { group, thread } => {
                         group < 0 && thread > 1 && chat.large && chat.scope != Scope::Session
@@ -178,6 +192,9 @@ impl Store {
     }
 
     fn automatic_for(&self, launch: &Launch) -> bool {
+        if let Some(key) = &launch.private_account {
+            return self.account.as_ref().is_some_and(|a| a.key == *key);
+        }
         self.forum(&launch.project)
             .and_then(|f| {
                 f.overrides
@@ -272,11 +289,38 @@ pub(super) fn topic_name(project: Option<&str>, session: &str) -> String {
     }
 }
 
+pub(super) struct Destination {
+    peer: i64,
+    label: String,
+    scope: Scope,
+}
+
+impl Destination {
+    pub(super) fn private(account: &Account) -> Self {
+        Self {
+            peer: account.owner.id,
+            label: format!("@{}", account.bot.name),
+            scope: Scope::Session,
+        }
+    }
+}
+
+impl From<&Forum> for Destination {
+    fn from(f: &Forum) -> Self {
+        Self {
+            peer: f.group,
+            label: f.title.clone(),
+            scope: f.scope(),
+        }
+    }
+}
+
 impl<A: Adapter, H: Sessions> Worker<A, H> {
     /// Consume one rotation slot only when recording a baseline or editing a topic.
     pub(super) fn sync_topic_title(&mut self, i: usize, title: &str, now: i64) -> Result<bool> {
         let link = &mut self.store.links[i];
-        let Address::Topic { group, thread } = link.chat.id else {
+        let group = link.chat.id.group();
+        let Some(thread) = link.chat.id.thread() else {
             return Ok(false);
         };
         if title.trim().is_empty() {
@@ -333,12 +377,15 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
 
     // A changed destination invalidates only its own pending launches.
     pub(super) fn discard_launches_for(&mut self, project: Option<&str>) {
-        self.launches.retain(|l| match project {
-            Some(id) => l.project != id,
-            None => self
-                .store
-                .forum(&l.project)
-                .is_some_and(|f| f.project.is_some()),
+        self.launches.retain(|l| {
+            l.private_account.is_some()
+                || match project {
+                    Some(id) => l.project != id,
+                    None => self
+                        .store
+                        .forum(&l.project)
+                        .is_some_and(|f| f.project.is_some()),
+                }
         });
     }
 
@@ -393,27 +440,87 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         launch: Option<&Launch>,
         updates: Option<bool>,
     ) -> TopicResult {
-        if self.store.index(&id.selection, Some(&id.machine)).is_some()
+        self.attach_destination(id, forum.into(), title, launch, updates, None)
+    }
+
+    // Only switch between turns. A partial reply, active collector, in-flight
+    // input or unknown outcome still belongs to the old audience.
+    pub(super) fn check_move(&self, i: usize, id: &Identity) -> Result<()> {
+        const BUSY: &str =
+            "Finish the current turn and check pending deliveries before moving this chat.";
+        let link = self.store.links.get(i).ok_or(STALE)?;
+        if link.id != *id || link.paused {
+            return Err(STALE);
+        }
+        let busy = || {
+            self.host
+                .stamp(id)
+                .map(|s| s.working || s.needs_action || !s.current_run)
+        };
+        if link.uncertain
+            || link.sending
+            || link.posting
+            || link.missed_notice.is_some()
+            || !link.inbox.is_empty()
+            || !link.batches.is_empty()
+            || link.progress.is_some()
+            || busy()?
+        {
+            return Err(BUSY);
+        }
+        let page = self.host.read(id, link.cursor.seq, true)?;
+        if page.run != id.selection.run
+            || page.more_journal
+            || page.outgoing(&mut link.cursor.clone(), None)?.is_some()
+            || busy()?
+        {
+            return Err(BUSY);
+        }
+        self.activation.check()
+    }
+
+    pub(super) fn attach_destination(
+        &mut self,
+        id: Identity,
+        destination: Destination,
+        title: TopicTitle,
+        launch: Option<&Launch>,
+        updates: Option<bool>,
+        replace: Option<usize>,
+    ) -> TopicResult {
+        let Destination { peer, label, scope } = destination;
+        if peer == 0
+            || (peer > 0
+                && (scope != Scope::Session
+                    || self
+                        .store
+                        .account
+                        .as_ref()
+                        .is_none_or(|a| a.owner.id != peer)))
+        {
+            return Err(STALE.into());
+        }
+        if self.store.index(&id.selection, Some(&id.machine)) != replace
             || self
                 .store
                 .links
                 .iter()
-                .any(|l| l.chat.id == Address::Group(forum.group))
+                .any(|l| l.chat.id == Address::Group(peer))
         {
             return Err(LINKED.into());
         }
-        if self.store.links.len() >= LIMIT {
+        if self.store.links.len() >= LIMIT && replace.is_none() {
             return Err("Disconnect an external chat before adding another.".into());
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
         self.activation.check()?;
-        api.check_forum(forum.group)?;
+        api.check_forum(peer)?;
         self.activation.check()?;
         if let Some(i) = self
             .store
             .inactive_topics
             .iter()
-            .position(|old| old.matches(&id) && old.chat.id.group() == forum.group)
+            .position(|old| old.matches(&id) && old.chat.id.group() == peer)
         {
             let mut chat = self.store.inactive_topics[i].chat.clone();
             if let Some(old) = &mut chat.topic {
@@ -421,11 +528,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             } else {
                 chat.topic = Some(title);
             }
-            chat.scope = forum.scope();
-            chat.title = forum.title.clone();
+            chat.scope = scope;
+            chat.title = label;
             // The thread already exists. Fence both directions just like a
             // direct pair so messages sent while disabled cannot leak through.
-            return self.attach(id, chat, updates).map_err(Into::into);
+            return self
+                .attach_existing(id, chat, updates, replace)
+                .map_err(Into::into);
         }
         let enabled = self.resolve_updates(&id, updates);
         let page = self
@@ -455,10 +564,17 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             page.link_cursor(enabled)
         };
         self.activation.check()?;
-        let thread = api.create_topic(forum.group, &title.name)?;
-        let address = Address::Topic {
-            group: forum.group,
-            thread,
+        let thread = api.create_topic(peer, &title.name)?;
+        let address = if peer > 0 {
+            Address::Private {
+                owner: peer,
+                thread,
+            }
+        } else {
+            Address::Topic {
+                group: peer,
+                thread,
+            }
         };
         if self
             .store
@@ -477,13 +593,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         // root. No earlier input can belong to a newly-created thread.
         let chat = Chat {
             id: address,
-            scope: forum.scope(),
+            scope,
             topic: Some(title),
-            large: true,
-            title: forum.title.clone(),
+            large: peer < 0,
+            title: label,
             message: thread,
         };
-        self.save_link(id, chat, thread, cursor, updates)
+        self.save_link(id, chat, thread, cursor, updates, replace)
             .map_err(Into::into)
     }
 }
@@ -568,6 +684,62 @@ impl<A: Messenger> Worker<A> {
         ))
     }
 
+    pub(super) fn export_private(
+        &mut self,
+        s: &Selection,
+        key: &str,
+        launch: Option<&Launch>,
+        updates: Option<bool>,
+        replace: Option<usize>,
+    ) -> TopicResult {
+        let account = self
+            .store
+            .account
+            .as_ref()
+            .filter(|a| a.key == key)
+            .ok_or(STALE)?;
+        let destination = Destination::private(account);
+        let id = self.host.capture(s).map_err(TopicError::inspect)?;
+        if launch.is_some_and(|l| {
+            id.launch.as_ref() != Some(&l.launch) || l.retry.as_ref().is_some_and(|r| r.id != id)
+        }) {
+            return Err(STALE.into());
+        }
+        let row = self.host.current(&id).map_err(TopicError::inspect)?;
+        let project = self.host.project(&id);
+        let title = TopicTitle::new(
+            project.as_ref().map(|(_, label)| label.as_str()),
+            &row.title,
+        );
+        if row.title.trim().is_empty() || destination.peer <= 0 {
+            return Err(STALE.into());
+        }
+        self.attach_destination(id, destination, title, launch, updates, replace)?;
+        self.auto_error = None;
+        Ok(())
+    }
+
+    pub(super) fn move_topic(&mut self, s: &Selection, key: &str, destination: &str) -> Result<()> {
+        let i = self
+            .index(s)
+            .filter(|i| self.store.links[*i].key == key)
+            .ok_or(STALE)?;
+        let id = self.host.capture(s)?;
+        self.check_move(i, &id)?;
+        let link = &self.store.links[i];
+        let updates = link.update_override;
+        if link.chat.id.private() {
+            let (forum, title) = self.suggestion(s, None)?;
+            if forum.key != destination || title.name.trim().is_empty() {
+                return Err(STALE);
+            }
+            self.attach_destination(id, forum.into(), title, None, updates, Some(i))
+        } else {
+            self.export_private(s, destination, None, updates, Some(i))
+        }
+        .map_err(TopicError::message)
+    }
+
     pub(super) fn export(
         &mut self,
         s: &Selection,
@@ -595,6 +767,7 @@ impl<A: Messenger> Worker<A> {
 
 #[derive(Clone)]
 pub(super) struct Launch {
+    pub private_account: Option<String>,
     pub changed: std::sync::Arc<dyn Fn() + Send + Sync>,
     pub computer: String,
     pub launch: String,
@@ -682,11 +855,16 @@ impl<A: Messenger> Worker<A> {
         {
             return;
         }
-        let Some(forum) = self.store.forum(&launch.project) else {
-            return;
+        let result = if let Some(key) = &launch.private_account {
+            self.export_private(s, key, Some(&launch), None, None)
+        } else {
+            let Some(forum) = self.store.forum(&launch.project) else {
+                return;
+            };
+            let key = forum.key.clone();
+            self.export(s, &key, Some(&launch), None)
         };
-        let key = forum.key.clone();
-        if let Err(e) = self.export(s, &key, Some(&launch), None) {
+        if let Err(e) = result {
             if let TopicError::Retry(_, delay) = e {
                 if launch.defer(id.clone(), delay, Instant::now()) {
                     eprintln!("{}: automatic export deferred after a read failure", A::ID);

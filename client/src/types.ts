@@ -855,7 +855,9 @@ export interface LaunchChoices {
   model: string; effort: string; open_terminal: boolean; repository: LaunchRepositoryChoice | null; predecessor: string;
 }
 /** Background creation's plan (core `launch::Plan`, Qt's `creationRequested` object). */
+export type LaunchChat = { mode: "off" } | { mode: "private"; provider: string; account: string };
 export interface LaunchPlan {
+  external_chat?: LaunchChat;
   agent_options?: AgentOptions;
   host: string; machine: string; cmd: string; account: string; tag: string; group: string; group_name: string;
   implicit_inbox: boolean; swarm: string; target: string; source: string; auto: boolean; branch: string; catalog: unknown;

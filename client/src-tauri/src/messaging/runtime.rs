@@ -85,6 +85,30 @@ pub fn start(
     registry
 }
 
+// Only absence inherits auto-export. An explicit opt-out, stale provider
+// or malformed override must never fall back to publishing in a group.
+#[derive(Debug, PartialEq)]
+enum LaunchRoute<'a> {
+    Inherit,
+    Skip,
+    Private(&'a str),
+}
+
+fn launch_route<'a>(choice: Option<&'a serde_json::Value>, provider: &str) -> LaunchRoute<'a> {
+    let Some(choice) = choice else {
+        return LaunchRoute::Inherit;
+    };
+    if choice["provider"] == provider && choice["mode"] == "private" {
+        if let Some(key) = choice["account"]
+            .as_str()
+            .filter(|v| !v.is_empty() && v.len() <= 128)
+        {
+            return LaunchRoute::Private(key);
+        }
+    }
+    LaunchRoute::Skip
+}
+
 impl Messaging {
     pub(crate) fn created(
         &self,
@@ -93,16 +117,23 @@ impl Messaging {
         launch: &str,
         project: &str,
         created: i64,
+        choice: Option<&serde_json::Value>,
     ) {
         if launch.is_empty() || project.is_empty() || created <= 0 {
             return;
         }
         for e in &self.0 {
+            let private_account = match launch_route(choice, e.id) {
+                LaunchRoute::Inherit => None,
+                LaunchRoute::Skip => continue,
+                LaunchRoute::Private(key) => Some(key.to_owned()),
+            };
             let version = e.revision.load(Ordering::Acquire);
             if e.tx
                 .try_send(Message::Created(
                     version,
                     Launch {
+                        private_account,
                         changed: {
                             use tauri::Emitter;
                             let app = app.clone();
@@ -290,6 +321,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_missing_route_can_inherit_group_export() {
+        use serde_json::json;
+        assert_eq!(launch_route(None, "demo"), LaunchRoute::Inherit);
+        for v in [
+            json!(null),
+            json!({"mode":"off"}),
+            json!({"provider":"demo","mode":"private"}),
+            json!({"provider":"other","mode":"private","account":"a"}),
+        ] {
+            assert_eq!(launch_route(Some(&v), "demo"), LaunchRoute::Skip);
+        }
+        let choice = json!({"provider":"demo","mode":"private","account":"a"});
+        assert_eq!(
+            launch_route(Some(&choice), "demo"),
+            LaunchRoute::Private("a")
+        );
+    }
+
+    #[test]
     fn status_requests_cannot_crowd_out_new_sessions_or_reorder_commands() {
         let (endpoint, rx) = Endpoint::new("test");
         let messaging = Messaging(vec![Arc::new(endpoint)]);
@@ -306,6 +356,7 @@ mod tests {
         assert!(messaging.request("test", status()).is_err());
         for n in 0..super::super::LIMIT {
             let launch = Launch {
+                private_account: None,
                 changed: Arc::new(|| {}),
                 computer: String::new(),
                 launch: n.to_string(),

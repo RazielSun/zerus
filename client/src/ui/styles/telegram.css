@@ -146,6 +146,12 @@
   .chat-status.attention { color: var(--z-color-warn); }
   .chat-destination { padding: 15px; gap: 13px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-lg);
     background: color-mix(in srgb, var(--z-color-page) 55%, var(--z-color-surface)); }
+  .chat-choices { display: grid; gap: 8px; margin-block: 4px; }
+  .chat-choices button { width: 100%; color: var(--z-color-text); text-align: start; padding: 11px 14px; }
+  .chat-choices button > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .chat-choices button:hover, .chat-choices button[aria-pressed=true] { border-color: var(--z-color-accent); }
+  .chat-choices button > svg { color: var(--z-color-accent); flex: none; }
+  .chat-move { margin-block: 8px; max-width: 100%; overflow-wrap: anywhere; }
   .chat-destination .chat-badge, .chat-destination .chat-badge svg { width: 38px; height: 38px; }
   .chat-destination strong, .tg-setup :is(.tg-progress, .tg-legend) h3 { font-size: var(--fs-lg); }
   .chat-route { margin-top: 5px; row-gap: 3px; }

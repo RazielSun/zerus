@@ -16,6 +16,17 @@ vi.mock("./ui", () => ({ selected: () => undefined, machineFilter: () => [], set
 vi.mock("../bridge", () => ({}));
 vi.mock("./creations", () => ({ creationAdmitted: () => {} }));
 
+describe("session export at admission", () => {
+  it.each([{ mode: "off" }, { mode: "private", provider: "messaging.telegram", account: "account" }] as const)(
+    "pins the explicit route before creation and keeps it out of agent options", async route => {
+      const t = setup();
+      await t.open({ agent: "codex", path: "/workspace/example" });
+      await t.store.startNewSession(async () => true, route);
+      expect(t.world.of("creationSubmit")[0].args[0]).toMatchObject({ external_chat: route });
+      expect(t.choices()).not.toHaveProperty("external_chat");
+    });
+});
+
 describe("agent launch options", () => {
   it("only reports a pending model read for the selected account", async () => {
     const t = setup();

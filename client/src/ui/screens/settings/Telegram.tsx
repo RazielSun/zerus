@@ -283,7 +283,7 @@ function ProgressRules(props: { chat: Chat }) {
     </div>;
   }
   return <Group class="tg-progress" title={trNoop("Progress updates")}
-    hint={trNoop("The bot sends short progress updates. You always receive the final reply.")}>
+    hint={trNoop("Progress appears as a temporary preview in private topics and as silent messages in groups. Final replies use normal notifications.")}>
     <Rule project={null} />
     <For each={ids()}>{id => <Rule project={id} />}</For>
     <Show when={available().length}>

@@ -229,7 +229,11 @@ impl Telegram {
             Err(PostFailure::Rejected(UNSUPPORTED, delay))
                 if !matches!(
                     method,
-                    "sendPhoto" | "sendMediaGroup" | "sendAnimation" | "sendRichMessage"
+                    "sendPhoto"
+                        | "sendMediaGroup"
+                        | "sendAnimation"
+                        | "sendRichMessage"
+                        | "sendRichMessageDraft"
                 ) =>
             {
                 Err(PostFailure::Rejected(REJECTED, delay))
@@ -330,15 +334,17 @@ fn decode(update: &Value) -> Option<Event> {
         })
         .map(|(_, t)| t.to_owned());
     match chat["type"].as_str()? {
-        "private" if id == actor && forward.is_none() => Some(Event::PairOwner(
+        "private" if id == actor && forward.is_none() && nonce.is_some() => Some(Event::PairOwner(
             nonce?,
             Person {
                 id: actor,
                 name: sender["username"].as_str().unwrap_or("").to_string(),
             },
         )),
-        "group" | "supergroup" if id < 0 => {
-            if let Some(key) = nonce.filter(|_| forward.is_none()) {
+        kind if (matches!(kind, "group" | "supergroup") && id < 0)
+            || (kind == "private" && id > 0 && id == actor && m["is_topic_message"] == true) =>
+        {
+            if let Some(key) = nonce.filter(|_| id < 0 && forward.is_none()) {
                 // Use the pairing message only. Group settings can change after linking.
                 if !chat["username"].is_null() {
                     return None;
@@ -354,7 +360,12 @@ fn decode(update: &Value) -> Option<Event> {
                 let forum = chat["is_forum"] == true && candidate.large;
                 return Some(Event::PairChat(key, actor, candidate, forum));
             }
-            let address = if chat["is_forum"] == true || m["is_topic_message"] == true {
+            let address = if kind == "private" {
+                Address::Private {
+                    owner: actor,
+                    thread: m["message_thread_id"].as_i64().filter(|v| *v > 1)?,
+                }
+            } else if chat["is_forum"] == true || m["is_topic_message"] == true {
                 if m["is_topic_message"] != true || chat["is_forum"] != true {
                     return None;
                 }
@@ -369,8 +380,10 @@ fn decode(update: &Value) -> Option<Event> {
                 if let Some(command) = cards::command(m, address, actor) {
                     return Some(command);
                 }
-                if let Some(command) = access::management(m, address, actor) {
-                    return Some(command);
+                if !address.private() {
+                    if let Some(command) = access::management(m, address, actor) {
+                        return Some(command);
+                    }
                 }
             }
             // Ignore bot commands but keep paths such as /help/capture.png.
@@ -515,6 +528,9 @@ fn send_text(
                 chat,
                 json!({"text":formatted.text, "link_preview_options":{"is_disabled":true}}),
             );
+            if part.update {
+                body["disable_notification"] = json!(true);
+            }
             if !formatted.entities.is_empty() {
                 body["entities"] = json!(formatted.entities);
             }
@@ -579,6 +595,32 @@ impl Adapter for Telegram {
             return Err(BACKLOG);
         }
         Ok(batch)
+    }
+
+    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure> {
+        if !chat.private() || id == 0 {
+            return Err(PostFailure::Rejected(REJECTED, 0));
+        }
+        let text = prefix(text, 4096);
+        let send = |method, body| {
+            self.request_bytes(
+                method,
+                "application/json",
+                address(chat, body).to_string().as_bytes(),
+                Duration::from_secs(2),
+            )
+        };
+        let rich = json!({"draft_id":id, "rich_message":{"markdown":text}});
+        let result = match send("sendRichMessageDraft", rich) {
+            Err(PostFailure::Rejected(UNSUPPORTED, _)) => {
+                send("sendMessageDraft", json!({"draft_id":id, "text":text}))
+            }
+            result => result,
+        };
+        match result? {
+            Value::Bool(true) => Ok(()),
+            _ => Err(PostFailure::Unknown(UNAVAILABLE)),
+        }
     }
 
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
@@ -658,6 +700,15 @@ impl Adapter for Telegram {
                 PostFailure::Rejected(msg, _) => TopicError::Stop(msg),
             })
         };
+        if group > 0 {
+            let me = get("getMe", json!({}))?;
+            if me["id"] != self.bot_id || me["has_topics_enabled"] != true {
+                return Err(
+                    "Enable topics in private chats for this bot in BotFather first.".into(),
+                );
+            }
+            return Ok(());
+        }
         let chat = get("getChat", json!({"chat_id":group}))?;
         if chat["id"] != group
             || chat["type"] != "supergroup"
@@ -763,6 +814,16 @@ fn forum_url(group: i64) -> Result<String> {
 }
 
 fn open(chat: &Chat) -> String {
+    if let Address::Private { thread, .. } = chat.id {
+        let name = chat.title.trim_start_matches('@');
+        if !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return format!("https://t.me/{name}/{thread}");
+        }
+        return "https://t.me/".into();
+    }
     if chat.large {
         format!(
             "https://t.me/c/{}/{}",

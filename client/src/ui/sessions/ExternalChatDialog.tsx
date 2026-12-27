@@ -21,18 +21,25 @@ export default function ExternalChatDialog(props: ChatTarget) {
     const { provider, view, busy, problem, confirming, setConfirming, run } = client;
     const [initialUpdates, setInitialUpdates] = createSignal<boolean>();
     const [explaining, setExplaining] = createSignal(false);
+    const [personal, setPersonal] = createSignal<boolean>();
+    const [move, setMove] = createSignal<{ key: string; destination: string }>();
+    const isPrivate = () => !!view()?.private_topic;
+    const privateChoice = () => provider.privateTopics && (personal() ?? !view()?.suggested);
+    const moveTo = () => isPrivate() ? view()?.suggested?.key : view()?.account;
+    const moving = () => !!move() && move()?.key === view()?.binding && move()?.destination === moveTo();
+    const moveLabel = () => isPrivate() ? tr("Move to “%1”", view()?.suggested?.title ?? "") : tr("Move to private topic");
     const updateChoice = () => initialUpdates() === undefined ? {} : { updates: initialUpdates() };
     const custom = () => (view()?.binding ? view()?.update_override : initialUpdates()) !== undefined;
     const enabled = () => (view()?.binding ? undefined : initialUpdates()) ?? !!view()?.updates;
     const needsAttention = () => view()?.paused || problem() || view()?.missed_notice;
-    const hint = () => tr("The bot sends short progress updates. You always receive the final reply.");
+    const hint = () => tr("Progress appears as a temporary preview in private topics and as silent messages in groups. Final replies use normal notifications.");
     function changeUpdates(value?: boolean) {
       const key = view()?.binding;
       if (key) void run({ op: "updates", key, enabled: value ?? null });
       else setInitialUpdates(value);
     }
     createEffect(() => { if (view()?.binding) setInitialUpdates(undefined); });
-    const topic = () => view()?.scope === "project" || view()?.scope === "global";
+    const topic = () => isPrivate() || view()?.scope === "project" || view()?.scope === "global";
     const inactive = () => props.inactive || !props.selection.run || !props.selection.conversation;
     let dialog!: HTMLDialogElement;
     const close = () => setChatTarget(undefined);
@@ -77,9 +84,9 @@ export default function ExternalChatDialog(props: ChatTarget) {
               <div class="chat-destination">
                 <span class="chat-badge" data-scope={view()?.scope ?? "session"}>{provider.badge()}</span>
                 <div>
-                  <strong><bdi>{view()?.chat}</bdi></strong>
+                  <strong><bdi>{isPrivate() ? tr("Only you") : view()?.chat}</bdi></strong>
                   <div class="chat-route">
-                    <span>{topic() ? (view()?.scope === "project" ? tr("Project group") : tr("Shared group")) : tr("Session group")}</span>
+                    <span>{isPrivate() ? tr("Private topic") : topic() ? (view()?.scope === "project" ? tr("Project group") : tr("Shared group")) : tr("Session group")}</span>
                     <Show when={view()?.bot}><bdi>@{view()?.bot?.name}</bdi></Show>
                   </div>
                 </div>
@@ -96,15 +103,24 @@ export default function ExternalChatDialog(props: ChatTarget) {
                 {group => <div class="set-row"><span>{tr("Group")}</span><strong><bdi>{group()}</bdi></strong></div>}
               </Show>
             </Match>
-            <Match when={view()?.suggested && !view()?.problem}>
-              <div class="set-row">
-                <span>{view()?.suggested?.project ? tr("Project group") : tr("Shared group")}</span>
-                <strong><bdi>{view()?.suggested?.title}</bdi></strong>
+            <Match when={view()?.account && !view()?.problem}>
+              <div class="chat-choices" role="group" aria-label={tr("Destination")}>
+                <Show when={provider.privateTopics}>
+                  <button class="chat-destination" aria-pressed={privateChoice()} disabled={busy()} onClick={() => setPersonal(true)}>
+                    <span class="chat-badge" data-scope="session">{provider.badge()}</span>
+                    <span><strong>{tr("Only you")}</strong><span class="chat-route">{tr("A private topic with the bot. No messages go to a group.")}</span></span>
+                    <Show when={privateChoice()}><Icon name="check" size={17} /></Show>
+                  </button>
+                </Show>
+                <Show when={view()?.suggested}>{forum =>
+                  <button class="chat-destination" aria-pressed={!privateChoice()} disabled={busy()} onClick={() => setPersonal(false)}>
+                    <span class="chat-badge" data-scope={forum().project ? "project" : "global"}>{provider.badge()}</span>
+                    <span><strong><bdi>{forum().title}</bdi></strong><span class="chat-route">{forum().project ? tr("Project group") : tr("Shared group")}</span></span>
+                    <Show when={!privateChoice()}><Icon name="check" size={17} /></Show>
+                  </button>}
+                </Show>
               </div>
-              <p>{tr("Connect this session to its own topic in this group. Only new messages will be shared.")}</p>
-              <p class="dlg-detail">{tr("You can also choose a private group without topics for this session alone.")}</p>
             </Match>
-            <Match when={view()?.account && !view()?.problem}>{tr(provider.groupHint)}</Match>
           </Switch>
           <Show when={view()?.binding || (view()?.account && !inactive() && !view()?.problem)}>
             <div class="chat-progress">
@@ -134,10 +150,20 @@ export default function ExternalChatDialog(props: ChatTarget) {
               </button>
             </div>
           </Show>
-          <Show when={view()?.binding && provider.id === "messaging.telegram" && view()?.bot}>
+          <Show when={view()?.binding && !isPrivate() && provider.id === "messaging.telegram" && view()?.bot}>
             <AccessButton scopeKey={view()!.binding!} selection={props.selection} title={props.title} group={view()!.chat!}
               summary={view()?.trusted_count === 0 ? tr("Only you") : view()?.trusted_count ? tr("You + %1", String(view()?.trusted_count)) : tr("Manage access")}
               bot={view()!.bot!.name} disabled={busy() || confirming()} refresh={() => void run({ op: "status" })} />
+          </Show>
+          <Show when={view()?.binding && !confirming() && !inactive() && provider.privateTopics && moveTo() && !needsAttention()}>
+            <Show when={moving()} fallback={
+              <button class="chat-action chat-move" disabled={busy()} onClick={() => setMove({ key: view()!.binding!, destination: moveTo()! })}>
+                <bdi>{moveLabel()}</bdi><Icon name="chevron-right" size={14} />
+              </button>}>
+              <p role="alert">{isPrivate()
+                ? tr("Everyone in the group will see new messages. The agent remembers the private conversation. Start a new session to keep that context separate.")
+                : tr("New messages will go only to you. The group keeps its history and loses access to this session.")}</p>
+            </Show>
           </Show>
           <Show when={view()?.binding && confirming()}>
             <p role="status">{busy() ? tr("Disconnecting…") : topic()
@@ -148,7 +174,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Show when={!view()?.pending && !problem() && view()?.export_notice}>
               {notice => <div class="dlg-error" role="alert">{chatError(provider, notice())}</div>}
             </Show>
-            <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. You and trusted accounts can message the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
+            <p class="dlg-detail">{privateChoice() && !view()?.pending ? tr("Only new messages are shared. Your group settings stay unchanged.") : tr("Everyone in the group can read new messages and agent replies and see attached files. You and trusted accounts can message the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
           </Show>
           <Show when={(!inactive() || view()?.binding) && problem()}>{issue => <div class="dlg-error" role="alert">{issue()}</div>}</Show>
         </div>
@@ -157,6 +183,14 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Match when={!view()}><button class="btn" disabled={busy()} onClick={() => run({ op: "status" })}>{tr("Retry")}</button></Match>
             <Match when={!view()?.binding && inactive()}><button class="btn" onClick={close}>{tr("Close")}</button></Match>
             <Match when={!view()?.account}><button class="btn primary" onClick={settings}>{tr("Open settings")}</button></Match>
+            <Match when={moving() && !needsAttention() && !inactive()}>
+              <button class="btn" disabled={busy()} onClick={() => setMove(undefined)}>{tr("Cancel")}</button>
+              <button class="btn primary" disabled={busy()} onClick={() => {
+                const snapshot = move()!;
+                setMove(undefined);
+                void run({ op: "move_topic", ...snapshot });
+              }}><bdi>{moveLabel()}</bdi></button>
+            </Match>
             <Match when={view()?.binding}>
               <Show when={confirming()} fallback={<>
                 <button class="chat-disconnect" disabled={busy()} onClick={() => setConfirming(true)}>
@@ -178,10 +212,15 @@ export default function ExternalChatDialog(props: ChatTarget) {
             </Match>
             <Match when={view()?.problem}><button class="btn" disabled={busy()} onClick={() => run({ op: "status" })}>{tr("Retry")}</button></Match>
             <Match when={view()?.account}>
-              <button class="btn" classList={{ primary: !view()?.suggested }} disabled={busy() || inactive()} onClick={() => run({ op: "select", key: view()!.account! })}>
+              <button class="btn" disabled={busy() || inactive()} onClick={() => run({ op: "select", key: view()!.account! })}>
                 {view()?.suggested ? tr("Choose another group…") : tr(provider.selectGroup)}
               </button>
-              <Show when={view()?.suggested}>{forum =>
+              <Show when={privateChoice()}>
+                <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "private_topic", key: view()!.account!, ...updateChoice() })}>
+                  {tr("Connect private topic")}
+                </button>
+              </Show>
+              <Show when={!privateChoice() && view()?.suggested}>{forum =>
                 <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "export", key: forum().key, ...updateChoice() })}>
                   <bdi>{tr("Connect to “%1”", forum().title)}</bdi>
                 </button>}

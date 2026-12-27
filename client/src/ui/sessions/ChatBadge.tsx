@@ -26,7 +26,7 @@ export function ChatBadge(props: { session: Session }) {
   return <Show when={lookup?.session(props.session)}>{match => {
     const label = () => {
       const { provider, binding } = match();
-      const scope = binding.scope ? ' (' + scopeLabel(binding.scope) + ')' : "";
+      const scope = binding.private_topic ? ' (' + tr("Only you") + ')' : binding.scope ? ' (' + scopeLabel(binding.scope) + ')' : "";
       return provider.settings.label + " — " + binding.chat + scope;
     };
     return <span class="sc-chat" data-scope={match().binding.scope} role="img" title={label()} aria-label={label()}>

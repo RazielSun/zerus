@@ -14,6 +14,7 @@ export function TelegramLoading() {
 // Listing integrations must not load a credential form or query a bot.
 export const telegram = {
   id,
+  privateTopics: true,
   badge: () => <svg viewBox="0 0 24 24" aria-hidden="true">
     <circle cx="12" cy="12" r="12" fill="var(--chat-color, #229fdf)" />
     <path fill="white" d="M4.6 11.6 18.7 6c1-.4 1.52-.07 1.28 1.15L17.6 18c-.18.98-.85 1.08-1.6.61l-4.9-3.68-2.37 2.25.43-3.76 7.63-5.22c.19-.14.12-.34-.23-.18l-9.08 4.86-2.95-.85c-.37-.11-.36-.29.07-.43Z" />
@@ -54,6 +55,8 @@ export const telegram = {
     trNoop("Choose a private Telegram group without topics."),
     trNoop("Choose a private Telegram group with topics enabled."),
     trNoop("Give the bot Manage Topics permission in Telegram."),
+    trNoop("Enable topics in private chats for this bot in BotFather first."),
+    trNoop("Finish the current turn and check pending deliveries before moving this chat."),
     trNoop("Could not confirm the topic rename. Check the title in Telegram."),
     trNoop("Topic creation is uncertain. Check Telegram before trying again."),
     trNoop("Remove a topic group before adding another."),

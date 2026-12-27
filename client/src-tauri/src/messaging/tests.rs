@@ -1,6 +1,7 @@
 //! Exercise the real ordering and persistence boundary with no network,
 //! keychain, hgs subprocess, renderer or live agent.
 mod collection;
+mod private_topics;
 mod trusted;
 use super::*;
 use serde_json::json;
@@ -23,6 +24,7 @@ struct FakeAdapter {
     disable_on_poll: Option<Arc<AtomicU64>>,
     pending_failed: Cell<bool>,
     sent: RefCell<Vec<(i64, String)>>,
+    drafts: RefCell<Vec<(Address, u32, String)>>,
     topics: RefCell<Vec<(i64, String)>>,
     edits: RefCell<Vec<(i64, i64, String)>>,
     no_network: Cell<bool>,
@@ -123,6 +125,16 @@ impl Adapter for FakeAdapter {
             .unwrap()
             .caption(text)
     }
+    fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure> {
+        self.drafts.borrow_mut().push((chat, id, text.into()));
+        if self.lost_ack.get() {
+            Err(PostFailure::Unknown(UNAVAILABLE))
+        } else if self.rate_limit.get() {
+            Err(PostFailure::Rejected("limited", 30))
+        } else {
+            Ok(())
+        }
+    }
     fn post(&self, id: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
         let text = part.text;
         if self.rate_limit.get() {
@@ -201,6 +213,7 @@ struct FakeHost {
     speech: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
     transcript: String,
     speech_hold: Arc<std::sync::atomic::AtomicBool>,
+    working: Cell<bool>,
     reply: Cell<bool>,
     page: RefCell<Option<serde_json::Value>>,
 }
@@ -229,8 +242,10 @@ impl Sessions for FakeHost {
             return Err(STALE);
         }
         Ok(Stamp {
+            current_run: true,
+            needs_action: false,
             updated_at: Some(if self.reply.get() { 2. } else { 1. }),
-            working: false,
+            working: self.working.get(),
             title: self.title.borrow().clone(),
         })
     }
@@ -326,6 +341,7 @@ fn load(path: &std::path::Path) -> Store {
 }
 fn fresh_launch() -> topics::Launch {
     topics::Launch {
+        private_account: None,
         changed: Arc::new(|| {}),
         computer: String::new(),
         launch: "launch".into(),
@@ -398,6 +414,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         conversation: "conversation".into(),
     };
     let binding = Binding {
+        draft: Draft::default(),
         update_override: None,
         batches: Vec::new(),
         access: Default::default(),
@@ -2079,6 +2096,7 @@ fn automatic_export_isolated_by_project_and_confirmed_group() {
         enabled,
     };
     let launch = |id: &str| topics::Launch {
+        private_account: None,
         changed: Arc::new(|| {}),
         computer: String::new(),
         launch: id.into(),
@@ -2171,6 +2189,7 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     worker.store = fixture.store;
     worker.store.forums = vec![forum(-20, None), forum(-21, Some("p"))];
     let launch = topics::Launch {
+        private_account: None,
         changed: Arc::new(|| {}),
         computer: String::new(),
         launch: "launch".into(),
