@@ -50,6 +50,10 @@ impl Adapter for FakeAdapter {
         }
         Ok(self.incoming.borrow().clone())
     }
+    fn voice_download(&self, file: RemoteFile) -> voice::Download {
+        self.downloads.borrow_mut().push(file.id.clone());
+        Box::new(move || Ok(sample_file(&file.name)))
+    }
     fn download(&self, file: &RemoteFile) -> Result<Attachment> {
         self.downloads.borrow_mut().push(file.id.clone());
         if self.download_failed.get() {
@@ -127,10 +131,31 @@ struct FakeHost {
     before_send: Cell<bool>,
     stamps: Cell<u32>,
     title: RefCell<String>,
+    speech: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+    transcript: String,
+    speech_hold: Arc<std::sync::atomic::AtomicBool>,
     reply: Cell<bool>,
     page: RefCell<Option<serde_json::Value>>,
 }
 impl Sessions for FakeHost {
+    fn recognizer(&self, _: &Identity, _: &str) -> voice::Recognize {
+        let calls = self.speech.clone();
+        let transcript = self.transcript.clone();
+        let hold = self.speech_hold.clone();
+        Box::new(move |_, request, download, active| {
+            calls
+                .lock()
+                .unwrap()
+                .push((request.to_owned(), download.is_some()));
+            if let Some(fetch) = download {
+                fetch()?;
+            }
+            while active() && hold.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Ok(transcript)
+        })
+    }
     fn stamp(&self, _: &Identity) -> Result<Stamp> {
         self.stamps.set(self.stamps.get() + 1);
         if self.changed.get() || self.before_send.get() && self.stamps.get() == 3 {
@@ -255,6 +280,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
     };
     let store = Store {
         account: Some(Account {
+            voice: None,
             key: "fixture".into(),
             bot: Person {
                 id: 3,
@@ -273,6 +299,8 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
     (
         temp,
         Worker {
+            voice_job: None,
+            voice_options: Vec::new(),
             activation: Default::default(),
             typing: None,
             store,
@@ -1131,6 +1159,7 @@ fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
             message: 10,
             text: caption.into(),
             file: Some(RemoteFile {
+                voice_seconds: None,
                 id: "private-token-for-file".into(),
                 name: "private-document.md".into(),
                 size: Some(7),
@@ -2241,4 +2270,260 @@ fn missing_inherited_history_keeps_current_progress_available() {
     let sent = w.api.as_ref().unwrap().sent.borrow();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].1.ends_with("\nCurrent"));
+}
+
+fn test_voice() -> voice::Consent {
+    voice::Consent {
+        key: "agreed".into(),
+        provider: SpeechProvider {
+            machine_id: Uuid::new_v4().to_string(),
+            computer: "studio".into(),
+            profile_id: "voice".into(),
+            name: "Russian".into(),
+            profile_revision: 3,
+            adapter: "gigaam".into(),
+        },
+    }
+}
+
+fn note_message(actor: i64, chat: Address, seconds: u64) -> Incoming {
+    let mut update = file_message(actor, -17, "caption");
+    if let Some(Event::Message {
+        chat: dest,
+        file: Some(file),
+        ..
+    }) = &mut update.event
+    {
+        *dest = chat;
+        file.voice_seconds = Some(seconds);
+    }
+    update
+}
+
+fn voice_inbox(w: &mut Worker<FakeAdapter, FakeHost>, text: &str) {
+    w.store.account.as_mut().unwrap().voice = Some(test_voice());
+    w.host.transcript = text.into();
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![note_message(7, w.store.links[0].chat.id, 3)]);
+}
+
+fn finish_voice(w: &mut Worker<FakeAdapter, FakeHost>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        w.tick().unwrap();
+        if w.voice_job.is_none() {
+            return;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn voice_in_a_topic_only_downloads_for_the_owner_and_delivers_one_encrypted_transcript() {
+    let (_temp, mut w) = fixture();
+    let address = Address::Topic {
+        group: -30,
+        thread: 42,
+    };
+    w.store.links[0].chat.id = address;
+    w.store.links[0].chat.scope = Scope::Project;
+    w.store.links[0].chat.large = true;
+    voice_inbox(&mut w, "  Проверка связи.  ");
+    for wrong in [
+        note_message(99, address, 2),
+        note_message(
+            7,
+            Address::Topic {
+                group: -30,
+                thread: 43,
+            },
+            2,
+        ),
+    ] {
+        let mut wrong = wrong;
+        wrong.id = 8 + w.store.offset.min(1);
+        w.api.as_ref().unwrap().incoming.replace(vec![wrong]);
+        w.tick().unwrap();
+    }
+    assert!(w.api.as_ref().unwrap().downloads.borrow().is_empty());
+    let note = note_message(7, address, 2);
+    w.api.as_ref().unwrap().incoming.replace(vec![note.clone()]);
+    w.tick().unwrap();
+    assert!(w.store.links[0].inbox.len() == 1 && w.voice_job.is_some());
+    let disk = std::fs::read_to_string(&w.file).unwrap();
+    assert!(!disk.contains("private-token-for-file") && !disk.contains("caption"));
+    w.api.as_ref().unwrap().incoming.replace(vec![note]);
+    w.host.refuse.set(true);
+    finish_voice(&mut w);
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("Проверка"));
+    assert_eq!(w.store.links[0].inbox.len(), 1);
+    w.store = load(&w.file);
+    w.store.recover();
+    w.host.refuse.set(false);
+    w.tick().unwrap();
+    w.tick().unwrap();
+    assert_eq!(
+        *w.host.deliveries.borrow(),
+        vec!["caption\nПроверка связи."]
+    );
+    assert!(w.host.attachments.borrow().is_empty());
+    assert_eq!(w.host.speech.lock().unwrap().len(), 1);
+    assert_eq!(w.api.as_ref().unwrap().downloads.borrow().len(), 1);
+}
+
+#[test]
+fn reserved_voice_recovery_queries_the_original_job_without_reuploading() {
+    let (_temp, mut w) = fixture();
+    voice_inbox(&mut w, "recovered transcript");
+    w.host.speech_hold.store(true, Ordering::Release);
+    w.tick().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.host.speech.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    w.voice_job = None;
+    w.store = load(&w.file);
+    w.store.recover();
+    w.host.speech_hold.store(false, Ordering::Release);
+    finish_voice(&mut w);
+    let calls = w.host.speech.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1 && !calls[1].1);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(w.api.as_ref().unwrap().downloads.borrow().len(), 1);
+    assert_eq!(
+        *w.host.deliveries.borrow(),
+        vec!["caption\nrecovered transcript"]
+    );
+}
+
+#[test]
+fn disabled_oversize_or_changed_provider_voice_never_becomes_a_file_or_caption() {
+    for case in ["off", "long", "switch", "unlink", "empty"] {
+        let (_temp, mut w) = fixture();
+        voice_inbox(&mut w, if case == "empty" { "" } else { "discard" });
+        if case == "off" {
+            w.store.account.as_mut().unwrap().voice = None;
+        }
+        if case == "long" {
+            w.api.as_ref().unwrap().incoming.replace(vec![note_message(
+                7,
+                Address::Group(-17),
+                121,
+            )]);
+        }
+        w.tick().unwrap();
+        if case == "switch" {
+            w.store
+                .account
+                .as_mut()
+                .unwrap()
+                .voice
+                .as_mut()
+                .unwrap()
+                .key = "another".into();
+            w.voice_job = None;
+        }
+        if case == "unlink" {
+            w.store.links.clear();
+            w.persist().unwrap();
+            assert!(w.voice_job.is_none());
+        }
+        finish_voice(&mut w);
+        assert!(w.host.deliveries.borrow().is_empty() && w.host.attachments.borrow().is_empty());
+        let api = w.api.as_ref().unwrap();
+        if matches!(case, "off" | "long") {
+            assert!(api.downloads.borrow().is_empty());
+        }
+        assert_eq!(api.sent.borrow().len(), usize::from(case != "unlink"));
+    }
+}
+
+#[test]
+fn voice_provider_tickets_are_bound_to_one_bot_and_one_choice() {
+    let (temp, w) = fixture();
+    let host = Host {
+        pump: Default::default(),
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut worker = Worker::<Telegram>::new(w.file, host, Default::default()).unwrap();
+    worker.store = w.store;
+    let key = "fixture".to_owned();
+    let view = worker
+        .handle(
+            Command::VoiceOptions {
+                key: key.clone(),
+                options: vec![test_voice().provider],
+            },
+            None,
+        )
+        .unwrap();
+    let ticket = view.voice_options.unwrap()[0].key.clone();
+    let choose = |key: String| Command::Voice {
+        key,
+        choice: Some(ticket.clone()),
+    };
+    assert!(worker.handle(choose("other".into()), None).is_err());
+    let selected = worker.handle(choose(key.clone()), None).unwrap();
+    assert_eq!(selected.voice.unwrap().profile_revision, 3);
+    assert!(worker.handle(choose(key.clone()), None).is_err());
+    worker
+        .handle(Command::Voice { key, choice: None }, None)
+        .unwrap();
+    assert!(load(&worker.file).account.unwrap().voice.is_none());
+}
+
+#[test]
+fn slow_voice_keeps_its_fifo_position_without_blocking_a_sibling() {
+    let (_temp, mut w) = fixture();
+    voice_inbox(&mut w, "first");
+    w.host.speech_hold.store(true, Ordering::Release);
+    w.tick().unwrap();
+    let mut other = w.store.links[0].clone();
+    other.key = "other".into();
+    other.chat.id = Address::Group(-18);
+    other.id.selection.session = "sibling".into();
+    other.inbox.clear();
+    let api = w.api.as_ref().unwrap();
+    other.inbox.push_back(
+        api.inbox_key(&other)
+            .unwrap()
+            .seal("sibling".into())
+            .unwrap(),
+    );
+    w.store.links.push(other);
+    let link = &mut w.store.links[0];
+    link.inbox
+        .push_back(api.inbox_key(link).unwrap().seal("second".into()).unwrap());
+    w.tick().unwrap();
+    assert_eq!(*w.host.deliveries.borrow(), vec!["sibling"]);
+    w.host.speech_hold.store(false, Ordering::Release);
+    finish_voice(&mut w);
+    w.tick().unwrap();
+    assert_eq!(
+        *w.host.deliveries.borrow(),
+        vec!["sibling", "caption\nfirst", "second"]
+    );
+}
+
+#[test]
+fn disabling_the_extension_during_a_voice_job_cannot_deliver_the_result() {
+    let (_temp, mut w) = fixture();
+    let generation = Arc::new(AtomicU64::default());
+    w.activation = runtime::Activation::capture(&generation);
+    voice_inbox(&mut w, "discard");
+    w.host.speech_hold.store(true, Ordering::Release);
+    w.tick().unwrap();
+    generation.fetch_add(1, Ordering::AcqRel);
+    w.host.speech_hold.store(false, Ordering::Release);
+    assert_eq!(w.tick(), Err(UNAVAILABLE));
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert_eq!(load(&w.file).links[0].inbox.len(), 1);
 }

@@ -1322,7 +1322,15 @@ export type ChatForum = {
   automatic?: boolean; overrides?: Record<string, boolean>;
 };
 export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string; scope?: ChatScope };
+export interface ChatSpeechProvider {
+  name: string;
+  computer: string;
+  profile_id: string;
+  adapter: "gigaam" | "openai_http";
+}
 export type ChatCommand =
+  | { op: "voice_options"; key: string }
+  | { op: "voice"; key: string; choice: string | null }
   | { op: "bindings" | "status" | "test" | "setup" }
   | { op: "connect"; token: string }
   | { op: "dismiss"; key: string; notice: string }
@@ -1336,6 +1344,8 @@ export type ChatCommand =
   | { op: "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  voice?: ChatSpeechProvider;
+  voice_options?: { key: string; provider: ChatSpeechProvider }[];
   updates?: boolean;
   scope?: ChatScope | null;
   suggested?: ChatForum | null;

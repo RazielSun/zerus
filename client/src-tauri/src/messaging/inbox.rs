@@ -14,6 +14,11 @@ pub(super) struct PendingText {
     sealed: Vec<u8>,
 }
 
+pub(super) enum Input {
+    Ordinary(String, Option<RemoteFile>),
+    Voice(super::voice::Note),
+}
+
 pub(super) struct Key(aead::LessSafeKey);
 
 impl Key {
@@ -45,13 +50,25 @@ impl Key {
         }
     }
 
-    pub fn open_message(&self, pending: &PendingText) -> Result<(String, Option<RemoteFile>)> {
+    pub fn seal_voice(&self, note: &super::voice::Note) -> Result<PendingText> {
+        self.seal(format!(
+            "\0voice:{}",
+            serde_json::to_string(note).map_err(|_| STATE)?
+        ))
+    }
+
+    pub fn open_message(&self, pending: &PendingText) -> Result<Input> {
         let text = self.open(pending)?;
+        if let Some(payload) = text.strip_prefix("\0voice:") {
+            return Ok(Input::Voice(
+                serde_json::from_str(payload).map_err(|_| STATE)?,
+            ));
+        }
         if let Some(payload) = text.strip_prefix('\0') {
             let (caption, file) = serde_json::from_str(payload).map_err(|_| STATE)?;
-            return Ok((caption, Some(file)));
+            return Ok(Input::Ordinary(caption, Some(file)));
         }
-        Ok((text, None))
+        Ok(Input::Ordinary(text, None))
     }
 
     pub fn seal(&self, text: String) -> Result<PendingText> {

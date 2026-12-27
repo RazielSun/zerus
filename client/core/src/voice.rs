@@ -7,6 +7,9 @@
 //! Reference: `tray/src/speech/SpeechRecorder.cpp` (`SpeechPcmConverter`),
 //! `tray/src/speech/SpeechClient.cpp`, `tray/src/speech/SpeechComposer.cpp`
 //! (`wav`, `identityPayload`).
+#[cfg(feature = "voice-notes")]
+pub mod transcription;
+
 use crate::actions::{Exit, Invocation};
 use crate::ComputerId;
 use serde::{Deserialize, Serialize};
