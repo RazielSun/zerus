@@ -488,6 +488,8 @@ struct ListingCounters {
     publication_retries: u64,
     revision_batches: u64,
     revision_retries: u64,
+    revision_lookaheads: u64,
+    revision_lookahead_commits: u64,
     row_refreshes: u64,
     walk_reads: u64,
     walk_updates: u64,
@@ -1843,9 +1845,22 @@ impl<'a> Watch<'a> {
         };
         let mut whole = None;
         let mut cursor = None;
+        let mut unmatched = BTreeSet::new();
+        let mut lookahead = false;
         let through = loop {
-            match reader.revisions(self.source_revision, cursor.as_ref()) {
-                Ok(page) if page.invalidations_fresh => {
+            match reader.revision_page(self.source_revision, cursor.as_ref(), &mut unmatched) {
+                // A burst can straddle the first 128-row or byte boundary.
+                // Stage names only. Allow one more current page to prove
+                // that every mismatched binding was superseded. No names
+                // escape a failed interval and no cursor advances here.
+                Ok(page) if page.invalidations_fresh || (cursor.is_none() && page.next.is_some()
+                    && page.publication_current && self.covered_live_subset().is_some()) => {
+                    if !page.invalidations_fresh {
+                        lookahead = true;
+                        if let Some(counters) = &mut self.listing_counters {
+                            counters.revision_lookaheads += 1;
+                        }
+                    }
                     for item in page.items {
                         if item.tombstone {
                             whole.get_or_insert("revision_tombstone");
@@ -1902,6 +1917,11 @@ impl<'a> Watch<'a> {
             }
         }
         self.commit_interval(through);
+        if lookahead {
+            if let Some(counters) = &mut self.listing_counters {
+                counters.revision_lookahead_commits += 1;
+            }
+        }
         None
     }
 
@@ -2282,7 +2302,15 @@ impl<'a> Watch<'a> {
     fn can_defer_publication(&self) -> bool {
         let covered = self.complete_live_subset().is_some()
             || cfg!(target_os = "macos") && matches!(self.live_subset, Some(catalog::LiveSubset::Checked(..)));
-        covered && self.small_targets().is_some()
+        (covered && self.small_targets().is_some()) || self.large_publication_retry()
+    }
+
+    // Only a failed publication with no competing walk owns this deadline.
+    // Keep serving live rows between its attempts just as we do during a
+    // walk. This cannot defer the first walk or a new invalidation.
+    fn large_publication_retry(&self) -> bool {
+        self.publication_retry_until.is_some() && self.listing_due.is_some() && self.listed
+            && self.pulse_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT)
     }
 
     // A replacement walk would wait on the same admission and block
@@ -2290,10 +2318,15 @@ impl<'a> Watch<'a> {
     // fast disk. RevisionRetry still requires known journal activity and
     // anchors the deadline to the first failure.
     fn live_retry_policy(&self, cause: Option<&str>) -> (bool, Duration) {
+        if self.large_publication_retry() && cause.is_some_and(RevisionRetry::transient) {
+            // The replacement is mandatory. Read on new activity without
+            // opening another revision window, even on a stamp mismatch.
+            return (true, Duration::ZERO);
+        }
         if !matches!(cause, Some("revision_unready" | "revision_pending" | "index_pending")) {
             return (false, Duration::ZERO);
         }
-        if self.settled_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT) {
+        if self.listing_due.is_none() && self.pulse_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT) {
             return (true, PROBE);
         }
         if self.can_defer_publication() {
@@ -2304,9 +2337,9 @@ impl<'a> Watch<'a> {
 
     // Larger groups require a fully delivered indexed roster and no
     // competing walk, resync or backpressure.
-    fn settled_live_subset(&self) -> Option<&[usize]> {
+    fn pulse_live_subset(&self) -> Option<&[usize]> {
         if !self.indexed || !self.snapshot_sent || self.pending || self.catalog_resync
-            || self.listing_due.is_some() || !self.catalog_idle()
+            || (self.listing_due.is_some() && self.publication_retry_until.is_none()) || !self.catalog_idle()
             || self.out.writer.backlog() > DEFER_BYTES
         {
             return None;
@@ -2358,7 +2391,7 @@ impl<'a> Watch<'a> {
         }
         // The journal already named these rows. Larger bursts can skip
         // debounce only on a settled stream with exact indexed membership.
-        let Some(live) = self.settled_live_subset() else { return false };
+        let Some(live) = self.pulse_live_subset() else { return false };
         self.stale.len() <= live.len() && self.stale.iter().all(|name| {
             let Some([index]) = self.by_name.get(name).map(Vec::as_slice) else { return false };
             live.binary_search(index).is_ok()
