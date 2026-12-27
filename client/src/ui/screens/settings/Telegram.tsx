@@ -1,6 +1,6 @@
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
 import type { ChatForum, ChatSpeechProvider, CollectionDelay } from "../../../bridge";
-import { telegram } from "../../../extensions/messaging/telegram";
+import { telegram, TelegramLoading } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { automaticFor, createChatView } from "../../../store/externalChat";
 import { grouping, headerOf } from "../../../store/organization";
@@ -15,10 +15,19 @@ import "../../styles/telegram.css";
 export function TelegramForm() {
   const chat = createChatView(telegram);
   return <div class="tg-setup">
-    <Show when={chat.view()?.account} fallback={<ConnectBot chat={chat} />}>
-      <ConnectedBot chat={chat} />
+    <Show when={chat.view()} fallback={
+      <Show when={chat.problem()} fallback={<TelegramLoading />}>
+        {issue => <div class="tg-buttons">
+          <p role="alert" class="dlg-error">{issue()}</p>
+          <button type="button" class="btn small" onClick={() => chat.run({ op: "status" })}>{tr("Retry")}</button>
+        </div>}
+      </Show>
+    }>
+      <Show when={chat.view()?.account} fallback={<ConnectBot chat={chat} />}>
+        <ConnectedBot chat={chat} />
+      </Show>
+      <Show when={chat.problem()}>{issue => <p role="alert" class="dlg-error">{issue()}</p>}</Show>
     </Show>
-    <Show when={chat.problem()}>{issue => <p role="alert" class="dlg-error">{issue()}</p>}</Show>
   </div>;
 }
 
@@ -36,11 +45,6 @@ function ConnectBot(props: { chat: Chat }) {
   }
   return <Group>
     <Switch>
-      <Match when={!view()}>
-        <Show when={busy()} fallback={<button class="btn" onClick={() => run({ op: "status" })}>{tr("Retry")}</button>}>
-          <p class="set-hint">{tr("Loading…")}</p>
-        </Show>
-      </Match>
       <Match when={view()?.pending}>
         <Row label={tr("Confirm @%1", view()?.bot?.name ?? "")}>
           <Show when={view()?.candidate} fallback={<span role="status">{tr("Press Start in Telegram to verify your account.")}</span>}>
