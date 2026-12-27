@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub(super) const ADAPTER: Adapter = Adapter {
+    voice: None,
     provider: Provider::AGY,
     defaults: Some(defaults::SETTINGS_JSON),
     launch: Some(Options::flag(EFFORT_ORDER)),

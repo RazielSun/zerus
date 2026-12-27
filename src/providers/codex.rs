@@ -2,6 +2,7 @@ use super::defaults::{scalar, NativeDefaults, Reader};
 use super::{launch::Options, Adapter, Provider};
 
 pub(super) const ADAPTER: Adapter = Adapter {
+    voice: Some(super::voice::Input::Codex),
     provider: Provider::CODEX,
     defaults: Some(Reader {
         file: "config.toml",

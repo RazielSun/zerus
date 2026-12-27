@@ -62,6 +62,9 @@ zerus-file-lock = { path = "crates/file-lock", features = ["test-support"] }
 # Documents an older replica leaves, for the task index's tests.
 zerus-replica = { path = "crates/replica", features = ["test-support"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = "2.6"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }

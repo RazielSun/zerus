@@ -6,6 +6,17 @@ the selected computer. Open Accounts first if there is no snapshot. Changing
 the selection reads memory only. It never refreshes accounts, starts a CLI
 or connects to an agent service.
 
+## Voice input
+
+The optional `voice` 1.0 entry describes an adapter that can route a recording.
+The [Codex adapter](../src/providers/codex_voice.rs) checks native account,
+endpoint, thread and model evidence. Claude uses Zerus speech profiles.
+Unregistered adapters retain their existing behavior. Inventory alone never
+enables audio. Only the conversation host can include `voice_direct_v1` and
+the matching `direct` choice in a voice profiles response. The choice binds
+a generation UUID, account and model to a specific session and run. See
+[Direct Codex audio preview](voice-messages.md#direct-codex-audio-preview).
+
 ## What the computer reports
 
 The full `account ls` reply includes an optional `provider_adapters` object.

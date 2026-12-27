@@ -1,5 +1,39 @@
 # Persistent voice messages
 
+## Direct Codex audio preview
+
+On the computer that runs Codex, enable **Settings → Voice input → Direct
+audio for new Codex sessions (preview)** or run `hgs voice codex-direct enable`.
+Use `status` to inspect the preference and `disable` to remove it. It starts
+off. Changing this setting does not restart a session. Start a fresh tracked
+Codex session on Linux or macOS and complete its normal startup and hook
+review. Once the conversation is bound, use **Stop and preview** and choose
+**Codex / Direct audio** from the recording menu in Activity. Check the
+computer, account and model in the confirmation for each recording.
+
+An existing speech choice remains selected. With no saved selection, direct
+audio can be offered first. The choice of direct audio belongs to that
+recording. The model receives the WAV with a short display label. Codex may
+include it in subsequent context. There may be no transcript. Zerus keeps
+the playable original. Video stays in Zerus and only its sound can go to the
+model. Draft dictation still needs a speech profile.
+
+The preview covers the built-in ChatGPT route for `gpt-6.3-astra` with
+confirmed audio input. It requires a compatible native executable and launch
+arguments. Custom endpoints (including Routim), resumed terminals, other
+models and Claude Code retain the existing recognition path. Existing
+processing profiles can always be used instead. No recording switches
+destinations automatically after a send.
+
+A supervised Codex App Server owns the thread. The terminal connects through
+a private socket restricted to its process. The voice worker supplies only a
+stored request ID. The supervisor checks the account, model, session, queue,
+terminal draft and original bytes before reserving a single offer. Cancellation
+is available while waiting. A matching turn receipt and an exact user item
+echo prove native submission. This does not prove model comprehension.
+Losing that proof after an offer leaves delivery uncertain. Restart, polling
+and repeated submission of the same ID cannot issue a second offer.
+
 ## Video messages and recording controls
 
 Owner direction (2026-10-16, zerus-eo7j): video messages retain the recording

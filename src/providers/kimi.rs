@@ -2,6 +2,7 @@ use super::defaults::{scalar, NativeDefaults, Reader};
 use super::{Adapter, Provider};
 
 pub(super) const ADAPTER: Adapter = Adapter {
+    voice: None,
     provider: Provider::KIMI,
     defaults: Some(Reader {
         file: "config.toml",

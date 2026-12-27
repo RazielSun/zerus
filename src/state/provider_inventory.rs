@@ -30,6 +30,7 @@ fn registered() -> Inventory {
         ("history", ApiVersion::V1_0),
         ("acp", ApiVersion::V1_1),
         ("binding", ApiVersion::V1_0),
+        ("voice", ApiVersion::V1_0),
     ]);
     let mut inventory = BTreeMap::<Provider, Versions>::new();
     let mut add = |capability: &'static str, provider: Provider, required| {

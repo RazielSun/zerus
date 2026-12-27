@@ -98,6 +98,10 @@ pub(super) fn spawn_checked(
             let argv = if record["agent"] == "cursor" { cursor_argv = cursor::wrapped(argv)?; &cursor_argv[..] } else { argv };
             let mut command = crate::platform::agent_command(argv).map_err(|error| format!("{}: {error}",argv[0]))?;
             super::model_servers::prepare_child(&mut command,&record)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if record["codex_voice"]["run"] == run_id && argv.get(1).is_some_and(|v|v=="app-server") {
+                command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            }
             zerus_client_core::child_environment::spawn(&mut command)
                 .map_err(|error| format!("{}: {error}", argv[0]))?
         }

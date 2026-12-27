@@ -14,6 +14,8 @@ mod video;
 mod rejection;
 #[path = "voice/acceptance.rs"]
 mod acceptance;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod direct;
 
 use crate::speech;
 #[cfg(unix)]
@@ -40,6 +42,9 @@ fn bounded(value: &Value, max: usize, empty: bool) -> bool {
     })
 }
 pub(crate) fn validate_request(value: &Value) -> Result<()> {
+    if value["speech"].get("direct").is_some() {
+        return Err("Direct audio requires a compatible desktop client".into());
+    }
     prepare_request(value).map(|_| ())
 }
 fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
@@ -76,10 +81,11 @@ fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
         return Err("Invalid voice message UUID".into());
     }
     if string(value, "action") == "submit" {
-        if value["speech"].as_object().is_none_or(|o| {
+        let direct = rejection::direct_route(&value["speech"]);
+        if !direct && (value["speech"].as_object().is_none_or(|o| {
             o.len() != 2 + usize::from(o.contains_key("profile_revision"))
                 || !o.contains_key("profile_id")
-        }) || !uuid(&value["speech"]["machine_id"])
+        }) || !uuid(&value["speech"]["machine_id"]))
         {
             return Err("Choose a speech computer and profile".into());
         }
@@ -87,6 +93,9 @@ fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
         if let Some(revision) = value["speech"].get("profile_revision") {
             asr["profile_revision"] = revision.clone();
         }
+        // Both adapters use the same strict PCM validation. Never dispatch
+        // this validation envelope to a speech provider.
+        if direct { asr["profile_id"] = json!("validation"); }
         speech::validate_request(&asr).map_err(err)?;
         rejection::validate_retry(value)?;
         if let Some(media) = value.get("video") {
@@ -490,6 +499,11 @@ fn public(job: &Value) -> Value {
             value[key] = v.clone();
         }
     }
+    if job["speech"].get("direct").is_some() {
+        value["direct_audio"]=json!(true);
+        if job["state"]=="direct_pending" { value["state"]=json!("waiting_agent"); }
+        if job["state"]=="direct_offered" { value["state"]=json!("delivering"); }
+    }
     value
 }
 fn record(name: &str) -> Result<Value> {
@@ -532,14 +546,27 @@ fn failure(job: &mut Value, code: &str, message: &str) {
     job["error"] = json!(message);
 }
 fn cancel_job(job: &mut Value) -> bool {
-    if TERMINAL.contains(&string(job, "state")) || job["state"] == "delivering" {
+    if TERMINAL.contains(&string(job, "state")) || job["state"] == "delivering" || job["state"] == "direct_offered" {
         return false;
     }
     job["state"] = json!("cancelled");
     job["asr_cancel_pending"] = json!(job["asr_id"].is_string());
     true
 }
+fn direct_profile(record: &Value) -> Option<Value> {
+    use crate::providers::voice::{self, Input};
+    if voice::get(string(record, "agent")) != Some(Input::Codex) {return None;}
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return direct::profile(record);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
+
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if args.len()==2 && args[0]=="codex-direct" && args[1]!="--json" {
+        return direct::configure(&args[1]);
+    }
     if args == ["worker"] {
         return worker();
     }
@@ -565,12 +592,21 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if request["action"] == "profiles" {
         let mut profiles = speech::voice_computers(&config)?;
         profiles["features"] = json!(["voice_video","voice_rejection_v1"]);
+        if let Some(route) = direct_profile(&target) {
+            profiles["features"] = json!(["voice_video","voice_rejection_v1","voice_direct_v1"]);
+            profiles["direct"] = route;
+        }
         println!("{}", profiles);
         return Ok(0);
     }
     let mut store = Store::open()?;
     let job = if request["action"] == "submit" {
-        let route_unavailable = speech::voice_route(&config, string(&request["speech"], "machine_id")).is_err();
+        let direct = rejection::direct_route(&request["speech"]);
+        let route_unavailable = if direct {
+            direct_profile(&target).as_ref() != Some(&request["speech"])
+        } else {
+            speech::voice_route(&config, string(&request["speech"], "machine_id")).is_err()
+        };
         // An older session host may not know VoiceWorker yet. Treat this
         // as an unavailable route for new work. Existing receipts still win.
         #[cfg(windows)]
@@ -583,6 +619,11 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         let mut job = json!({"id":id,"name":args[0],"run_id":target["run_id"],"conversation_id":target["conversation_id"],"agent":target["agent"],"backend":target["backend"],"agent_home":target["agent_home"],"account_id":target["account_id"],
             "created_at":now(),"revision":1,"state":"queued","speech":request["speech"],"attempt":0,
             "audio":{"request_id":id,"index":0,"name":"voice.wav","mime":"audio/wav","bytes":audio.len(),"duration_ms":(pcm.len()*1000/32000).max(1),"waveform":waveform(&pcm)}});
+        // An older worker must never mistake this for an ASR or text job.
+        if direct {
+            job["state"] = json!("direct_pending");
+            job["direct_sha256"] = json!(format!("{:x}",Sha256::digest(&audio)));
+        }
         if let Some(video) = &video { job["video"] = video.metadata.clone(); }
         let accepted = match store.admit(&request,&target,&job,&audio,video.as_ref().map_or(&[], |v|v.bytes.as_slice()),route_unavailable)? {
             acceptance::Admission::Accepted(job) => job,
@@ -1043,6 +1084,12 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
         }
         return Ok(());
     }
+    if job["speech"].get("direct").is_some() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return direct::step(store, job);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return Err("Direct audio is unsupported on this computer".into());
+    }
     if job["state"] == "delivering" {
         match receipt(&job) {
             Ok(r) => settle(&mut job, r.as_ref(), true),
@@ -1500,6 +1547,32 @@ mod tests {
     }
     fn request() -> Value {
         json!({"action":"submit","request_id":ID,"expected_run_id":"run","expected_conversation_id":"conversation","speech":{"machine_id":ID,"profile_id":"fixture"},"audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1,"data_base64":"AAAAAA=="}})
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn direct_offer_is_irreversible_even_after_restart_and_lost_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+        let mut store = Store::open_at(&path).unwrap();
+        let mut value = job();
+        value["speech"] = json!({"direct":ID,"model":"model","account":"fixture"});
+        value["state"] = json!("direct_pending");
+        let mut offered = store.insert(&value, "fingerprint", &wav(&[0, 0])).unwrap();
+        let mut cancel = offered.clone();
+        assert!(cancel_job(&mut cancel));
+        offered["state"] = json!("direct_offered");
+        offered["offered_at"] = json!(now()-60.);
+        assert!(store.save(&mut offered).unwrap());
+        assert!(!store.save(&mut cancel).unwrap());
+        assert!(!cancel_job(&mut offered));
+        drop(store);
+        let store = Store::open_at(&path).unwrap();
+        direct::step(&store,store.get(ID).unwrap().unwrap()).unwrap();
+        let mut uncertain = store.get(ID).unwrap().unwrap();
+        assert_eq!(uncertain["state"], "uncertain");
+        assert!(!cancel_job(&mut uncertain));
+        settle(&mut offered, Some(&json!({"status":"submitted"})), false);
+        assert!(!store.save(&mut offered).unwrap());
     }
     #[test]
     fn wav_original_preserves_every_sample() {

@@ -5,6 +5,14 @@ import { toast } from "./notices";
 import { pauseMessagePlayback } from "./mediaPlayback";
 import { tr } from "../i18n";
 
+export function directOption(profile: unknown) {
+  return !!profile && typeof profile === "object" && "direct" in profile && typeof profile.direct === "string";
+}
+
+export function voiceProviderLabel(provider: VoiceShown["providers"][number]) {
+  return directOption(provider.profile) ? "Codex / " + tr("Direct audio") : provider.label;
+}
+
 export type VoiceState = "idle" | "starting" | "recording" | "saving" | "preview" | "submitting" | "uncertain";
 export interface VoiceShown {
   key: string; id: string; state: VoiceState; recording: boolean; hint: string | null;
@@ -21,7 +29,7 @@ export interface VoiceShown {
   /** The notice is the microphone permission's: its chip reopens the recovery. */
   notice_permission?: boolean;
 }
-export type VoiceAsk = { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
+export type VoiceAsk = { kind: "direct_audio"; host: string; account: string; model: string; warning: string; ticket: number } | { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
 export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "finish_recording" | "send" | "discard" | "refresh" }
   | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
