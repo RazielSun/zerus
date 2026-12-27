@@ -3132,3 +3132,117 @@ fn cold_queue_rechecks_selection_input_and_compaction_before_delivery() {
         assert_eq!(draft.outbox[0].state, State::Waiting);
     }
 }
+
+#[test]
+fn a_composed_message_reserves_exactly_one_entry_and_never_takes_newer_edits() {
+    use zerus_client_core::voice_composer::Composed;
+    let root = dir("composed-outbox");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_on(&store);
+    let editor = present(&c, &fake, &target_session("codex"), "codex");
+    let handle = editor.handle;
+    let make = |name: &str| Attachment {
+        name: name.into(),
+        mime: "audio/wav".into(),
+        reference: String::new(),
+        bytes: zerus_client_core::voice::wav(&vec![1; 3200]).into(),
+    };
+    let mut attached = make("example.txt");
+    attached.mime = "text/plain".into();
+    attached.bytes = b"hello".to_vec().into();
+    {
+        let mut hub = c.lock();
+        let held = hub.composers.get_mut(&editor.key).unwrap();
+        held.draft.attachments.push(attached);
+        held.attachments_changed();
+    }
+    let mut message = Composed {
+        target: c.voice_target(handle).unwrap(),
+        recordings: vec![
+            (make("one.wav"), "first".into()),
+            (make("two.wav"), "second".into()),
+        ],
+    };
+    c.edit(
+        handle,
+        editor.rev + 1,
+        editor.text_epoch,
+        "check this".into(),
+        0,
+        0,
+    );
+    assert!(c.send_composed(message.clone()).is_err());
+    assert_eq!(c.current().unwrap().text, "check this");
+    message.target = c.voice_target(handle).unwrap();
+    let result = c.send_composed(message).unwrap();
+    assert_eq!(result["accepted"], true);
+    store.flush();
+    let hub = c.lock();
+    let composer = &hub.composers[&editor.key];
+    assert!(composer.draft.attachments.is_empty() && composer.draft.text.is_empty());
+    assert_eq!(composer.outbox.len(), 1);
+    let entry = &composer.outbox[0];
+    assert_eq!(
+        entry.text,
+        "check this\n\nVoice 1\nfirst\n\nVoice 2\nsecond"
+    );
+    assert_eq!(entry.attachments.len(), 3);
+    assert_eq!(entry.attachments[0].name, "example.txt");
+    assert_eq!(entry.attachments[2].name, "two.wav");
+}
+
+#[test]
+fn a_composed_direct_send_keeps_the_editor_on_refusal_and_never_replays_unknown_delivery() {
+    use crate::composer::send::tests::opened;
+    use zerus_client_core::voice_composer::Composed;
+    for result in ["done", "refused", "unknown"] {
+        let root = dir("composed-direct");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_on(&store);
+        let editor = opened(&c, ready());
+        let handle = editor.handle;
+        c.edit(
+            handle,
+            editor.rev + 1,
+            editor.text_epoch,
+            "check".into(),
+            0,
+            0,
+        );
+        let file = Attachment {
+            name: "one.wav".into(),
+            mime: "audio/wav".into(),
+            reference: String::new(),
+            bytes: zerus_client_core::voice::wav(&vec![1; 3200]).into(),
+        };
+        let message = Composed {
+            target: c.voice_target(handle).unwrap(),
+            recordings: vec![(file, "spoken".into())],
+        };
+        if result == "refused" {
+            *lock(&fake.outcome) = Box::new(|_, _| Outcome::Failed {
+                detail: "refused".into(),
+            });
+        }
+        if result == "unknown" {
+            *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+                detail: "unknown".into(),
+            });
+        }
+        let answer = c.send_composed(message.clone());
+        assert_eq!(lock(&fake.calls).len(), 1, "{answer:?}");
+        let view = c.current().unwrap();
+        assert_eq!(view.text, if result == "done" { "" } else { "check" });
+        assert_eq!(view.uncertain, result == "unknown");
+        if result == "refused" {
+            assert!(answer.is_err());
+        } else {
+            assert_eq!(answer.unwrap()["accepted"], result == "done");
+        }
+        if result == "unknown" {
+            assert!(c.send_composed(message).is_err());
+            assert_eq!(lock(&fake.calls).len(), 1);
+        }
+        store.flush();
+    }
+}

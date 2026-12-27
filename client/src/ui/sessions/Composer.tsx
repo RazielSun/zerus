@@ -1,8 +1,10 @@
 import { continueList } from "../lib/list-edit";
 import { replaceText, textComposing } from "../lib/text-edit";
 import { TextArea } from "../lib/TextField";
-import { Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
-import { createVoice, voicePort } from "../../store/voice";
+import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
+import { createVoice, voicePort, type VoiceClip } from "../../store/voice";
+import { RecordingStrip } from "./RecordingStrip";
+import { voiceControls } from "./VoiceMessage";
 import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag } from "../../store/settings";
@@ -121,7 +123,52 @@ function ResizeHandle(props: { hidden: boolean }) {
 export function Composer() {
   const s = () => selected()!;
   const v = () => composer.view();
-  const voice = createVoice(voicePort);
+  const voice = createVoice({
+    ...voicePort,
+    async input(owner, handle, command) {
+      // Flush the last keystroke before Rust binds an audio action to this draft.
+      if ((command.kind === "press" || command.kind === "send") &&
+          (!await composer.prepareVoice() || v()?.handle !== handle)) {
+        notify("error", tr("The draft or session changed. Review the message and send again."));
+        return;
+      }
+      return voicePort.input(owner, handle, command);
+    },
+  });
+  const clips = createMemo<VoiceClip[]>(() => {
+    const current = voice.shown();
+    if (!current || current.video_preview) return [];
+    return current.clips ?? (current.id && current.preview ? [{
+      id:current.id, waveform:current.waveform ?? [], duration_ms:current.duration_ms ?? 0, transcript:"",
+    }] : []);
+  });
+  const hasAudio = () => clips().length > 0;
+  let recordings: HTMLDivElement | undefined;
+  createEffect(on(() => clips().at(-1)?.id, id => {
+    if (id) queueMicrotask(() => {
+      if (recordings?.isConnected && clips().at(-1)?.id === id) recordings.scrollTop = recordings.scrollHeight;
+    });
+  }));
+  createEffect(() => {
+    const current = voice.shown();
+    // A keystroke can precede the IPC announcing an automatic countdown.
+    if (current?.countdown != null && current.combined === false && !current.video_preview
+        && (composer.text() || v()?.attachments.length || v()?.attaching)) voice.stopCountdown();
+  });
+  const deliverVoice = () => { if (voice.shown()?.send_enabled) void voice.input({kind:"send"}); };
+  const controls = voiceControls({ kind:"media", id:"editor", media:"voice", at:"", state:"uploading", durationMs:0, waveform:[] },
+    { canPlay:() => false, playing:() => false, play:() => {}, expanded:() => false, toggle:() => {} },
+    { voice, send:deliverVoice });
+  const send = () => {
+    if (hasAudio()) {
+      if (voice.shown()?.countdown == null && controls.action() === "send") deliverVoice();
+      return;
+    }
+    const state = voice.shown()?.state;
+    if (!state || state === "idle" || voice.shown()?.video_preview) void composer.send();
+  };
+  createEffect(on(() => [composer.text(), v()?.attaching, v()?.attachments.map(file => file.path).join("\n")].join("\u0000"),
+    () => voice.stopCountdown(), {defer:true}));
   onCleanup(() => { void voice.close(); });
   const child = () => !!v()?.subagent;
   // Reference an existing file (zerus-5wmh.13.5): bound to the draft it opened on.
@@ -153,7 +200,7 @@ export function Composer() {
     const view = v(), row = s(), d = details();
     voice.follow(view ? { handle: view.handle, key: view.key, visible: !pageHidden() && !subagentOpen() && view.input_visible,
       revision: JSON.stringify([view.loaded, view.sending, view.waiting, view.attaching, view.available, view.block_reason, view.inspect_error, row.runId, row.conversationId, d?.run_id, d?.conversation_id,
-        row.sessionId, view.first_voice_ready,
+        row.sessionId, view.first_voice_ready, !!view.text, view.attachments.length,
         flag("speech/video_mode"), flag("speech/preview_before_send")]) } : undefined);
   });
   const act = createMemo(() => actionEntries(s(), details()));
@@ -281,7 +328,7 @@ export function Composer() {
       }
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void composer.send(); return; }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); return; }
     // Like Escape in Terminal: stop a working turn, otherwise leave the field (ComposeEdit::keyPressEvent).
     if (e.key === "Escape") { e.preventDefault(); if (!stopTurn()) editor.blur(); }
   };
@@ -295,6 +342,7 @@ export function Composer() {
    */
   const onPaste = (e: ClipboardEvent) => {
     if (!e.clipboardData) return;
+    voice.stopCountdown();
     const route = pasteRoute(e.clipboardData, platform === "windows", platform === "linux");
     if (route.kind === "text") return;
     e.preventDefault();
@@ -349,7 +397,7 @@ export function Composer() {
       removeEventListener("keyup", voiceKey, true);
     });
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
-    const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
+    const stops = [onCommand("message.send", send, () => editor)];
     if (root.clientWidth) setWidth(root.clientWidth);
     // Measure the slot and the three groups before paint. Their widths stay
     // independent of the chosen row, unlike the composer's height.
@@ -374,7 +422,7 @@ export function Composer() {
   createEffect(() => {
     if (!composer.pushEnabled()) return;
     // Remove the action when disabled, so Cut keeps its keys (Qt 841-853).
-    const stop = onCommand("message.push", () => { void composer.push(); }, () => editor);
+    const stop = onCommand("message.push", () => { if (hasAudio()) send(); else void composer.push(); }, () => editor);
     onCleanup(stop);
   });
 
@@ -488,6 +536,25 @@ export function Composer() {
       </div>
       <Show when={!child() && !subagentOpen()}><RetryBar session={s()} view={recovery()} /></Show>
       <VoicePreview voice={voice} />
+      <Show when={input() && hasAudio()}>
+        <div ref={recordings} class="cmp-recordings" role="group" aria-label={tr("Voice message")}>
+          <Show when={v()?.attachments.length}>
+            <div class="cmp-combined-files">
+              <For each={v()?.attachments}>{(file, index) => <span>
+                <button type="button" class="ell" title={file.name} onClick={() => void composer.openAttachment(index())}>
+                  <Icon name={file.mime.startsWith("image/") ? "image" : "file-text"} size={14}/>{file.name}
+                </button>
+                <button type="button" class="icon-btn" disabled={composer.locked()} aria-label={tr("Remove %1",file.name)}
+                  onClick={() => void composer.remove(index())}><Icon name="x" size={14}/></button>
+              </span>}</For>
+            </div>
+          </Show>
+          <For each={clips().map(clip => clip.id)}>{id =>
+            <RecordingStrip clip={clips().find(clip => clip.id === id)!} voice={voice}/>
+          }</For>
+        </div>
+        <div class="cmp-recording-options">{controls.head()}{controls.dialog()}</div>
+      </Show>
       {/* A draft handback replaces the textarea to reset native undo. Keep its
           slot through the swap or WebKit can expand Activity and clamp its
           scroll position before the new editor is attached. */}
@@ -504,13 +571,14 @@ export function Composer() {
       )}</Show>
       <div class="cmp-toolbar">
         <div class="cmp-toolbar-tools">
-          <AttachmentsChip canPick={input()} mention={mentionAttachment} />
+          <AttachmentsChip canPick={input()} mention={mentionAttachment} beforePick={voice.stopCountdown} />
           <span class="cmp-files" hidden={!input()}>
             <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
               title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
           </span>
           <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
           <VoiceToolbar voice={voice} />
+          <Show when={hasAudio() && voice.shown()?.preview}>{controls.more()}</Show>
           <Show when={!child() && v()?.cancel_send}>
             <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
               disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}
@@ -533,11 +601,15 @@ export function Composer() {
             <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
               onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
           </Show>
-          <button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
+          <Show when={hasAudio()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
             aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
             title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
               : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
-            onClick={() => { void composer.send(); }}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>
+            onClick={send}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>}>
+            <Show when={controls.action()} fallback={<button class="btn cmp-send" disabled aria-busy={voice.shown()?.state === "submitting"}>
+              <span class="ell">{clips().some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
+            </button>}>{controls.primary()}</Show>
+          </Show>
         </div>
       </div>
     </div>

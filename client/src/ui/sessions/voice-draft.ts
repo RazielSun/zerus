@@ -2,7 +2,7 @@ import { createContext, createMemo, createSignal } from "solid-js";
 import type { SessionVoice } from "../../store/voice";
 import type { MediaMessage, TranscriptItem } from "./types";
 import { mediaMessage } from "./transcript";
-import { messageTimeOf } from "../lib/dates";
+
 
 /** Scoped to one live Activity and its mounted composer. Only the native
  * composer's own preview is allowed to expose actions or local bytes. */
@@ -12,8 +12,10 @@ export function createVoiceFeed(scope: () => {handle: number; key: string; run: 
     const current = driver()?.shown();
     return current?.id && current.preview && !current.video_preview ? current : undefined;
   });
-  const draft = createMemo<MediaMessage | undefined>((previous) => {
-    const v = preview(), receipt = driver()?.receipt();
+  // Unsent clips belong to the editor. Only bridge an actual receipt
+  // until the owner's Activity snapshot takes over the same message ID.
+  const draft = createMemo<MediaMessage | undefined>(() => {
+    const receipt = driver()?.receipt();
     if (receipt && typeof receipt.id === "string" && typeof receipt.created_at === "number") {
       const current = scope();
       if (current && current.conversation === receipt.conversation_id && current.run === receipt.run_id) {
@@ -21,12 +23,6 @@ export function createVoiceFeed(scope: () => {handle: number; key: string; run: 
         return { ...media, draftKey:current.key, draftId:receipt.id };
       }
     }
-    if (!v) return;
-    if (previous?.draftId === v.id && previous.draftKey === v.key) return previous;
-    const created = new Date();
-    return { kind:"media", id:"v" + v.id, draftId:v.id, draftKey:v.key, media:"voice",
-      state:"uploading", at:messageTimeOf(created), createdAt:created.getTime()/1000,
-      durationMs:v.duration_ms ?? 0, waveform:v.waveform ?? [] };
   });
   return {
     attach(voice: SessionVoice) {

@@ -92,6 +92,8 @@ pub enum VoiceInput {
     Send,
     SaveAgain { id: String },
     Discard,
+    DiscardClip { id: String },
+    Transcribe { id: String },
     Refresh,
     ChooseProvider { index: usize },
     Confirm { ticket: u64, confirmed: bool },
@@ -120,6 +122,8 @@ impl VoiceInput {
             VoiceInput::Send => Input::Send,
             VoiceInput::SaveAgain { id } => Input::SaveAgain(id),
             VoiceInput::Discard => Input::Discard,
+            VoiceInput::DiscardClip { id } => Input::DiscardClip(id),
+            VoiceInput::Transcribe { id } => Input::Transcribe(id),
             VoiceInput::Refresh => Input::Refresh,
             VoiceInput::ChooseProvider { index } => Input::ChooseProvider(index),
             VoiceInput::Confirm { ticket, confirmed } => Input::Confirm { ticket, confirmed },
@@ -164,7 +168,9 @@ pub async fn voice_open(
     let recording_sink = Arc::clone(&recording);
     let (owner, composers) = (key.clone(), composers.inner().clone());
     let activity = app.clone();
-    let driver = VoiceDriver::start(
+    let handoff = composers.clone();
+    let alive = active.clone();
+    let driver = VoiceDriver::with_handoff(
         state.hgs.clone(),
         Arc::clone(&state.drafts),
         capture(),
@@ -196,6 +202,12 @@ pub async fn voice_open(
             let _ = frames.send(InvokeResponseBody::Raw(jpeg));
         }),
         || uuid::Uuid::new_v4().to_string(),
+        Arc::new(move |message| {
+            if !alive.load(Ordering::Acquire) {
+                return Err("The voice composer is not current.".into());
+            }
+            handoff.send_composed(message)
+        }),
     );
     let previous = state
         .drivers

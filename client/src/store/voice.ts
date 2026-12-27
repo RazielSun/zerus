@@ -14,7 +14,11 @@ export function voiceProviderLabel(provider: VoiceShown["providers"][number]) {
 }
 
 export type VoiceState = "idle" | "starting" | "recording" | "saving" | "preview" | "submitting" | "uncertain";
+export interface VoiceClip { id: string; waveform: number[]; duration_ms: number; transcript: string; checking?: boolean }
 export interface VoiceShown {
+  clips?: VoiceClip[];
+  combined?: boolean;
+  handed?: boolean;
   key: string; id: string; state: VoiceState; recording: boolean; hint: string | null;
   /** Recording: Stop and preview keeps the recording for review (Qt's voiceStopPreview). */
   stop_preview?: boolean;
@@ -33,7 +37,7 @@ export interface VoiceShown {
 export type VoiceAsk = { kind: "direct_audio"; host: string; account: string; model: string; warning: string; ticket: number } | { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
 export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "finish_recording" | "send" | "discard" | "refresh" }
   | { kind: "countdown_elapsed"; ticket: number }
-  | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
+  | { kind: "save_again" | "discard_clip" | "transcribe"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
   | { kind: "inserted"; token: number; inserted: "refused" };
 export type VoiceOut = { kind: "shown"; shown: VoiceShown } | { kind: "level"; rms: number; peak: number }
@@ -93,6 +97,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   const input = async (command: VoiceInput) => {
     if (closed || !context || !opened) return;
     if (command.kind === "stop" || command.kind === "discard" || command.kind === "refresh"
+        || command.kind === "discard_clip" || command.kind === "transcribe"
         || command.kind === "choose_provider" || (command.kind === "playing" && command.playing)) clearTimer();
     const target = context;
     try {
@@ -110,7 +115,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     }
   };
   const stopCountdown = () => {
-    if (shown()?.countdown != null) void input({ kind:"stop", forget_send:false });
+    if (sendDeadline() && shown()?.countdown != null) void input({ kind:"stop", forget_send:false });
   };
   const arm = (next: VoiceShown) => {
     clearTimer();

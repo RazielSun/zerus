@@ -18,12 +18,15 @@
 //! The draft key is `voice-message-draft\n{session key}`.
 //!
 //! Reference: `tray/src/speech/SpeechComposer.cpp`, `SpeechClient.cpp`.
+mod composition;
 use crate::actions::Exit;
 use crate::attachments::{Attachment, Draft};
 use crate::drafts::StoredDraft;
 use crate::voice::{self, MAX_PCM_BYTES};
 use crate::ComputerId;
 use base64::Engine;
+pub use composition::{ClipView, Composed, Handoff};
+use composition::{Composition, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -227,7 +230,14 @@ pub enum Call {
         payload: Value,
     },
     /// `hgs speech --json` on this computer.
-    Speech { payload: Value },
+    Speech {
+        payload: Value,
+    },
+    Clip {
+        host: String,
+        payload: Value,
+    },
+    Compose(Box<Composed>),
 }
 
 /// A confirmation the view asks; its answer goes back with the ticket.
@@ -327,6 +337,15 @@ pub enum Inserted {
 
 #[derive(Clone, Debug)]
 enum Pending {
+    Clip {
+        generation: u64,
+        id: String,
+    },
+    Handoff {
+        generation: u64,
+        key: String,
+        id: String,
+    },
     Load {
         generation: u64,
     },
@@ -360,6 +379,7 @@ enum Pending {
 
 #[derive(Clone, Debug)]
 enum Then {
+    Step(Step),
     Selection,
     Recorded,
     TranscriptionRequest,
@@ -413,6 +433,7 @@ struct Countdown {
 
 /// One composer's voice recording.
 pub struct VoiceComposer {
+    mix: Composition,
     state: State,
     notice: String,
     notice_kind: NoticeKind,
@@ -548,6 +569,7 @@ impl VoiceComposer {
     /// A composer; `ids` gives fresh lower-case UUIDs.
     pub fn new(ids: impl FnMut() -> String + Send + 'static) -> VoiceComposer {
         VoiceComposer {
+            mix: Composition::default(),
             state: State::Idle,
             notice: String::new(),
             notice_kind: NoticeKind::General,
@@ -602,6 +624,15 @@ impl VoiceComposer {
 
     /// A Play request can only read this exact saved recording, never live capture.
     pub fn preview(&self, id: &str) -> Option<Preview> {
+        if matches!(self.state, State::Preview | State::Uncertain) {
+            if let Some(clip) = self.mix.earlier.iter().find(|c| c.view.id == id) {
+                return Some(Preview {
+                    id: id.to_owned(),
+                    pcm: clip.wav[44..].to_vec(),
+                    video: vec![],
+                });
+            }
+        }
         (matches!(self.state, State::Preview | State::Uncertain)
             && !id.is_empty()
             && self.id == id
@@ -648,6 +679,7 @@ impl VoiceComposer {
     }
 
     fn clear_recording(&mut self) {
+        self.mix = Composition::default();
         self.countdown = None;
         self.pcm.clear();
         self.waveform.clear();
@@ -670,6 +702,13 @@ impl VoiceComposer {
         input_visible: bool,
         preferences: Preferences,
     ) -> Vec<Effect> {
+        if self
+            .countdown
+            .as_ref()
+            .is_some_and(|send| current.draft_revision != send.target.draft_revision)
+        {
+            self.countdown = None;
+        }
         if self.countdown.as_ref().is_some_and(|send| {
             !current.available
                 || !current.same_conversation(&send.target)
@@ -798,13 +837,24 @@ impl VoiceComposer {
             .get("submitted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if !self.restore_clips(&meta, &draft.draft.attachments) {
+            self.clear_recording();
+            self.loading = true;
+            self.notice = INVALID_SAVED.into();
+            return self.take();
+        }
         self.state = if submitted {
             State::Uncertain
         } else {
             State::Preview
         };
         if submitted {
-            self.notice = INTERRUPTED.into();
+            self.notice = if self.mix.handed {
+                composition::UNCONFIRMED
+            } else {
+                INTERRUPTED
+            }
+            .into();
         }
         self.load_profiles();
         self.take()
@@ -953,6 +1003,7 @@ impl VoiceComposer {
         // Direct audio is scoped to one live session. It must never become
         // a machine-wide speech preference or handle draft transcription.
         if !self.target.draft_only
+            && !self.combined()
             && reply
                 .get("features")
                 .and_then(Value::as_array)
@@ -1041,12 +1092,20 @@ impl VoiceComposer {
     /// recording to its provider.
     pub fn choose_provider(&mut self, index: usize) -> Vec<Effect> {
         self.countdown = None;
-        if !self.rejection.is_empty() || index >= self.providers.len() {
+        if !matches!(
+            self.state,
+            State::Preview | State::Idle | State::Recording | State::Starting
+        ) || !self.rejection.is_empty()
+            || index >= self.providers.len()
+        {
             return Vec::new();
         }
         self.current_provider = Some(index);
         let profile = self.providers[index].profile.clone();
         if !profile.is_empty() {
+            if profile != self.selected_profile {
+                self.mix.jobs.clear();
+            }
             self.selected_profile = profile.clone();
             self.profile_bound = true;
             self.profile_error.clear();
@@ -1114,7 +1173,11 @@ impl VoiceComposer {
         form.insert("transcript".into(), json!(self.transcript));
         form.insert(
             "submitted".into(),
-            json!(matches!(self.state, State::Submitting | State::Uncertain)),
+            json!(
+                self.mix.handed
+                    || (self.mix.active.is_none()
+                        && matches!(self.state, State::Submitting | State::Uncertain))
+            ),
         );
         form.insert("rejection".into(), Value::Object(self.rejection.clone()));
         form.insert(
@@ -1133,6 +1196,7 @@ impl VoiceComposer {
             attachments.push(attachment("video.mp4", "video/mp4", self.video.clone()));
             form.insert("video".into(), Value::Object(self.video_meta.clone()));
         }
+        self.persist_clips(&mut form, &mut attachments);
         StoredDraft {
             draft: Draft {
                 attachments,
@@ -1202,8 +1266,9 @@ impl VoiceComposer {
     fn start(&mut self) {
         self.sync();
         let target = self.current.clone();
+        let append = self.can_append();
         if self.loading
-            || self.state != State::Idle
+            || (self.state != State::Idle && !append)
             || !target.available
             || !target.can_record()
             || !self.input_visible
@@ -1211,11 +1276,17 @@ impl VoiceComposer {
             return;
         }
         self.effects.push(Effect::PauseMessages);
+        if append {
+            self.park();
+        }
         self.video.clear();
         self.video_meta.clear();
-        self.capture_video = !target.draft_only && self.preferences.video_mode;
+        self.capture_video = !append && !target.draft_only && self.preferences.video_mode;
         self.after_recording = AfterRecording::Preview;
-        self.preview_before_send = target.draft_only || self.preferences.preview_before_send;
+        self.preview_before_send = append
+            || (!self.capture_video && target.draft_revision.is_some())
+            || target.draft_only
+            || self.preferences.preview_before_send;
         self.target = target;
         self.transcript.clear();
         self.insertion_armed = false;
@@ -1223,7 +1294,9 @@ impl VoiceComposer {
         self.notice_kind = NoticeKind::General;
         self.state = State::Starting;
         self.generation += 1;
-        self.reset_profiles();
+        if !append {
+            self.reset_profiles();
+        }
         self.effects.push(Effect::Record {
             video: self.capture_video,
             microphone: self.preferences.microphone.clone(),
@@ -1271,7 +1344,7 @@ impl VoiceComposer {
             self.generation += 1;
             self.effects.push(Effect::CancelRecorder);
             self.after_recording = AfterRecording::Preview;
-            self.state = State::Idle;
+            self.restore_previous();
             return;
         }
         if self.state != State::Recording {
@@ -1360,7 +1433,7 @@ impl VoiceComposer {
 
     fn fail(&mut self, error: &str, kind: NoticeKind) {
         self.after_recording = AfterRecording::Preview;
-        self.state = State::Idle;
+        self.restore_previous();
         error.clone_into(&mut self.notice);
         self.notice_kind = kind;
     }
@@ -1368,6 +1441,9 @@ impl VoiceComposer {
     /// Send voice (or Transcribe / Add to draft): sends the saved recording
     /// once; a cold cache asks first.
     pub fn send(&mut self) -> Vec<Effect> {
+        if self.mix.handed {
+            return Vec::new();
+        }
         if self.state == State::Uncertain {
             self.check();
         } else {
@@ -1421,6 +1497,10 @@ impl VoiceComposer {
             return;
         }
         let direct = direct_profile(&chosen);
+        if self.combined() && (direct || !self.rejection.is_empty()) {
+            self.notice = composition::CHOOSE.into();
+            return;
+        }
         if direct || !self.current.warning.is_empty() {
             self.tokens += 1;
             let ticket = self.tokens;
@@ -1429,7 +1509,7 @@ impl VoiceComposer {
                 (
                     self.generation,
                     self.id.clone(),
-                    self.target.clone(),
+                    self.current.clone(),
                     chosen,
                 ),
             );
@@ -1469,6 +1549,7 @@ impl VoiceComposer {
             || !self.target.same_conversation(&target)
             || !self.current.available
             || !self.current.same_conversation(&target)
+            || self.current.draft_revision != target.draft_revision
             || self.selected_profile() != chosen
         {
             return self.take();
@@ -1506,7 +1587,11 @@ impl VoiceComposer {
             && self.current.available
             && self.selected_profile() == send.chosen
         {
-            self.submit(send.chosen);
+            if self.combined() {
+                self.begin_clips(None);
+            } else {
+                self.submit(send.chosen);
+            }
         }
         self.take()
     }
@@ -1565,7 +1650,11 @@ impl VoiceComposer {
             if self.state == State::Uncertain {
                 self.draft_polls = 0;
                 self.state = State::Submitting;
-                self.draft_request(false);
+                if self.mix.active.is_some() {
+                    self.request_clip(false);
+                } else {
+                    self.draft_request(false);
+                }
             }
             return;
         }
@@ -1599,6 +1688,16 @@ impl VoiceComposer {
     /// Discard (Cancel message for an uncertain send): asks before deleting
     /// a saved recording.
     pub fn discard(&mut self) -> Vec<Effect> {
+        self.discard_clip(self.id.clone())
+    }
+
+    pub fn discard_clip(&mut self, id: String) -> Vec<Effect> {
+        if id != self.id
+            && !(self.state == State::Preview
+                && self.mix.earlier.iter().any(|clip| clip.view.id == id))
+        {
+            return vec![];
+        }
         self.countdown = None;
         if self.state == State::Recording {
             self.after_recording = AfterRecording::AskDiscard;
@@ -1608,7 +1707,7 @@ impl VoiceComposer {
         if matches!(self.state, State::Submitting | State::Saving) {
             return Vec::new();
         }
-        if self.state == State::Uncertain && !self.target.draft_only {
+        if self.state == State::Uncertain && !self.target.draft_only && !self.mix.handed {
             let mut payload = self.identity("cancel");
             payload.insert("message_id".into(), json!(self.id));
             self.state = State::Submitting;
@@ -1620,17 +1719,16 @@ impl VoiceComposer {
             let ticket = self.tokens;
             self.asks.insert(
                 ticket,
-                (
-                    self.generation,
-                    self.id.clone(),
-                    self.target.clone(),
-                    Map::new(),
-                ),
+                (self.generation, id, self.target.clone(), Map::new()),
             );
             self.effects.push(Effect::Ask(Ask::Discard {
                 session: self.target.session.clone(),
                 ticket,
             }));
+            return self.take();
+        }
+        if !self.mix.earlier.is_empty() {
+            self.stop();
             return self.take();
         }
         self.generation += 1;
@@ -1653,14 +1751,19 @@ impl VoiceComposer {
         let Some((generation, id, target, _)) = self.asks.remove(&ticket) else {
             return Vec::new();
         };
-        let dictation_check = self.target.draft_only && self.state == State::Uncertain;
+        let dictation_check =
+            (self.target.draft_only || self.mix.handed) && self.state == State::Uncertain;
         if !confirmed
             || generation != self.generation
-            || id != self.id
+            || (id != self.id && !self.mix.earlier.iter().any(|c| c.view.id == id))
             || !self.target.same_conversation(&target)
             || (self.state != State::Preview && !dictation_check)
         {
             return Vec::new();
+        }
+        if !self.mix.earlier.is_empty() && !self.mix.handed {
+            self.remove_clip(id);
+            return self.take();
         }
         if self.target.draft_only {
             self.generation += 1;
@@ -1697,6 +1800,7 @@ impl VoiceComposer {
             return Vec::new();
         }
         match then {
+            Then::Step(step) => self.step_saved(step, ok),
             Then::Selection => {
                 if !ok {
                     self.notice = SAVE_SELECTION_FAILED.into();
@@ -1709,7 +1813,7 @@ impl VoiceComposer {
                     self.notice = SAVE_RECORDING_FAILED.into();
                 }
                 match after {
-                    AfterRecording::Send if ok => self.send_now(),
+                    AfterRecording::Send if ok && !self.combined() => self.send_now(),
                     AfterRecording::AskDiscard => return self.discard(),
                     _ => {}
                 }
@@ -1813,6 +1917,14 @@ impl VoiceComposer {
         reply: Result<Map<String, Value>, String>,
     ) -> Vec<Effect> {
         match self.pending.remove(&token) {
+            Some(Pending::Clip { generation, id }) if generation == self.generation => {
+                self.clip_answer(&id, reply)
+            }
+            Some(Pending::Handoff {
+                generation,
+                key,
+                id,
+            }) => self.handoff_answer(generation, key, id, reply),
             Some(Pending::Profiles {
                 generation,
                 request,
@@ -2126,7 +2238,11 @@ impl VoiceComposer {
     pub fn poll(&mut self, token: u64) -> Vec<Effect> {
         if let Some(Pending::Poll { generation }) = self.pending.remove(&token) {
             if generation == self.generation && self.state == State::Submitting {
-                self.draft_request(false);
+                if self.mix.active.is_some() {
+                    self.request_clip(false);
+                } else {
+                    self.draft_request(false);
+                }
             }
         }
         self.take()
@@ -2219,6 +2335,12 @@ fn preview_waveform(pcm: &[u8]) -> Vec<u8> {
 /// What the voice controls show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
+    #[serde(default)]
+    pub clips: Vec<ClipView>,
+    #[serde(default)]
+    pub combined: bool,
+    #[serde(default)]
+    pub handed: bool,
     pub key: String,
     pub id: String,
     pub state: State,
@@ -2285,6 +2407,9 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
     let selected = c.selected_profile();
     let (notice_kind, notice_detail) = c.notice();
     Shown {
+        clips: c.clips(),
+        combined: c.combined(),
+        handed: c.mix.handed,
         key: current.key.clone(),
         id: c.id.clone(),
         state: c.state,
@@ -2304,7 +2429,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         video_preview: c.capture_video && (c.state == State::Starting || recording || preview),
         voice_enabled: !c.loading
             && (recording
-                || (c.state == State::Idle
+                || ((c.state == State::Idle || c.can_append())
                     && current.available
                     && current.can_record()
                     && c.input_visible)),
@@ -2422,11 +2547,12 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             }
         }
         .into(),
-        send_enabled: c.state == State::Uncertain
+        send_enabled: (!c.mix.handed && c.state == State::Uncertain)
             || (c.state == State::Preview
                 && c.countdown.is_none()
                 && current.available
                 && current.same_conversation(&c.target)
+                && (!c.combined() || (!direct_profile(&selected) && c.rejection.is_empty()))
                 && ((current.draft_only && !c.transcript.is_empty()) || !selected.is_empty())
                 && (c.video.is_empty() || c.video_supported)),
         notice_visible: !notice_detail.is_empty(),
@@ -2484,6 +2610,8 @@ pub fn run_call(
             payload,
         } => (host.as_str(), Some(session.as_str()), payload),
         Call::Speech { payload } => ("", None, payload),
+        Call::Clip { host, payload } => (host.as_str(), None, payload),
+        Call::Compose(_) => return Err("Missing composer.".into()),
     };
     if session.is_some_and(str::is_empty) {
         return Err("Choose a conversation before sending voice.".into());

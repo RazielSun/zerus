@@ -21,6 +21,8 @@ export const recordingHint = (shown: VoiceShown) => shown.voice_icon === "send"
 export function VoiceToolbar(props: { voice: SessionVoice }) {
   const shown = () => props.voice.shown();
   const recording = () => shown()?.state === "recording";
+  const append = () => shown()?.state === "preview" && !shown()?.video_preview;
+  const isVideo = () => !append() && video();
   const notice = () => !!shown()?.notice_visible && !shown()?.recording && (!shown()?.preview || shown()?.video_preview);
   const stopPreview = () => !!shown()?.stop_preview && shown()?.voice_icon !== "stop";
   const captureControls = () => stopPreview() || !!shown()?.cancel_visible;
@@ -29,9 +31,10 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
   // change. The composer owns the driver, preview and pending decisions.
   const retained = () => recording() || notice() || captureControls() || shown()?.state === "starting" || shown()?.state === "saving";
   const title = () => recording() ? recordingHint(shown()!)
-    : props.voice.error() || (video() && support()?.available === false ? support()?.reason : undefined)
+    : append() && (shown()?.clips?.length ?? 0) >= 5 ? tr("Up to five recordings per message.")
+    : props.voice.error() || (isVideo() && support()?.available === false ? support()?.reason : undefined)
     || (shown()?.voice_enabled === false ? shown()?.voice_detail : undefined)
-    || (video() ? tr("Click to start a video recording.") : tr("Click to start a voice recording."));
+    || (append() ? tr("Record another") : isVideo() ? tr("Click to start a video recording.") : tr("Click to start a voice recording."));
   const label = () => {
     const current = shown();
     if (current?.state === "recording" && current.duration_ms != null) {
@@ -40,20 +43,20 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
       return current.voice_icon === "send" ? tr("Finish %1",time) : tr("Stop %1",time);
     }
     return recording() || current?.state === "starting" || current?.state === "saving"
-      ? current?.voice_label : video() ? tr("Video") : tr("Voice");
+      ? current?.voice_label : append() ? tr("Record another") : video() ? tr("Video") : tr("Voice");
   };
   const modeLabel = () => video() ? tr("Switch to voice recording") : tr("Switch to video recording");
   return <Show when={enabled() || retained()}>
-    <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice() }}
+    <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice(), append:append() }}
       title={notice() ? shown()?.notice_detail : title()} aria-label={notice() ? shown()?.notice_label : label()}
       aria-haspopup={notice() ? "dialog" : undefined}
-      disabled={!notice() && (changingMode() || !shown()?.voice_enabled || (!recording() && video() && support()?.available === false))}
-      onClick={() => { if (notice()) props.voice.openNotice(); else if (recording()) void props.voice.input({kind:"finish_recording"}); else if (enabled()) void props.voice.input({kind:"press"}); }}>
-      <Icon name={notice() ? "circle-alert" : recording() ? icon(shown()?.voice_icon ?? "stop") : video() ? "video" : "mic"} size={13} />
+      disabled={!notice() && (changingMode() || !shown()?.voice_enabled || (!recording() && isVideo() && support()?.available === false))}
+      onClick={() => { if (notice()) props.voice.openNotice(); else if (recording()) void props.voice.input({kind:"finish_recording"}); else if (enabled()) { if (append()) props.voice.stopCountdown(); void props.voice.input({kind:"press"}); } }}>
+      <Icon name={notice() ? "circle-alert" : recording() ? icon(shown()?.voice_icon ?? "stop") : isVideo() ? "video" : "mic"} size={13} />
       <span class="rec-label ell">{notice() ? shown()?.notice_label : label()}</span>
     </button>
     <Show when={captureControls()} fallback={
-      <button type="button" class="tchip icon" disabled={changingMode() || !shown()?.mode_enabled || recording()}
+      <button type="button" hidden={append()} class="tchip icon" disabled={changingMode() || !shown()?.mode_enabled || recording()}
         aria-label={modeLabel()} title={modeLabel()}
         onClick={() => void switchMode(() => props.voice.input({ kind:"update", input_visible:true }))}>
         <Icon name={video() ? "mic" : "video"} size={13}/>
@@ -188,11 +191,12 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
   createEffect(() => { if (voice.permission()) void bridge.voicePermission().then(setPermission); });
   const title = () => kind() === "permission" ? tr("Microphone access") : kind() === "notice" ? tr("Voice message")
     : voice.ask()?.kind === "discard" ? tr("Discard voice recording?") : voice.ask()?.kind === "direct_audio" ? tr("Send audio directly to Codex?") : tr("Continue with a cold cache?");
+  const shownHanded = () => voice.shown()?.handed;
   const body = () => {
     const ask = voice.ask();
     return kind() === "permission" ? permission()?.text : kind() === "notice" ? voice.notice()
       : ask?.kind === "direct_audio" ? [tr("Send the recording to %1 on %2 using %3? Codex may keep the audio in later requests. A transcript may be unavailable.", ask.model, ask.host || tr("This computer"), ask.account), ask.warning].filter(Boolean).join("\n\n")
-      : ask?.kind === "discard" ? tr("Delete the saved, unsent voice recording for %1?", ask.session) : ask?.warning;
+      : ask?.kind === "discard" ? shownHanded() ? tr("Discard the saved recordings? This will not cancel a message already sent.") : tr("Delete the saved, unsent voice recording for %1?", ask.session) : ask?.warning;
   };
   return <dialog class="dlg" ref={dialog} role="alertdialog" aria-labelledby="voice-dialog-title" style={{ width: "520px" }}
     onCancel={(event) => { event.preventDefault(); cancel(); }} onClose={() => { cancel(); if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true }); }}>
@@ -202,7 +206,7 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
       <Show when={kind() === "notice"}><button type="button" class="btn primary" data-initial onClick={() => voice.closeNotice()}>{tr("Close")}</button></Show>
       <Show when={kind() === "notice" && canRetry()}><button type="button" class="btn" onClick={retry}>{tr("Retry recording")}</button></Show>
       <Show when={kind() === "permission"} fallback={<Show when={kind() === "ask"}>
-        <button type="button" class={voice.ask()?.kind === "discard" ? "btn solid-danger" : "btn"} onClick={() => voice.confirm(true)}>{voice.ask()?.kind === "discard" ? tr("Discard recording") : voice.ask()?.kind === "direct_audio" ? tr("Send audio") : tr("Send with full context")}</button>
+        <button type="button" class={voice.ask()?.kind === "discard" ? "btn solid-danger" : "btn"} onClick={() => voice.confirm(true)}>{voice.ask()?.kind === "discard" ? shownHanded() ? tr("Discard recordings") : tr("Discard recording") : voice.ask()?.kind === "direct_audio" ? tr("Send audio") : tr("Send with full context")}</button>
         <button type="button" class="btn primary" data-initial onClick={cancel}>{voice.ask()?.kind === "discard" ? tr("Keep draft") : tr("Cancel")}</button>
       </Show>}>
         <Show when={permission()?.can_open}><button type="button" class="btn" onClick={() => {

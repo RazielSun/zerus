@@ -1445,3 +1445,203 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
         "run_id":first.run,"conversation_id":"","first_session_id":id(53)}})));
     assert_eq!(d.composer.state(), State::Uncertain);
 }
+
+fn second_clip(driver: &mut Driver) -> StoredDraft {
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    driver.composer.started();
+    assert_eq!(driver.shown().voice_icon, "stop");
+    driver.composer.finish_recording();
+    let effects = driver.composer.recorded(pcm(1), None);
+    driver.take(effects);
+    let stored = driver.save(true);
+    assert!(driver.shown().countdown.is_none());
+    assert_eq!(driver.shown().clips.len(), 2);
+    stored
+}
+
+#[test]
+fn restored_recording_is_editable_and_append_failure_preserves_the_original() {
+    let mut driver = preview();
+    let first = driver.shown().id;
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    driver.composer.failed(Failure::PermissionDenied, "no mic");
+    assert_eq!(driver.shown().state, State::Preview);
+    assert_eq!(driver.composer.preview(&first).unwrap().pcm, pcm(3));
+    let stored = second_clip(&mut driver);
+    let second = driver.shown().id;
+    let mut loaded = Driver::with_draft(target(), preferences(), Some(stored));
+    loaded.profiles(providers());
+    loaded.save(true);
+    assert_eq!(loaded.composer.preview(&first).unwrap().pcm, pcm(3));
+    assert_eq!(loaded.composer.preview(&second).unwrap().pcm, pcm(1));
+    let effects = loaded.composer.discard_clip(first.clone());
+    loaded.take(effects);
+    let Ask::Discard { ticket, .. } = loaded.asks.pop_front().unwrap() else {
+        panic!()
+    };
+    let effects = loaded.composer.discard_confirmed(ticket, true);
+    loaded.take(effects);
+    let saved = loaded.save(true);
+    assert_eq!(saved.draft.attachments.len(), 1);
+    assert!(loaded.composer.preview(&first).is_none());
+    assert_eq!(loaded.shown().clips[0].id, second);
+}
+
+#[test]
+fn edits_cancel_countdown_and_only_one_complete_request_can_follow_both_transcripts() {
+    let mut driver = preview();
+    let effects = driver.composer.send();
+    driver.take(effects);
+    let ticket = driver.shown().countdown.unwrap();
+    let current = Target {
+        draft_revision: Some(4),
+        ..target()
+    };
+    driver.composer.update(current.clone(), true, preferences());
+    assert!(driver.shown().countdown.is_none());
+    assert!(driver
+        .composer
+        .countdown_elapsed(ticket, elapsed())
+        .is_empty());
+    assert!(driver.calls.is_empty());
+    second_clip(&mut driver);
+    driver.composer.send();
+    driver.expire();
+    for (index, transcript) in ["First", "Second"].iter().enumerate() {
+        let stored = driver.save(true);
+        assert_eq!(stored.form_state["submitted"], false);
+        let (token, Call::Clip { payload, .. }) = driver.call() else {
+            panic!()
+        };
+        assert_eq!(payload["action"], "draft_submit");
+        assert_eq!(payload["profile_revision"], 3);
+        assert_eq!(
+            payload["audio"],
+            voice::audio(&pcm(if index == 0 { 3 } else { 1 }))
+        );
+        assert!(driver.calls.is_empty());
+        driver.answer(token,Ok(json!({"schema":1,"state":"completed","text":transcript,"job_id":payload["request_id"]})));
+        driver.save(true);
+    }
+    assert!(driver.calls.is_empty());
+    let saved = driver.save(true);
+    assert_eq!(saved.form_state["combined_handoff"], true);
+    let (token, Call::Compose(message)) = driver.call() else {
+        panic!()
+    };
+    assert_eq!(message.target, current);
+    assert_eq!(message.recordings.len(), 2);
+    assert_eq!(message.recordings[0].1, "First");
+    assert_eq!(message.recordings[1].1, "Second");
+    assert_eq!(&*message.recordings[1].0.bytes, voice::wav(&pcm(1)));
+    assert!(driver.composer.send().is_empty());
+    let mut restored = Driver::with_draft(target(), preferences(), Some(saved));
+    assert_eq!(restored.shown().state, State::Uncertain);
+    assert!(restored.composer.send().is_empty());
+    driver.answer(token, Ok(json!({"accepted":true})));
+    assert!(driver.save(true).draft.attachments.is_empty());
+    assert!(driver.shown().clips.is_empty());
+    assert!(driver.calls.is_empty());
+}
+
+#[test]
+fn ambiguous_speech_job_recovers_by_status_without_reupload_or_partial_delivery() {
+    let mut driver = preview();
+    second_clip(&mut driver);
+    driver.composer.send();
+    driver.expire();
+    let checkpoint = driver.save(true);
+    let (token, Call::Clip { payload, .. }) = driver.call() else {
+        panic!()
+    };
+    driver.answer(token, Err("no receipt".into()));
+    assert_eq!(driver.shown().state, State::Preview);
+    assert!(driver.calls.is_empty());
+    let mut restored = Driver::with_draft(target(), preferences(), Some(checkpoint));
+    restored.profiles(providers());
+    restored.save(true);
+    let id = restored.shown().clips[0].id.clone();
+    let effects = restored.composer.transcribe(id);
+    restored.take(effects);
+    let (
+        token,
+        Call::Clip {
+            payload: status, ..
+        },
+    ) = restored.call()
+    else {
+        panic!()
+    };
+    assert_eq!(status["action"], "draft_status");
+    assert_eq!(status["job_id"], payload["request_id"]);
+    assert!(status.get("audio").is_none());
+    restored.answer(
+        token,
+        Ok(json!({"schema":1,"state":"completed","job_id":status["job_id"],"text":"first"})),
+    );
+    restored.save(true);
+    assert!(restored.calls.is_empty());
+    assert_eq!(restored.shown().clips[0].transcript, "first");
+    restored.composer.send();
+    restored.expire();
+    restored.save(true);
+    let (token, Call::Clip { payload, .. }) = restored.call() else {
+        panic!()
+    };
+    assert_eq!(payload["audio"], voice::audio(&pcm(1)));
+    restored.answer(
+        token,
+        Ok(json!({"schema":1,"state":"failed","job_id":payload["request_id"]})),
+    );
+    let kept = restored.save(true);
+    assert_eq!(kept.draft.attachments.len(), 2);
+    assert_eq!(restored.shown().clips[0].transcript, "first");
+    assert!(restored.calls.is_empty());
+    assert!(restored.shown().notice_visible);
+}
+
+#[test]
+fn voice_with_existing_files_or_text_never_auto_sends() {
+    let mut driver = Driver::new(
+        Target {
+            draft_revision: Some(1),
+            ..target()
+        },
+        preferences(),
+    );
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    driver.composer.started();
+    assert_eq!(driver.shown().voice_icon, "stop");
+    driver.composer.finish_recording();
+    let effects = driver.composer.recorded(pcm(2), None);
+    driver.take(effects);
+    driver.save(true);
+    assert!(driver.shown().combined && driver.shown().countdown.is_none());
+    driver.composer.send();
+    driver.expire();
+    driver.save(true);
+    let (token, Call::Clip { payload, .. }) = driver.call() else {
+        panic!()
+    };
+    driver.composer.update(
+        Target {
+            draft_revision: Some(2),
+            ..target()
+        },
+        true,
+        preferences(),
+    );
+    driver.answer(
+        token,
+        Ok(json!({"schema":1,"state":"completed","text":"words","job_id":payload["request_id"]})),
+    );
+    driver.save(true);
+    assert_eq!(driver.shown().state, State::Preview);
+    assert!(driver.calls.is_empty() && driver.saves.is_empty());
+}

@@ -124,6 +124,8 @@ pub enum Input {
     Send,
     SaveAgain(String),
     Discard,
+    DiscardClip(String),
+    Transcribe(String),
     Refresh,
     ChooseProvider(usize),
     Confirm {
@@ -172,6 +174,26 @@ impl VoiceDriver {
         frames: Box<dyn Fn(Vec<u8>) + Send>,
         ids: impl FnMut() -> String + Send + 'static,
     ) -> VoiceDriver {
+        Self::with_handoff(
+            hgs,
+            drafts,
+            capture,
+            sink,
+            frames,
+            ids,
+            Arc::new(|_| Err("Missing composer.".into())),
+        )
+    }
+
+    pub fn with_handoff(
+        hgs: PathBuf,
+        drafts: Arc<DraftStore>,
+        capture: Box<dyn Capture>,
+        sink: Box<dyn Fn(Out) + Send>,
+        frames: Box<dyn Fn(Vec<u8>) + Send>,
+        ids: impl FnMut() -> String + Send + 'static,
+        handoff: crate::voice_composer::Handoff,
+    ) -> VoiceDriver {
         let (inbox, messages) = mpsc::channel();
         let feed = inbox.clone();
         let slot = Arc::new(FrameSlot::default());
@@ -184,6 +206,7 @@ impl VoiceDriver {
             .spawn(move || {
                 Loop {
                     composer: VoiceComposer::new(ids),
+                    handoff,
                     hgs,
                     drafts,
                     capture,
@@ -301,6 +324,7 @@ impl FrameSlot {
 }
 
 struct Loop {
+    handoff: crate::voice_composer::Handoff,
     composer: VoiceComposer,
     hgs: PathBuf,
     drafts: Arc<DraftStore>,
@@ -389,6 +413,8 @@ impl Loop {
                 Input::Send => composer.send(),
                 Input::SaveAgain(id) => composer.save_again(&id),
                 Input::Discard => composer.discard(),
+                Input::DiscardClip(id) => composer.discard_clip(id),
+                Input::Transcribe(id) => composer.transcribe(id),
                 Input::Refresh => composer.refresh(),
                 Input::ChooseProvider(index) => composer.choose_provider(index),
                 Input::Confirm { ticket, confirmed } => match self.asks.remove(&ticket) {
@@ -494,6 +520,7 @@ impl Loop {
                     });
                 }
                 Effect::Call { token, call } => {
+                    let handoff = self.handoff.clone();
                     let (feed, hgs, supported) = (
                         self.feed.clone(),
                         self.hgs.clone(),
@@ -507,7 +534,12 @@ impl Loop {
                                     .lock()
                                     .map(|known| known.clone())
                                     .unwrap_or_default();
-                                let reply = run_call(&hgs, &call, &mut known);
+                                let reply = match call {
+                                    crate::voice_composer::Call::Compose(message) => {
+                                        handoff(*message)
+                                    }
+                                    _ => run_call(&hgs, &call, &mut known),
+                                };
                                 if let Ok(mut shared) = supported.lock() {
                                     shared.extend(known);
                                 }

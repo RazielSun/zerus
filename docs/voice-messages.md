@@ -66,7 +66,7 @@ mode in **Settings > Voice input > Sending recordings** applies to new recording
 on this device. The setting preserves the existing preview preference.
 
 - **Automatically** (default) starts a three-second countdown when you finish
-  recording. No further Send click is needed.
+  a single recording in an empty editor. No further Send click is needed.
 - **After review** keeps a preview until you press **Send**. This also starts
   a three-second countdown.
 
@@ -102,10 +102,27 @@ Linux negotiates them through the desktop portal. A recording starts only
 in Zerus. Global commands require exactly one active recording or countdown.
 The preview shortcut also stops a countdown.
 
-A session audio draft appears in Activity with a player and a Send button.
-The menu holds provider selection, refresh and details. The trash button
-is visible on the draft.
-The same message takes over on host acceptance. The elapsed time describes
+A session audio draft stays beside the text in the editor, including after
+reopening the session. Use **Record another** to keep up to five clips.
+Each player has its own transcript and deletion controls. Opening a transcript
+requests recognition from the selected provider without contacting the agent.
+The menu holds provider selection, refresh and details.
+
+Adding text, files or another recording stops the countdown. Press **Send**
+or Enter to send the combined message. After the countdown Zerus obtains
+missing transcripts in recording order. An interrupted speech job is checked
+by its saved job ID. A failed transcription keeps all clips, text and files.
+Changing the editor or target invalidates the pending send. Direct audio and
+round video remain standalone modes.
+
+The desktop gives the regular guarded message queue or direct send one
+request containing the text, transcript sections, files and original WAVs.
+The 64 KiB text limit includes transcripts. The 32 files and 20 MiB combined
+limit include recordings. Activity groups the complete receipt as one message.
+Older clients can read the transcript text and open the WAV files. A receipt
+with incomplete metadata keeps the text visible.
+
+For a standalone recording, Activity shows the message on host acceptance. The elapsed time describes
 progress and never enables recovery. A missing provider requires a choice or
 refresh. When acceptance is unknown, Check queries the original request.
 Retry requires a verified refusal. Unconfirmed delivery of recognized text

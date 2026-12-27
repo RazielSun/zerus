@@ -2,7 +2,7 @@ import { Show, createMemo, createSignal, createUniqueId, onCleanup, useContext }
 import { voiceDelivery } from "../../bridge";
 import { toast } from "../../store/notices";
 import { menu, now, setMenu, type MenuEntry } from "../../store/ui";
-import { directOption, voiceProviderLabel, type VoiceShown } from "../../store/voice";
+import { directOption, voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../store/voice";
 import { tr, trc } from "../../i18n";
 import { Icon } from "../lib/icons";
 import type { MediaMessage } from "./types";
@@ -12,15 +12,26 @@ import { voiceStateDetail, voiceStateLabel } from "./transcript";
 import { extensionEnabled } from "../../extensions/registry";
 
 function choices(v: VoiceShown) {
-  return v.providers.filter(option => {
+  return (v.providers ?? []).filter(option => {
     const profile = option.profile as { profile_id?: string; machine_id?: string } | null;
-    return directOption(option.profile) || (profile?.machine_id && profile.profile_id);
+    return (!v.combined && directOption(option.profile)) || (profile?.machine_id && profile.profile_id);
   });
+}
+
+function voiceNotice(detail: string) {
+  switch (detail) {
+    case "Choose a transcription provider for a combined message.": return tr("Choose a transcription provider for a combined message.");
+    case "Could not transcribe the recording. The whole draft is still here.": return tr("Could not transcribe the recording. The whole draft is still here.");
+    case "Transcription is unconfirmed. Check the recording again before sending.": return tr("Transcription is unconfirmed. Check the recording again before sending.");
+    case "The draft or session changed. Review the message and send again.": return tr("The draft or session changed. Review the message and send again.");
+    default: return detail;
+  }
 }
 
 /** Never grant retry or infer a failed provider from an elapsed timer. */
 export function draftStatus(v: VoiceShown) {
   if (v.countdown != null) return { icon:"clock", label:tr("Scheduled to send"), action:"stop" };
+  if (v.handed && v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Delivery is unconfirmed. Check the conversation before discarding the saved recordings.") };
   if (v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Audio receipt unconfirmed"), action:"check" };
   if (v.state === "submitting") return { icon:"arrow-up", label:tr("Sending recording…") };
   if (v.state === "saving") return { icon:"clock", label:tr("Saving recording…") };
@@ -28,12 +39,12 @@ export function draftStatus(v: VoiceShown) {
   if (v.needs_save) return { icon:"circle-alert", tone:"error", label:tr("Could not save recording"), action:"save" };
   if (v.checking_providers) return { icon:"clock", label:tr("Checking speech services…") };
   if (v.retry_authorized) return { icon:"circle-alert", tone:"error", label:tr("Recording not accepted"), action:v.send_enabled ? "retry" : "refresh" };
-  if (v.provider_tooltip || v.provider == null || v.review_provider) {
+  if (v.provider_tooltip || v.provider == null || v.review_provider || (v.combined && directOption(v.providers?.[v.provider]?.profile))) {
     if (v.provider_enabled && choices(v).length) return { icon:"circle-alert", tone:"review", label:tr("Choose a voice provider"), action:"choose" };
     return { icon:"circle-alert", tone:"error", label:tr("No speech service available"), action:"refresh" };
   }
   if (v.notice_visible && v.notice_detail && !v.review_provider) {
-    return { icon:"circle-alert", tone:"error", label:v.notice_detail, action:v.send_enabled ? "send" : undefined };
+    return { icon:"circle-alert", tone:"error", label:voiceNotice(v.notice_detail), action:v.send_enabled ? "send" : undefined };
   }
   return { icon:"mic", label:tr("Voice draft"), action:v.send_enabled ? "send" : undefined };
 }
@@ -51,9 +62,9 @@ interface Player {
   toggle(): void;
 }
 
-export function voiceControls(it: MediaMessage, player: Player) {
+export function voiceControls(it: MediaMessage, player: Player, editor?: { voice: SessionVoice; send(): void }) {
   const feed = useContext(VoiceFeed);
-  const driver = () => feed?.driverFor(it);
+  const driver = () => editor?.voice ?? feed?.driverFor(it);
   const shown = () => driver()?.shown();
   const [busy, setBusy] = createSignal(false);
   const delivery = () => {
@@ -126,7 +137,8 @@ export function voiceControls(it: MediaMessage, player: Player) {
       items.push({ label:tr("Refresh providers"), icon:"refresh-cw", action:safe(() => { void voice.input({kind:"refresh"}); }) });
     if (!providersOnly && (canCancel() || (voice && v?.state === "uncertain" && v.discard_enabled))) {
       if (items.length) items.push({ separator:true });
-      items.push({ label:tr("Cancel delivery"), icon:"x", danger:true, action:safe(() => setQuestion({
+      if (v?.handed && voice) items.push({label:tr("Discard recordings"),icon:"trash",danger:true,action:safe(() => void voice.input({kind:"discard"}))});
+      else items.push({ label:tr("Cancel delivery"), icon:"x", danger:true, action:safe(() => setQuestion({
         text:tr("Cancel delivery of this voice message? The recording will stay in Activity."),
         confirm:safe(() => { if (voice) void voice.input({kind:"discard"}); else void check(true); }),
       })) });
@@ -146,7 +158,7 @@ export function voiceControls(it: MediaMessage, player: Player) {
     else if (act() === "choose") actions(button,true);
     else if (act() === "save") void voice.input({kind:"save_again", id:v.id});
     else if (act() === "refresh") { if (v.refresh_enabled) void voice.input({kind:"refresh"}); }
-    else if (["check","send","retry"].includes(act() ?? "") && v.send_enabled) void voice.input({kind:"send"});
+    else if (["check","send","retry"].includes(act() ?? "") && v.send_enabled) { if (editor) editor.send(); else void voice.input({kind:"send"}); }
   };
   const dialog = () => <Show when={question()}>{ask =>
     <dialog class="dlg" role="alertdialog" aria-label={tr("Voice message")} onClose={() => setQuestion(undefined)}
@@ -160,8 +172,12 @@ export function voiceControls(it: MediaMessage, player: Player) {
       </div>
     </dialog>
   }</Show>;
+  const more = () => <Show when={shown()?.countdown == null && (it.media === "voice" || it.error || canCancel())}>
+    <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
+      onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
+  </Show>;
   const head = () => <>
-    <Show when={shown()?.countdown == null}>
+    <Show when={shown()?.countdown == null && (!editor || status().tone)}>
       <span class="vm-state" data-state={shown()?.state ?? it.state} classList={{issue:!!status().tone, review:status().tone==="review"}}
         role="img" aria-label={status().label} title={title()}>
         <Icon name={status().icon} size={15}/>
@@ -169,18 +185,15 @@ export function voiceControls(it: MediaMessage, player: Player) {
         <Show when={status().tone}><span class="vm-warning" role="status">{status().label}</span></Show>
       </span>
     </Show>
-    <Show when={shown()?.countdown == null && (it.media === "voice" || it.error || canCancel())}>
-      <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
-        onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
-    </Show>
-    <Show when={shown()?.state === "preview" && shown()?.discard_enabled}>
+    {!editor && more()}
+    <Show when={!editor && shown()?.state === "preview" && shown()?.discard_enabled}>
       <button type="button" class="icon-btn vm-trash" title={tr("Delete draft")} aria-label={tr("Delete draft")}
         onClick={() => void driver()?.input({kind:"discard"})}><Icon name="trash" size={16}/></button>
     </Show>
   </>;
   const countdownId = createUniqueId();
   const primary = () => <Show when={act()}>{action=>
-    <button type="button" class="btn small vm-action" classList={{primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
+    <button type="button" class="btn small vm-action" classList={{"cmp-send":!!editor,primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
       aria-describedby={action()==="stop" ? countdownId : undefined}
       disabled={busy() || (action()==="refresh" ? !shown()?.refresh_enabled : ["check","send","retry"].includes(action()) && !shown()?.send_enabled)}
       title={action()==="stop" ? tr("Stop sending and keep the recording") : undefined}
@@ -194,5 +207,5 @@ export function voiceControls(it: MediaMessage, player: Player) {
       </Show>
     </button>
   }</Show>;
-  return { driver, shown, head, primary, action:act, dialog };
+  return { driver, shown, head, primary, action:act, dialog, more };
 }

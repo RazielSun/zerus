@@ -2073,12 +2073,17 @@ immediately to its right switches voice/video mode without starting capture;
 it is unavailable during capture or review. Under **Settings > Voice input >
 Sending recordings**, choose **Automatically** to send three seconds after
 finishing or **After review** to keep a preview until you click **Send**.
-Every send includes a three-second countdown before audio leaves the device.
+Every voice send includes a three-second countdown. Opening a transcript can
+send audio to the selected speech provider before you send the message.
 **Stop**, Escape or playing the draft during that countdown keeps it for review.
 During recording, Space follows the selected mode and Escape keeps a preview.
 The trash button asks before deleting. Keeping the draft cancels the send.
-This device's setting applies from the next recording. Audio recordings
-are limited to two minutes and remain separate from the typed draft. Capture
+This device's setting applies from the next recording. A single recording
+can send automatically. Type, attach a file or choose **Record another**
+to keep the recordings in the editor and stop the countdown. Combine up to
+five recordings of two minutes each with text and files. **Send** or Enter
+sends the whole draft together once all transcripts are ready. The original
+WAV files count towards the message attachment limit. Capture
 opens the local microphone without waiting for speech computers or providers.
 Provider discovery runs in the background. If it fails, the recording remains
 available for playback; refresh providers in the preview before sending.

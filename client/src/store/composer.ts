@@ -638,6 +638,13 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       if (!locked() && view()) changed();
     },
     flush, flushForExit,
+    async prepareVoice() {
+      const current = handle(), value = text();
+      if (current === undefined || !await flush()) return false;
+      const settled = await Promise.allSettled([...edits]);
+      return current === handle() && text() === value && !dirty && !editFailures.has(current)
+        && settled.every(edit => edit.status === "fulfilled");
+    },
     attachFiles: () => exclusive((h) => { const s = ordered(); return port.pick(h, s.start, s.end); }),
     /** Qt's canAttachFiles: the session takes attachments and nothing locks the composer. */
     canAttach: () => !!view()?.attachments_available && !locked(),
