@@ -21,6 +21,7 @@ use std::process::{Command, Output, Stdio};
 
 // HGS_CLIENT is the last client to attach, including to a plain tmux
 // session. Only creation and run markers identify managed sessions.
+const CLIENT_FORMAT: &str = "#{client_session}\t#{client_tty}";
 const LIST_FORMAT: &str = concat!(
     "#{session_name}\t#{session_attached}\t#{session_created}\t#{session_id}\t#{HGS_LAUNCH_ID}",
     "\t#{pid}\t#{?HGS_SESSION,1,#{?@hgs_run,1,0}}\t#{session_windows}\t#{window_panes}",
@@ -521,6 +522,47 @@ pub(in crate::state) fn input_state_using(
 
 }
 
+fn watch_lists<'a>(output: &'a str, fence: &str) -> Option<(&'a str, &'a str)> {
+    let line = format!("{fence}\n");
+    let body = output.strip_suffix(&line)?;
+    let (clients, rows) = body.split_once(&line)?;
+    if (!clients.is_empty() && !clients.ends_with('\n')) || !rows.ends_with('\n')
+        || clients.contains(fence) || rows.contains(fence)
+    {
+        return None;
+    }
+    Some((clients, rows))
+}
+
+fn decode_listing(clients: &str, rows: &str) -> Listing {
+    let clients = clients
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(session, tty)| ClientRow {
+            session: session.into(),
+            terminal: tty.into(),
+        })
+        .collect();
+    let sessions = rows
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let mut row = SessionRow {
+                discovery: None,
+                name: fields.next().unwrap_or_default().into(),
+                attached: fields.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
+                created: fields.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
+                id: fields.next().unwrap_or_default().into(),
+                launch_id: fields.next().unwrap_or_default().into(),
+            };
+            row.discovery = discovery(&row, fields);
+            row
+        })
+        .collect();
+    Listing { clients, sessions }
+}
+
 impl TerminalBackend for Tmux {
     fn server_running(&self) -> bool {
         platform::silent("tmux", &["list-sessions"])
@@ -541,7 +583,7 @@ impl TerminalBackend for Tmux {
     fn listing(&self) -> Result<Listing> {
         let clients = platform::capture(
             "tmux",
-            &["list-clients", "-F", "#{client_session}\t#{client_tty}"],
+            &["list-clients", "-F", CLIENT_FORMAT],
         )
         .unwrap_or_default();
         let rows = platform::capture(
@@ -553,33 +595,23 @@ impl TerminalBackend for Tmux {
             ],
         )
         .unwrap_or_default();
-        let clients = clients
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(session, tty)| ClientRow {
-                session: session.into(),
-                terminal: tty.into(),
-            })
-            .collect();
-        let sessions = rows
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(|line| {
-                let mut fields = line.split('\t');
-                let mut row = SessionRow {
-                    discovery: None,
-                    name: fields.next().unwrap_or_default().into(),
-                    attached: fields.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
-                    created: fields.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
-                    id: fields.next().unwrap_or_default().into(),
-                    launch_id: fields.next().unwrap_or_default().into(),
-                };
-                row.discovery = discovery(&row, fields);
-                row
-            })
-            .collect();
         // tmux reports a failed listing as no sessions, as hgs always has.
-        Ok(Listing { clients, sessions })
+        Ok(decode_listing(&clients, &rows))
+    }
+    fn watch_listing(&self) -> Result<Listing> {
+        // Keep the command order and formats of listing(). In particular,
+        // zero clients is valid. Require both fences even in this case.
+        let fence = uuid::Uuid::new_v4().to_string();
+        let reply = platform::capture("tmux", &[
+            "list-clients", "-F", CLIENT_FORMAT,
+            ";", "display-message", "-p", &fence,
+            ";", "list-sessions", "-F", LIST_FORMAT,
+            ";", "display-message", "-p", &fence,
+        ]);
+        match reply.as_deref().and_then(|output| watch_lists(output, &fence)) {
+            Some((clients, rows)) => Ok(decode_listing(clients, rows)),
+            None => self.listing(),
+        }
     }
     fn last_client_input(&self, name: &str) -> Option<Option<f64>> {
         let target = format!("={name}");
@@ -1123,6 +1155,38 @@ impl TerminalBackend for Tmux {
 mod tests {
     use super::super::PaneField::*;
     use super::*;
+
+    #[test]
+    fn watch_listing_keeps_each_client_and_the_complete_session_format() {
+        let rows = "one\t2\t101\t$3\tlaunch\t44\t1\t1\t1\tbash\t-\ntwo\t0\t102\t$4\t\t44\t0\t1\t1\tbash\t-\n";
+        for clients in ["", "one\t/dev/ttys001\none\t/dev/ttys002\n"] {
+            let output = format!("{clients}fence\n{rows}fence\n");
+            let parts = watch_lists(&output, "fence").unwrap();
+            assert_eq!(parts, (clients, rows));
+            let listing = decode_listing(parts.0, parts.1);
+            assert_eq!(listing.clients.len(), clients.lines().count());
+            if !clients.is_empty() {
+                assert_eq!(listing.clients[1].session, "one");
+                assert_eq!(listing.clients[1].terminal, "/dev/ttys002");
+            }
+            assert_eq!(listing.sessions.len(), 2);
+            assert_eq!(listing.sessions[0].attached, 2);
+            assert_eq!(listing.sessions[0].launch_id, "launch");
+            assert_eq!(listing.sessions[1].id, "$4");
+            assert_eq!(listing.sessions[1].discovery.as_ref().unwrap()["id"], "44:4:102");
+        }
+    }
+
+    #[test]
+    fn watch_listing_rejects_missing_partial_or_repeated_boundaries() {
+        for output in [
+            "", "one\n", "mark\none\n", "mark\nmark\n", "partialmark\none\nmark\n",
+            "mark\nonemark\n", "mark\none\nmark\nmark\n", "mark\none\nmark\ntrailing",
+            "one\tmark\nmark\ntwo\nmark\n",
+        ] {
+            assert!(watch_lists(output, "mark").is_none(), "{output:?}");
+        }
+    }
 
     #[test]
     fn discovered_program_depends_on_the_only_pane_never_on_the_session_name() {

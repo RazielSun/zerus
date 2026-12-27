@@ -262,16 +262,15 @@ fn structure(sessions: &[Value], ids: &BTreeMap<String, String>, snapshot: &Snap
 }
 
 /// The terminal's rows and session IDs, as a listing starts from them.
-fn terminal() -> Result<(Vec<Value>, BTreeMap<String, String>)> {
-    let listing = backend::current().listing()?;
-    Ok((listed_rows(&listing), listed_ids(&listing)))
+fn terminal(listing: backend::Listing) -> (Vec<Value>, BTreeMap<String, String>) {
+    (listed_rows(&listing), listed_ids(&listing))
 }
 
 /// The terminal's structure now. A listing that starts later sees this one or
 /// a newer one, so taking it first never hides a change.
 pub(crate) fn structure_now() -> Result<u64> {
     local_sessions()?;
-    let (sessions, ids) = terminal()?;
+    let (sessions, ids) = terminal(backend::current().listing()?);
     let (snapshot, names) = live_sessions()?;
     Ok(structure(&sessions, &ids, &snapshot, &names))
 }
@@ -295,7 +294,9 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     if !root().exists() {
         return Ok(None);
     }
-    let (sessions, ids) = terminal()?;
+    // Only batch for requested live rows. Empty-server probes should
+    // never pay for an unsupported or failed combined request.
+    let (sessions, ids) = terminal(backend::current().watch_listing()?);
     // As in a listing: the panes and the bindings are read under the lock, so
     // a rename is seen before it began or after it finished (zerus-gd02).
     let (snapshot, mut names, mut records, wait) = {
@@ -478,7 +479,7 @@ fn work(mut value: Value) -> Value {
 /// no hook. It takes no lock; what it finds only asks for rows that do.
 pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
     local_sessions()?;
-    let (sessions, ids) = terminal()?;
+    let (sessions, ids) = terminal(backend::current().listing()?);
     let (snapshot, names) = live_sessions()?;
     let mut sample = processes::WorkSample::watch();
     let mut stale = Vec::new();

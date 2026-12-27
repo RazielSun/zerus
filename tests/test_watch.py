@@ -416,6 +416,25 @@ class WatchStream(unittest.TestCase):
                 self.assert_listing_row(self.stream, row, self.listed_row())
         self.assertEqual(self.stream.close(), 0)
 
+    def test_watch_retries_both_terminal_lists_when_the_shim_truncates_a_batch(self):
+        self.stream, *_ = self.start()
+        script = (self.bin / 'tmux').read_text()
+        self.script('tmux', script.replace('exec ', '''if [ "$1" = list-clients ]; then
+    if [ "$4" = ";" ]; then
+        touch "$INPUT_FIXTURE/combined"
+        printf 'unexpected\\t/dev/fake\\n'
+        exit 0
+    fi
+    if [ -f "$INPUT_FIXTURE/combined" ]; then touch "$INPUT_FIXTURE/separate"; fi
+fi
+exec '''))
+        self.record.update(prompt='After truncated batch', last_event_at=time.time())
+        self.write_record()
+        row = self.upserted(lambda row: row.get('prompt') == 'After truncated batch', timeout=8)
+        self.assertTrue((self.root / 'separate').is_file())
+        self.assert_listing_row(self.stream, row, self.listed_row())
+        self.assertEqual(self.stream.close(), 0)
+
     def test_a_session_killed_in_tmux_is_noticed_without_any_file_change(self):
         self.stream, *_ = self.start()
         self.tmux('kill-session', '-t', '=' + self.name)

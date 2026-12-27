@@ -1194,6 +1194,10 @@ def main():
                            XDG_STATE_HOME=str(root / ".local/state"), XDG_RUNTIME_DIR=str(root),
                            TMPDIR=tempfile.tempdir)
         if sys.platform == "linux":
+            if args.gui:
+                # Both the canonical guard and the legacy socket must stay
+                # private even when the regular desktop is already running.
+                fixture.env.update(TMPDIR=str(root), ZERUS_CLIENT_GUARD_ROOT=str(root / "guard"))
             fixture.env.update(GDK_BACKEND="x11", ZERUS_CLIENT_HEADLESS="1", NO_AT_BRIDGE="1",
                                DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(root / "absent-bus"))
         (root / "state").mkdir(mode=0o700, exist_ok=True)

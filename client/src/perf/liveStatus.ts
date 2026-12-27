@@ -46,19 +46,23 @@ export function observeLiveStatus(label: string) {
         const box = el?.getBoundingClientRect();
         const bounds = el?.closest(".sp-scroll")?.getBoundingClientRect();
         const selected = selectedKey() === key;
-        const visible = (!parsed[3] || selected) && session && el && box && bounds && !document.hidden &&
-          el.classList.contains("k-" + badgeKind(session)) &&
+        const inView = box && bounds &&
           box.width > 0 && box.height > 0 && box.top >= Math.max(0, bounds.top) &&
           box.bottom <= Math.min(innerHeight, bounds.bottom) &&
-          box.left >= Math.max(0, bounds.left) && box.right <= Math.min(innerWidth, bounds.right) &&
-          getComputedStyle(el).visibility === "visible" &&
-          el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+          box.left >= Math.max(0, bounds.left) && box.right <= Math.min(innerWidth, bounds.right);
+        const matches = el && session && el.classList.contains("k-" + badgeKind(session));
+        const shown = el && inView && getComputedStyle(el).visibility === "visible";
+        const hit = el && shown && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        const visible = (!parsed[3] || selected) && !document.hidden && matches && hit;
         if (visible && first !== undefined) {
           report({ seq, status, selected, batch, applied, first, frame: Date.now(), rows: catalog.order.length });
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;
           requestAnimationFrame(() => check(time));
-        } else report({ seq, status, timeout: true, badge: !!el, hidden: document.hidden });
+        } else report({
+          seq, status, timeout: true, badge: !!el, hidden: document.hidden, selected,
+          matches: !!matches, inView: !!inView, shown: !!shown, hit: !!hit,
+        });
       };
       requestAnimationFrame(() => check());
     });
