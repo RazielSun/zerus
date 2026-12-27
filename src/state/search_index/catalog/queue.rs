@@ -125,6 +125,7 @@ impl Store {
             progress.ingestion.stopped = true;
             return Ok(progress);
         }
+        self.verify_step_state(state)?;
         self.catalog_schema()?;
         if self.capacity_replay_page().map_err(|e| e.to_string())? {
             progress.ingestion.stopped = true;
@@ -135,9 +136,45 @@ impl Store {
         self.index.connection().execute("UPDATE catalog_queue SET done=0,skipped=0,identity=NULL WHERE id IN(SELECT id FROM (SELECT id,done,skipped,identity FROM catalog_queue WHERE reader_version<? ORDER BY reader_version,id LIMIT 32) WHERE done<>0 OR skipped<>0 OR identity IS NOT NULL)", [metadata_cache::VERSION]).map_err(|e| e.to_string())?;
         progress.pruned_paths = self.prune_catalog(budget, cancel)?;
         self.cleanup()?;
+        // A queue page owns a single write transaction. Keep the metadata
+        // reader's separate connection setup outside the writer lock.
         let mut reader = metadata::Reader::cached(state);
+        let owned = self.begin_step()?;
+        let result = self.consume_page(
+            state,
+            budget,
+            cancel,
+            metadata_only,
+            &mut reader,
+            &mut progress,
+        );
+        if owned && result.is_err() {
+            // A statement error may leave a partially written page, or SQLite
+            // may already have rolled back the entire transaction.
+            self.step = false;
+            let db = self.index.connection();
+            if !db.is_autocommit() {
+                db.execute_batch("ROLLBACK").map_err(|e| e.to_string())?;
+            }
+        } else {
+            self.end_step(owned)?;
+        }
+        result?;
+        Ok(progress)
+    }
+
+    fn consume_page(
+        &mut self,
+        state: &Path,
+        budget: &Budget,
+        cancel: &AtomicBool,
+        metadata_only: bool,
+        reader: &mut metadata::Reader,
+        progress: &mut CatchupProgress,
+    ) -> Result<()> {
+        let started = Instant::now();
         if !metadata_only {
-            self.sweep(state, budget, &mut progress.ingestion, cancel, &mut reader)?;
+            self.sweep(state, budget, &mut progress.ingestion, cancel, reader)?;
         }
         let last:i64=self.index.connection().query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='queue_cursor'),0)",[],|r|r.get(0)).map_err(|e|e.to_string())?;
         let mut rows = self.queue_page(if metadata_only { 0 } else { last }, metadata_only)?;
@@ -149,52 +186,49 @@ impl Store {
         } else {
             self.prioritize_revisit(&mut rows)?
         };
-        // Metadata preparation publishes only one bounded cache/identity page.
-        // Group its durable writes; history retains its per-source atomic step.
-        let batch = metadata_only && self.begin_step()?;
-        let rows_result = (|| -> Result<()> {
-            for (id, path, kind) in rows {
-                if !progress.ingestion.available(budget, cancel) {
-                    progress.ingestion.stopped = true;
-                    break;
-                }
-                // One queued source is one step transaction: its identity, index
-                // rows, input cursor, progress and queue completion commit together.
-                let owned = self.begin_step()?;
-                let row = self.consume_row(
-                    state,
-                    (id, path, kind, metadata_only),
-                    budget,
-                    cancel,
-                    &mut progress,
-                    &mut reader,
-                ).and_then(|_| {
-                    if let Some(hint) = revisit.take() {
-                        let db = self.index.connection();
-                        if hint == id {
-                            // This row jumped the queue. Restore the regular
-                            // position. Zero reserves the next turn for it,
-                            // even across a worker restart or a one-row slice.
-                            self.queue_cursor(last)?;
-                            db.execute("UPDATE meta SET value='0' WHERE key='query_revisit' AND value=?",
-                                [id.to_string()]).map_err(|e| e.to_string())?;
-                            revisit = Some(0);
-                        } else {
-                            db.execute("DELETE FROM meta WHERE key='query_revisit' AND value=?",
-                                [hint.to_string()]).map_err(|e| e.to_string())?;
-                        }
-                    }
-                    Ok(())
-                });
-                let ended = self.end_step(owned);
-                row?;
-                ended?;
+        for (id, path, kind) in rows {
+            // Group short visits but let a long history release the writer
+            // before starting another. The first source retains its normal
+            // budget even if the sweep took most of the admission interval.
+            let full = !metadata_only
+                && progress.visited_paths > 0
+                && (started.elapsed() >= Duration::from_millis(25)
+                    || progress.ingestion.bytes >= 512 << 10);
+            if full || !progress.ingestion.available(budget, cancel) {
+                progress.ingestion.stopped = true;
+                break;
             }
-            Ok(())
-        })();
-        let batch_end = self.end_step(batch);
-        rows_result?;
-        batch_end?;
+            self.step_open()?;
+            self.consume_row(
+                state,
+                (id, path, kind, metadata_only),
+                budget,
+                cancel,
+                progress,
+                reader,
+            )?;
+            if let Some(hint) = revisit.take() {
+                let db = self.index.connection();
+                if hint == id {
+                    // This row jumped the queue. Restore the regular position.
+                    // Zero reserves the next turn for it across worker restarts.
+                    self.queue_cursor(last)?;
+                    db.execute(
+                        "UPDATE meta SET value='0' WHERE key='query_revisit' AND value=?",
+                        [id.to_string()],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    revisit = Some(0);
+                } else {
+                    db.execute(
+                        "DELETE FROM meta WHERE key='query_revisit' AND value=?",
+                        [hint.to_string()],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        self.step_open()?;
         let catalog = self.catalog_status()?;
         let coverage = self.index.status().map_err(|e| e.to_string())?;
         let ready = catalog["discovery"] == "complete"
@@ -206,8 +240,7 @@ impl Store {
             && coverage.pending_sources == 0
             && coverage.unavailable_sources == 0
             && !coverage.evicted;
-        self.index.catalog_ready(ready).map_err(|e| e.to_string())?;
-        Ok(progress)
+        self.index.catalog_ready(ready).map_err(|e| e.to_string())
     }
 
     fn consume_row(
@@ -290,7 +323,9 @@ impl Store {
         self.index
             .connection()
             .execute(
-                "UPDATE catalog_queue SET identity=?,source=?,updated=?,skipped=0,reader_version=? WHERE id=?",
+                "UPDATE catalog_queue SET identity=?1,source=?2,updated=?3,skipped=0,reader_version=?4
+                 WHERE id=?5 AND (identity IS NOT ?1 OR source IS NOT ?2 OR updated IS NOT ?3
+                    OR skipped<>0 OR reader_version<>?4)",
                 params![
                     serde_json::to_string(&identity).map_err(|e| e.to_string())?,
                     source,
@@ -323,7 +358,18 @@ impl Store {
                 bytes: budget.bytes - progress.ingestion.bytes,
                 deadline: budget.deadline,
             };
-            let read = self.step_with_reader(state, &[identity], &remaining, cancel, reader)?;
+            // The page already swept and cleaned up once. Revalidate this
+            // source in the same transaction without another four-file sweep.
+            self.verify_step_state(state)?;
+            self.wire_roots.clear();
+            let mut read = Progress::default();
+            if read.available(&remaining, cancel) {
+                let flow = self.step_identity(
+                    state, &identity, &source, &remaining, cancel, reader, &mut read,
+                )?;
+                read.stopped |= flow == Flow::Stop;
+            }
+            read.stopped |= !read.available(&remaining, cancel);
             progress.ingestion.files += read.files;
             progress.ingestion.directory_entries += read.directory_entries;
             progress.ingestion.locator_probes += read.locator_probes;
@@ -357,7 +403,7 @@ impl Store {
         self.index
             .connection()
             .execute(
-                "UPDATE catalog_queue SET done=?,fallback=? WHERE id=?",
+                "UPDATE catalog_queue SET done=?1,fallback=?2 WHERE id=?3 AND (done<>?1 OR fallback<>?2)",
                 params![done, fallback, id],
             )
             .map_err(|e| e.to_string())?;

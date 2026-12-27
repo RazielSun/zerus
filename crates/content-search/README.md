@@ -32,6 +32,17 @@ checks its native file identity, length and timestamps (including Unix ctime).
 Replacement, deletion or in-place edits invalidate the projection. Larger
 public snapshots retain their original metadata/history limits.
 
+History ingestion shares one immediate SQLite transaction across a queue page
+of at most 16 sources. The worker checks up to four previously indexed bindings
+once per page and independently revalidates every source it ingests. After the
+first visit, it starts another source only while the page has used less than
+25 ms and 512 KiB of the ingestion byte budget. An admitted source keeps the
+remaining slice budget. Matching projections and unchanged queue fields are
+not republished. The worker commits messages, source checkpoints, queue position
+and coverage together. A failed page rolls back and resumes from the previous
+commit. Individual provider problems still have their own fallback status.
+Exact-target diagnostic steps retain their per-source commits.
+
 A census retains its native directory iterators and at most one deferred path
 between slices, under a private discovery lease. Interrupted/changing censuses
 never prove absence; a crash drops the handles and starts an incomplete pass.
@@ -72,6 +83,14 @@ archives, adds eight histories and replaces one live binding every 20 ms for
 up to five seconds. It measures public messages indexed during the writes,
 time to drain and logical worker I/O from `/proc`. Both runs must eventually
 index all 4,096 messages. Use `--seconds 0` for a quiet catalog.
+
+Use `python3 bench/search-catchup.py OLD NEW --archives 1024 --cold single`
+to measure the first pass with one short public message per archive and a
+second pass with no changes. Use `--cold empty` for empty histories. Select
+a disk-backed `TMPDIR` when measuring storage traffic. The worker's Linux
+`/proc/PID/io` counters are reported in MiB. Compare logical reads and writes
+(`rchar`, `wchar`) separately from storage I/O (`read_bytes`, `write_bytes`)
+and cancelled writes. Fixture creation is outside the measurement.
 
 The indexed fallback can remember contiguous spans of Codex rows that
 decoded without a public event. Each scan still opens the original transcript

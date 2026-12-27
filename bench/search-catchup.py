@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare bounded search workers while a single binding changes on Linux."""
+"""Compare Linux search worker I/O on a cold catalog or during binding changes."""
 
 import argparse
 from contextlib import closing
@@ -30,6 +30,41 @@ def binding(root, n, archived):
     return path, transcript
 
 
+def worker_io(worker):
+    # Keep the exited worker available for /proc accounting until wait().
+    os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
+    return {k: int(v) for k, v in (line.split(":") for line in
+            Path("/proc", str(worker.pid), "io").read_text().splitlines())}
+
+
+def cold_catalog(command, env, root, count, single):
+    for n in range(1, count + 1):
+        _, history = binding(root, n, True)
+        if single:
+            event = dict(timestamp=n, type="event_msg", payload=dict(
+                type="agent_message", id="result", message=f"Public result {n}"))
+            history.write_text(json.dumps(event) + "\n")
+    index = root / "state" / "content-search-v1"
+    database = index / "index.sqlite3"
+    for phase in ("cold", "unchanged"):
+        start = time.monotonic()
+        with subprocess.Popen(command, env=env) as worker:
+            io = worker_io(worker)
+        elapsed = time.monotonic() - start
+        if worker.returncode or json.loads((index / "worker.json").read_text())["state"] != "complete":
+            raise RuntimeError(f"Worker did not finish the {phase} pass")
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            coverage = db.execute(
+                "SELECT sources,messages,pending,unavailable FROM totals WHERE id=1").fetchone()
+            if coverage != (count, count if single else 0, 0, 0):
+                raise RuntimeError(f"Unexpected {phase} coverage {coverage}")
+        print(command[0], phase, coverage[:2], f"{elapsed:.3f}s",
+              f"database {database.stat().st_size/2**20:.2f} MiB",
+              {key: round(io[key] / 2**20, 2) for key in
+               ("rchar", "wchar", "read_bytes", "write_bytes", "cancelled_write_bytes")},
+              flush=True)
+
+
 def measure(binary, root, args):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("HGS_", "ZERUS_CLIENT_")) and k not in ("TMUX", "TMUX_PANE")}
@@ -37,6 +72,8 @@ def measure(binary, root, args):
     (state / "archives").mkdir(mode=0o700, parents=True)
     env.update(HOME=str(root), HGS_STATE_DIR=str(state), HGS_CONFIG_DIR=str(root / "config"))
     command = [binary, "__state", "content-search-worker"]
+    if args.cold:
+        return cold_catalog(command, env, root, args.archives, args.cold == "single")
     hot, _ = binding(root, 0, False)
     for n in range(1, args.archives + 1):
         binding(root, n, True)
@@ -74,10 +111,7 @@ def measure(binary, root, args):
                 temporary.replace(hot)
                 time.sleep(0.02)
             during = messages()
-            # Keep the exited worker available for /proc accounting until wait().
-            os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOWAIT)
-            io = {k: int(v) for k, v in (line.split(":") for line in
-                  Path("/proc", str(worker.pid), "io").read_text().splitlines())}
+            io = worker_io(worker)
             elapsed = time.monotonic() - start
         total = messages()
         if (worker.returncode or total != args.messages * 8
@@ -92,6 +126,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--archives", type=int, default=1200)
+    parser.add_argument("--cold", choices=("empty", "single"),
+                        help="Measure the first and unchanged passes over archives only")
     parser.add_argument("--messages", type=int, default=512)
     parser.add_argument("--seconds", type=float, default=5)
     options = parser.parse_args()

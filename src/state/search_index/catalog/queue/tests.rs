@@ -574,6 +574,149 @@ fn a_fresh_slice_resumes_a_proof_that_only_exhausted_the_previous_slice() {
     assert_eq!(returned.len(), 12);
 }
 
+fn prepared_archives(count: usize) -> (tempfile::TempDir, PathBuf, Store) {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    fs::create_dir_all(state.join("archives")).unwrap();
+    for n in 0..count {
+        let id = uuid::Uuid::new_v4().to_string();
+        let history = temp.path().join(format!("{id}.jsonl"));
+        let event = json!({"type":"event_msg","timestamp":n+1,
+            "payload":{"type":"agent_message","id":"one","message":format!("needle {n}")}});
+        fs::write(&history, format!("{event}\n")).unwrap();
+        let record = json!({"version":1,"agent":"codex","name":format!("codex/example/{n}"),
+            "run_id":format!("run-{n}"),"conversation_id":id,"archive_id":id,
+            "archived_at":n+1,"transcript":history,"updated":n+1});
+        fs::write(
+            state.join("archives").join(format!("{id}.json")),
+            record.to_string(),
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&state.join("content-search-v1")).unwrap();
+    discover(&store, &state);
+    for _ in 0..32 {
+        store
+            .prepare_metadata(&state, &budget(128), &AtomicBool::new(false))
+            .unwrap();
+        if store.catalog_status().unwrap()["decoder_pending"] == false {
+            return (temp, state, store);
+        }
+    }
+    panic!("archive headers did not converge");
+}
+
+#[test]
+fn short_histories_share_one_commit_and_one_sweep_per_queue_page() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        Arc,
+    };
+
+    let (_temp, state, mut store) = prepared_archives(24);
+    store
+        .index
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TABLE sweeps(n INTEGER);
+         CREATE TEMP TRIGGER count_sweeps AFTER INSERT ON meta WHEN NEW.key='source_sweep'
+            BEGIN INSERT INTO sweeps VALUES(1); END;
+         CREATE TEMP TRIGGER no_recache BEFORE UPDATE ON search_metadata
+            BEGIN SELECT RAISE(ABORT,'unchanged projection rewritten'); END;
+         CREATE TEMP TRIGGER no_restage BEFORE UPDATE OF identity ON catalog_queue
+            BEGIN SELECT RAISE(ABORT,'unchanged header rewritten'); END;",
+        )
+        .unwrap();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let commits = Arc::new(AtomicUsize::new(0));
+    let (observed, committed) = (writes.clone(), commits.clone());
+    store
+        .index
+        .connection_mut()
+        .update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if table == "messages" {
+                    observed.fetch_add(1, SeqCst);
+                }
+            },
+        ))
+        .unwrap();
+    store
+        .index
+        .connection_mut()
+        .commit_hook(Some(move || {
+            if writes.swap(0, SeqCst) != 0 {
+                committed.fetch_add(1, SeqCst);
+            }
+            false
+        }))
+        .unwrap();
+    for page in 1..=32 {
+        let progress = store
+            .consume(&state, &budget(128), &AtomicBool::new(false))
+            .unwrap();
+        assert!(progress.visited_paths <= 16 && progress.ingestion.files <= 32);
+        assert!(progress.ingestion.errors.is_empty());
+        assert!(commits.swap(0, SeqCst) <= 1);
+        let sweeps: usize = store
+            .index
+            .connection()
+            .query_row("SELECT count(*) FROM sweeps", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sweeps, page);
+        if totals(&store).0 == 0 {
+            assert_eq!(store.index.status().unwrap().messages, 24);
+            return;
+        }
+    }
+    panic!("archive history did not converge");
+}
+
+#[test]
+fn a_failed_queue_page_retries_from_its_last_durable_boundary() {
+    for failure in ["ABORT", "ROLLBACK"] {
+        let (_temp, state, mut store) = prepared_archives(6);
+        // Fail after the second cursor has been written. ABORT leaves the
+        // transaction open. ROLLBACK cancels it inside SQLite.
+        store
+            .index
+            .connection()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER fail_second BEFORE UPDATE OF done ON catalog_queue
+             WHEN NEW.done=1 AND (SELECT count(*) FROM input_cursors)=2
+             BEGIN SELECT RAISE({failure},'injected page failure'); END;"
+            ))
+            .unwrap();
+        let mut durable = None;
+        for _ in 0..16 {
+            let before = store.index.status().unwrap().messages;
+            if let Err(error) = store.consume(&state, &budget(128), &AtomicBool::new(false)) {
+                assert!(error.contains("injected page failure"), "{error}");
+                durable = Some(before);
+                break;
+            }
+        }
+        let before = durable.expect("second source was never visited");
+        assert!(store.index.connection().is_autocommit());
+        assert!(!store.step);
+        drop(store);
+        let mut store = Store::open(&state.join("content-search-v1")).unwrap();
+        assert_eq!(store.index.status().unwrap().messages, before);
+        assert_eq!(totals(&store).0 as u64, 6 - before);
+        let cursors: u64 = store
+            .index
+            .connection()
+            .query_row("SELECT count(*) FROM input_cursors", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cursors, before);
+        consume_until(&mut store, &state, |store| totals(store) == (0, 0));
+        assert_eq!(
+            store.index.query("needle", 100, None).unwrap().hits.len(),
+            6
+        );
+    }
+}
+
 // Every journaled commit flushes the disk several times. A queued source step
 // is one commit: its index rows never become durable without its input cursor,
 // source row and queue completion, however many bounded passes it takes.
@@ -695,11 +838,25 @@ fn an_interrupted_source_step_persists_nothing_and_a_new_step_commits_it_whole()
 
 #[test]
 fn a_step_that_sqlite_cancelled_refuses_further_step_writes() {
-    let (_temp, _state, mut store) = fixture(false);
+    let (_temp, state, mut store) = fixture(false);
+    let path = state.join(format!("{:x}.json", Sha256::digest(b"codex/example/search")));
+    let record = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let key = store.index.register(&record_target(&record)).unwrap();
     assert!(store.begin_step().unwrap());
     // SQLite can end the transaction itself after SQLITE_FULL, IOERR or NOMEM.
     store.index.connection().execute_batch("ROLLBACK").unwrap();
     assert!(store.step_open().is_err());
+    let event = json!({"type":"AgentMessage","source":"snapshot","at":42,"detail":"late"});
+    let result = store.put(
+        &key,
+        event,
+        "assistant",
+        &budget(128),
+        &mut Progress::default(),
+        &AtomicBool::new(false),
+    );
+    assert!(result.is_err());
+    assert_eq!(store.index.status().unwrap().messages, 0);
     // A nested step must not silently open a fresh transaction.
     assert!(store.begin_step().is_err());
     assert!(store.end_step(true).is_err());

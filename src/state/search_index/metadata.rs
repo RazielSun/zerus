@@ -15,6 +15,7 @@ struct Entry {
     len: u64,
     record: Value,
     version: String,
+    from_cache: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -134,6 +135,11 @@ impl Reader {
             return Ok(());
         };
         if let Some(entry) = self.entries.get(&path) {
+            // A matching projection was already published. A concurrent
+            // eviction is harmless and will cost a future cold read.
+            if entry.from_cache {
+                return Ok(());
+            }
             #[cfg(not(windows))]
             if metadata_cache::stamp(&entry.file)? != entry.version {
                 return Ok(());
@@ -187,6 +193,7 @@ impl Reader {
             .cache
             .as_ref()
             .and_then(|db| metadata_cache::get(db, path, &version));
+        let from_cache = cached.is_some();
         let record = if let Some(record) = cached {
             record
         } else {
@@ -269,6 +276,7 @@ impl Reader {
                 len: metadata.len(),
                 record: record.clone(),
                 version,
+                from_cache,
             },
         );
         if Instant::now() >= budget.deadline {
