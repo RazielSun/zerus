@@ -1,5 +1,6 @@
 //! Exercise the real ordering and persistence boundary with no network,
 //! keychain, hgs subprocess, renderer or live agent.
+mod collection;
 mod trusted;
 use super::*;
 use serde_json::json;
@@ -13,6 +14,9 @@ use zerus_client_core::settings::Settings;
 
 #[derive(Default)]
 struct FakeAdapter {
+    cards: RefCell<Vec<(Address, i64, collect::Card)>>,
+    deleted: RefCell<Vec<i64>>,
+    answers: RefCell<Vec<String>>,
     incoming: RefCell<Vec<Incoming>>,
     poll_offset: Cell<i64>,
     disable_on_poll: Option<Arc<AtomicU64>>,
@@ -51,9 +55,34 @@ impl Adapter for FakeAdapter {
         }
         Ok(self.incoming.borrow().clone())
     }
-    fn voice_download(&self, file: RemoteFile) -> voice::Download {
+    fn card(
+        &self,
+        chat: Address,
+        id: Option<i64>,
+        card: &collect::Card,
+    ) -> std::result::Result<i64, PostFailure> {
+        let id = id.unwrap_or(1000 + self.cards.borrow().len() as i64);
+        self.cards.borrow_mut().push((chat, id, card.clone()));
+        Ok(id)
+    }
+    fn delete_card(&self, _: Address, id: i64) -> Result<()> {
+        self.deleted.borrow_mut().push(id);
+        Ok(())
+    }
+    fn answer_button(&self, _: &str, text: &str) -> Result<()> {
+        self.answers.borrow_mut().push(text.into());
+        Ok(())
+    }
+    fn deferred_download(&self, file: RemoteFile) -> voice::Download {
         self.downloads.borrow_mut().push(file.id.clone());
-        Box::new(move || Ok(sample_file(&file.name)))
+        let failed = self.download_failed.get();
+        Box::new(move || {
+            if failed {
+                Err("File unavailable")
+            } else {
+                Ok(sample_file(&file.name))
+            }
+        })
     }
     fn download(&self, file: &RemoteFile) -> Result<Attachment> {
         self.downloads.borrow_mut().push(file.id.clone());
@@ -140,6 +169,7 @@ struct FakeHost {
     moved: Cell<bool>,
     refuse: Cell<bool>,
     denied: Cell<bool>,
+    uncertain_send: Cell<bool>,
     before_send: Cell<bool>,
     stamps: Cell<u32>,
     title: RefCell<String>,
@@ -251,6 +281,9 @@ impl Sessions for FakeHost {
         assert_eq!(s.offset, 11);
         self.attachments.borrow_mut().extend(attachments);
         self.deliveries.borrow_mut().push(text.to_owned());
+        if self.uncertain_send.get() {
+            return Err(InputFailure::Unknown(UNAVAILABLE));
+        }
         Ok(None)
     }
 }
@@ -267,6 +300,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         conversation: "conversation".into(),
     };
     let binding = Binding {
+        batches: Vec::new(),
         access: Default::default(),
         id: Identity {
             selection,
@@ -315,6 +349,8 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
     (
         temp,
         Worker {
+            downloads: Arc::new(tokio::sync::Semaphore::new(3)),
+            transfers: None,
             picker: None,
             voice_job: None,
             voice_options: Vec::new(),
@@ -351,6 +387,8 @@ fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
     Incoming {
         id,
         event: Some(Event::Message {
+            album: None,
+            photo: false,
             date: chrono::Utc::now().timestamp() + 1,
             forward: None,
             chat: Address::Group(chat),
@@ -1173,6 +1211,8 @@ fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
     Incoming {
         id: 10,
         event: Some(Event::Message {
+            album: None,
+            photo: false,
             date: chrono::Utc::now().timestamp() + 1,
             forward: None,
             actor,
@@ -1581,6 +1621,8 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let pending = |chat, message| Incoming {
         id: 10,
         event: Some(Event::Message {
+            album: None,
+            photo: false,
             date: chrono::Utc::now().timestamp() + 1,
             forward: None,
             chat,

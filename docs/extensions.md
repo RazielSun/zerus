@@ -1408,6 +1408,15 @@ time-limited selection tickets and revocation. Guest inbox items authenticate
 their grant identity along with their encrypted content. The host checks
 the grant again before processing a queued item.
 
+The native host groups Telegram updates by binding and sender grant. It
+keeps captions and media references in the encrypted inbox, authenticates
+collection membership and reserves the entire send once. The adapter handles
+album identifiers, callback queries and edits to its own status card.
+Inline actions must match the sender, topic, bot, message and active ticket.
+Each collection uses one durable desktop request and one native receipt.
+Downloads are bounded and ephemeral. A confirmation refers to acceptance
+by Zerus, before the agent finishes work.
+
 Voice notes reuse the [headless speech service](../client/core/src/voice/transcription.rs).
 The messaging adapter identifies voice notes and owns the bounded download.
 The messaging host checks the sender and destination, asks for a speech job

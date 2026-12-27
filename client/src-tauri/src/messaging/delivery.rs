@@ -21,11 +21,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let batch = self.api.as_ref().ok_or(LOCKED)?.poll(self.store.offset)?;
         self.activation.check()?;
         let mut dirty = false;
-        for update in batch {
+        let mut drained = batch.len() < 20;
+        let mut updates = batch.into_iter().peekable();
+        while let Some(update) = updates.next() {
             if update.id < self.store.offset {
                 continue;
             }
-            let mut staged = false;
+            let mut stop_after = false;
             let mut notice = None;
             let chat = match &update.event {
                 Some(Event::Message { chat, .. }) => Some(*chat),
@@ -90,21 +92,36 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     let chat = command.chat;
                     notice = self.manage(command)?.map(|value| (chat, value));
                 }
+                Some(Event::Control(c)) => {
+                    let answer = self.control(&c)?;
+                    if let Some((id, ..)) = c.callback {
+                        self.store.offset = update.id + 1;
+                        self.store.last_update = now;
+                        self.persist()?;
+                        dirty = false;
+                        self.activation.check()?;
+                        let _ = self.api.as_ref().ok_or(LOCKED)?.answer_button(&id, &answer);
+                        continue;
+                    }
+                }
                 Some(Event::Message {
                     date,
                     forward,
+                    album,
+                    photo,
                     chat,
                     actor,
                     message,
                     text,
                     file,
                 }) => {
+                    let forwarded = forward.is_some();
                     if let Some((i, (grant, header))) = self
                         .store
                         .accepts(chat, actor)
                         .filter(|&i| {
-                            let link = &self.store.links[i];
-                            message > link.input_after.max(link.chat.message)
+                            let l = &self.store.links[i];
+                            message > l.input_after.max(l.chat.message)
                         })
                         .and_then(|i| {
                             self.store
@@ -112,48 +129,28 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                                 .map(|from| (i, from))
                         })
                     {
-                        // Keep a bounded private inbox while a machine or its
-                        // catalog is offline. Leave overflow on the provider.
-                        let queued: usize = self.store.links.iter().map(|l| l.inbox.len()).sum();
-                        if queued >= MAX_INBOX || text.len() > MAX_TEXT_BYTES {
+                        let series = matches!(updates.peek().and_then(|u|u.event.as_ref()),
+                            Some(Event::Message{chat:next,actor:user,date:when,..})
+                            if *next==chat && *user==actor && date.abs_diff(*when)<=1);
+                        let m = collect::Message {
+                            message,
+                            date,
+                            album,
+                            photo,
+                            forwarded,
+                            header,
+                            grant,
+                            text,
+                            file,
+                        };
+                        if !self.stage(i, m, series)? {
+                            drained = false;
                             break;
                         }
-                        let sealed = self
-                            .api
-                            .as_ref()
-                            .ok_or(LOCKED)
-                            .and_then(|api| api.inbox_key(&self.store.links[i]))
-                            .and_then(|key| {
-                                let key = key.for_grant(grant);
-                                if file.as_ref().is_some_and(|f| f.voice_seconds.is_some()) {
-                                    let consent = self
-                                        .store
-                                        .account
-                                        .as_ref()
-                                        .and_then(|a| a.voice.as_ref())
-                                        .map(|c| c.key.clone());
-                                    key.seal_voice(&voice::Note {
-                                        header,
-                                        consent,
-                                        file,
-                                        text,
-                                        reservation: None,
-                                    })
-                                } else {
-                                    key.seal_message(access::attributed(&header, text), file)
-                                }
-                            });
-                        let pending = match sealed {
-                            Ok(pending) => pending,
-                            Err(e) => {
-                                if dirty {
-                                    self.persist()?;
-                                }
-                                return Err(e);
-                            }
-                        };
-                        self.store.links[i].inbox.push_back(pending);
-                        staged = true;
+                        stop_after = self.store.links[i]
+                            .inbox
+                            .back()
+                            .is_some_and(|p| p.batch.is_none());
                     }
                 }
                 None => {}
@@ -173,15 +170,22 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     .as_ref()
                     .ok_or(LOCKED)?
                     .post(chat, text.as_str().into());
+                drained &= updates.peek().is_none();
                 break;
             }
-            if staged {
+            if stop_after {
+                drained &= updates.peek().is_none();
                 break;
             }
         }
         if self.store.account.is_none() {
             return Ok(());
         }
+        if dirty && self.store.links.iter().any(|l| !l.batches.is_empty()) {
+            self.persist()?;
+            dirty = false;
+        }
+        self.refresh_cards(drained)?;
         // One input per cycle, rotating independently of output. Keep a
         // failed preflight local to its binding, with no change of recipient.
         for _ in 0..self.store.links.len() {
@@ -208,6 +212,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if dirty {
             self.persist()?;
         }
+        self.finish_cards()?;
         // Rotate to keep one busy session from starving quieter conversations.
         for _ in 0..self.store.links.len() {
             let i = self.next % self.store.links.len();
@@ -235,68 +240,152 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     }
 
     fn receive(&mut self, i: usize) -> Result<bool> {
-        let grant = self.store.links[i]
-            .inbox
-            .front()
-            .ok_or(STATE)?
-            .grant
-            .clone();
+        let link = &self.store.links[i];
+        let active_voice = self.voice_job.as_ref().filter(|j| j.matches(link));
+        let active =
+            active_voice.and_then(|job| link.inbox.iter().position(|p| p.batch == job.batch));
+        let first = active
+            .or_else(|| {
+                link.inbox.iter().position(|p| {
+                    p.batch.as_ref().is_none_or(|id| {
+                        link.batches
+                            .iter()
+                            .any(|b| &b.id == id && b.phase == collect::Phase::Ready)
+                    })
+                })
+            })
+            .or_else(|| {
+                link.inbox.iter().position(|p| {
+                    link.batches
+                        .iter()
+                        .any(|b| Some(&b.id) == p.batch.as_ref() && b.needs_preparation())
+                })
+            });
+        let Some(first) = first else { return Ok(false) };
+        let batch = link.inbox[first].batch.clone();
+        let grant = link.inbox[first].grant.clone();
         if grant.is_some() {
             if !self.pin_access(i)? {
                 return Ok(false);
             }
             self.prune_access();
-            if self.store.links[i]
+            if !self.store.links[i]
                 .inbox
-                .front()
-                .and_then(|p| p.grant.as_ref())
-                != grant.as_ref()
+                .get(first)
+                .is_some_and(|p| p.batch == batch && p.grant == grant)
             {
                 self.persist()?;
                 return Ok(true);
             }
         }
-        let run = self.host.prepare(&self.store.links[i].id)?;
+        let link = &mut self.store.links[i];
+        let collection = batch
+            .as_ref()
+            .map(|id| {
+                link.batches
+                    .iter()
+                    .position(|b| b.id == *id && b.grant == grant)
+                    .ok_or(STATE)
+            })
+            .transpose()?;
+        let positions = if batch.is_some() {
+            link.inbox
+                .iter()
+                .enumerate()
+                .filter_map(|(j, p)| (p.batch == batch).then_some(j))
+                .collect::<Vec<_>>()
+        } else {
+            vec![first]
+        };
+        let prepared = self.host.prepare(&link.id);
+        if let Some(j) = collection {
+            link.batches[j].unavailable = prepared.is_err();
+        }
+        if prepared.is_err() && collection.is_some() {
+            return Ok(false);
+        }
+        let run = prepared?;
         self.activation.check()?;
         let request = Uuid::new_v4().to_string();
-        let link = &mut self.store.links[i];
         let key = self
             .api
             .as_ref()
             .ok_or(LOCKED)?
             .inbox_key(link)?
-            .for_grant(grant);
-        let (text, attachment) = match key.open_message(link.inbox.front().ok_or(STATE)?)? {
-            inbox::Input::Ordinary(text, file) => {
-                let api = self.api.as_ref().ok_or(LOCKED)?;
-                (
-                    text,
-                    file.as_ref().map(|file| api.download(file)).transpose(),
-                )
+            .for_grant(grant)
+            .for_batch(batch.clone());
+        let (text, attachments) = if let Some(j) = collection {
+            match self.prepare_collection(i, j, &run, &key, &positions)? {
+                collect::Prepared::Wait => return Ok(false),
+                collect::Prepared::Reject(collect::ResultKind::TooLarge) => {
+                    // A size check can fail while later album members are
+                    // still arriving. Block its tail across poll boundaries.
+                    self.store.links[i].overflow(j);
+                    self.persist()?;
+                    return Ok(true);
+                }
+                collect::Prepared::Reject(kind) => {
+                    let id = self.store.links[i].batches[j].id.clone();
+                    self.store.discard_batch(i, &id, kind);
+                    self.persist()?;
+                    return Ok(true);
+                }
+                collect::Prepared::Send(text, files) => (text, Ok(files)),
             }
-            inbox::Input::Voice(note) => match self.voice_step(i, &run, &key, note)? {
-                voice::Step::Waiting => return Ok(false),
-                voice::Step::Ready(text) => (text, Ok(None)),
-                voice::Step::Refused(error) => (String::new(), Err(error)),
-            },
+        } else {
+            match key.open_message(&link.inbox[first])? {
+                inbox::Input::Ordinary(text, file) => {
+                    let api = self.api.as_ref().ok_or(LOCKED)?;
+                    (
+                        text,
+                        file.as_ref()
+                            .map(|file| api.download(file))
+                            .transpose()
+                            .map(|f| f.into_iter().collect()),
+                    )
+                }
+                inbox::Input::Voice(note) => match self.voice_step(i, first, &run, &key, note)? {
+                    voice::Step::Waiting => return Ok(false),
+                    voice::Step::Ready(text) => (text, Ok(Vec::new())),
+                    voice::Step::Refused(error) => (String::new(), Err(error)),
+                },
+            }
         };
         self.activation.check()?;
         let link = &mut self.store.links[i];
-        let pending = link.inbox.pop_front().ok_or(STATE)?;
+        let mut pending = Vec::new();
+        for j in positions.into_iter().rev() {
+            pending.push((j, link.inbox.remove(j).ok_or(STATE)?));
+        }
+        let draft = collection.map(|j| link.batches.remove(j));
+        let card = draft.as_ref().and_then(|b| b.card);
+        let chat = link.chat.id;
         link.id.selection.run = run.clone();
         link.cursor.remember(request.clone());
         // Remove the input and reserve its exact request together. If the
         // process dies after this write, recovery must never submit it again.
         link.sending = true;
+        self.store.receipt(chat, card, collect::ResultKind::Unknown);
         self.persist()?;
+        self.activation.check()?;
         let link = &mut self.store.links[i];
-        let result = match attachment {
-            Ok(file) => {
-                self.host
-                    .deliver(&link.id, &run, &text, file.into_iter().collect(), request)
-            }
+        let result = match attachments {
+            Ok(files) => self.host.deliver(&link.id, &run, &text, files, request),
             Err(error) => Err(InputFailure::Refused(error)),
         };
+        if let Some(card) = card {
+            self.store.take_receipt(chat, card)?;
+            let kind = match &result {
+                Ok(_) => Some(collect::ResultKind::Accepted),
+                Err(InputFailure::Refused(_)) => Some(collect::ResultKind::Refused),
+                Err(InputFailure::Unknown(_)) => Some(collect::ResultKind::Unknown),
+                Err(InputFailure::NotStarted(_)) => None,
+            };
+            if let Some(kind) = kind {
+                self.store.receipt(chat, Some(card), kind);
+            }
+        }
+        let link = &mut self.store.links[i];
         link.polled = None;
         link.sending = false;
         let mut notice = None;
@@ -310,7 +399,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 None
             }
             Err(InputFailure::NotStarted(e)) => {
-                link.inbox.push_front(pending);
+                for (j, p) in pending.into_iter().rev() {
+                    link.inbox.insert(j, p)
+                }
+                if let Some(mut b) = draft {
+                    b.unavailable = true;
+                    link.batches.push(b);
+                }
                 link.cursor.requests.pop();
                 Some(e)
             }
@@ -326,7 +421,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
         };
         self.persist()?;
-        if let Some(e) = notice {
+        if let Some(e) = notice.filter(|_| card.is_none()) {
             self.activation.check()?;
             let link = &mut self.store.links[i];
             if self

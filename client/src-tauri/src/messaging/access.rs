@@ -309,6 +309,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     // A grant's random identity also authenticates its pending messages. A
     // revoke/re-add, inheritance change or manager removal cannot resurrect them.
     pub(super) fn prune_access(&mut self) {
+        let mut retired = Vec::new();
         for i in 0..self.store.links.len() {
             let keys: Vec<_> = self
                 .store
@@ -325,6 +326,18 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.voice_job = None;
             }
             link.inbox.retain(keep);
+            link.batches.retain(|b| {
+                if b.grant.as_ref().is_some_and(|key| !keys.contains(key)) {
+                    retired.push((link.chat.id, b.card));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for (chat, card) in retired {
+            self.store
+                .receipt(chat, card, collect::ResultKind::Cancelled)
         }
     }
 

@@ -23,6 +23,7 @@ export const telegram = {
       <div data-setting="telegram"><LazyBoundary><TelegramForm /></LazyBoundary></div>
     </>,
     topics: [{ label: trNoop("Bot token"), anchor: "telegram", aliases: trNoop("External Chat") },
+      { label: trNoop("Collect forwards"), anchor: "telegram", aliases: trNoop("Send collected messages") },
       { label: trNoop("Voice notes"), anchor: "telegram", aliases: trNoop("Voice provider") },
       { label: trNoop("Topic groups"), anchor: "telegram", aliases: trNoop("Automatic export") }],
   },
@@ -30,6 +31,8 @@ export const telegram = {
   groupHint: trNoop("Choose a private Telegram group without topics."),
   selectGroup: trNoop("Select Telegram Group"),
   errors: [
+    trNoop("Collection not sent. Send fewer messages and keep attachments under 20 MiB in total."),
+    trNoop("Could not confirm the Telegram collection card. Use /send or /cancel in the chat."),
     trNoop("Remove a trusted account or access list before adding another."),
     trNoop("This account already has access."),
     trNoop("Account selection expired. Choose the account again."),

@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct PendingText {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     nonce: [u8; aead::NONCE_LEN],
     sealed: Vec<u8>,
 }
@@ -23,7 +25,7 @@ pub(super) enum Input {
 
 // Include the opaque grant in the authenticated data. Removing the field
 // cannot turn a guest's pending request into a legacy owner message.
-pub(super) struct Key(aead::LessSafeKey, Option<String>);
+pub(super) struct Key(aead::LessSafeKey, Option<String>, Option<String>);
 const MAX_SEALED: usize = MAX_TEXT_BYTES + 8192;
 
 impl Key {
@@ -39,7 +41,7 @@ impl Key {
         .map_err(|_| STATE)?;
         let info: &[&[u8]] = &[b"zerus/external-chat/inbox/v1", &scope];
         let key = prk.expand(info, &aead::AES_256_GCM).map_err(|_| STATE)?;
-        Ok(Self(aead::LessSafeKey::new(key.into()), None))
+        Ok(Self(aead::LessSafeKey::new(key.into()), None, None))
     }
 
     pub fn for_grant(mut self, grant: Option<String>) -> Self {
@@ -47,8 +49,18 @@ impl Key {
         self
     }
 
-    fn aad(&self) -> aead::Aad<&[u8]> {
-        aead::Aad::from(self.1.as_deref().unwrap_or_default().as_bytes())
+    pub fn for_batch(mut self, batch: Option<String>) -> Self {
+        self.2 = batch;
+        self
+    }
+
+    fn aad(&self) -> aead::Aad<Vec<u8>> {
+        let mut bytes = self.1.as_deref().unwrap_or_default().as_bytes().to_vec();
+        if let Some(id) = &self.2 {
+            bytes.push(0);
+            bytes.extend_from_slice(id.as_bytes());
+        }
+        aead::Aad::from(bytes)
     }
 
     // Keep v1 text entries byte-for-byte compatible. The provider cannot
@@ -103,11 +115,13 @@ impl Key {
             nonce,
             sealed,
             grant: self.1.clone(),
+            batch: self.2.clone(),
         })
     }
 
     pub fn open(&self, pending: &PendingText) -> Result<String> {
         if pending.grant != self.1
+            || pending.batch != self.2
             || pending.sealed.len() > MAX_SEALED + aead::AES_256_GCM.tag_len()
         {
             return Err(STATE);

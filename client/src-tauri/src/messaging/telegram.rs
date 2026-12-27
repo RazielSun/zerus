@@ -1,6 +1,7 @@
 //! Only this adapter knows Bot API payloads, limits and links. Never surface
 //! a transport error: HTTP diagnostics can contain the token in the URL.
 mod access;
+mod cards;
 mod media;
 #[cfg(test)]
 mod transport_tests;
@@ -202,6 +203,21 @@ impl Telegram {
             .limit(2 * 1024 * 1024)
             .read_to_vec()
             .map_err(|_| PostFailure::Unknown(UNAVAILABLE))?;
+        // An edit may have succeeded before a restart or a lost response.
+        // Telegram rejects identical edits even when the desired card is visible.
+        if method == "editMessageText"
+            && status == 400
+            && serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .is_some_and(|body| {
+                    body["ok"] == false
+                        && body["description"]
+                            .as_str()
+                            .is_some_and(|d| d.starts_with("Bad Request: message is not modified"))
+                })
+        {
+            return Ok(Value::Bool(true));
+        }
         match answer(status, &bytes) {
             Err(PostFailure::Rejected(UNSUPPORTED, delay))
                 if !matches!(method, "sendPhoto" | "sendAnimation" | "sendRichMessage") =>
@@ -270,6 +286,9 @@ fn token_bot_id(token: &str) -> Option<i64> {
 }
 
 fn decode(update: &Value) -> Option<Event> {
+    if !update["callback_query"].is_null() {
+        return cards::callback(&update["callback_query"]);
+    }
     let m = &update["message"];
     let chat = &m["chat"];
     let id = chat["id"].as_i64()?;
@@ -332,6 +351,9 @@ fn decode(update: &Value) -> Option<Event> {
                 Address::Group(id)
             };
             if forward.is_none() && text.trim_start().starts_with('/') {
+                if let Some(command) = cards::command(m, address, actor) {
+                    return Some(command);
+                }
                 if let Some(command) = access::management(m, address, actor) {
                     return Some(command);
                 }
@@ -349,6 +371,11 @@ fn decode(update: &Value) -> Option<Event> {
             }
             Some(Event::Message {
                 chat: address,
+                album: m["media_group_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .map(str::to_owned),
+                photo: m["photo"].is_array(),
                 forward,
                 date: m["date"].as_i64().unwrap_or_default(),
                 message: m["message_id"].as_i64()?,
@@ -366,7 +393,7 @@ impl Telegram {
         let updates = self.call(
             "getUpdates",
             json!({"offset":offset,"limit":limit,"timeout":timeout,
-            "allowed_updates":["message"]}),
+            "allowed_updates":["message","callback_query"]}),
         )?;
         updates
             .as_array()
@@ -535,7 +562,29 @@ impl Adapter for Telegram {
         send_text(chat, part, |method, body| self.request(method, body))
     }
 
-    fn voice_download(&self, file: RemoteFile) -> super::voice::Download {
+    fn card(
+        &self,
+        chat: Address,
+        id: Option<i64>,
+        card: &super::collect::Card,
+    ) -> std::result::Result<i64, PostFailure> {
+        self.write_card(chat, id, card)
+    }
+    fn delete_card(&self, chat: Address, id: i64) -> Result<()> {
+        self.call(
+            "deleteMessage",
+            json!({"chat_id":chat.group(),"message_id":id}),
+        )
+        .map(|_| ())
+    }
+    fn answer_button(&self, id: &str, text: &str) -> Result<()> {
+        self.call(
+            "answerCallbackQuery",
+            json!({"callback_query_id":id,"text":text}),
+        )
+        .map(|_| ())
+    }
+    fn deferred_download(&self, file: RemoteFile) -> super::voice::Download {
         let api = self.clone();
         Box::new(move || api.fetch(&file))
     }

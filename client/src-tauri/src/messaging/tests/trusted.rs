@@ -132,7 +132,9 @@ fn forwarded_text_and_media_require_the_real_sender_and_survive_restart_once() {
         w.store.recover();
         w.host.changed.set(false);
         tick(&mut w, message);
-        w.tick().unwrap();
+        assert!(w.host.deliveries.borrow().is_empty());
+        w.store.links[0].batches[0].expire();
+        super::collection::settle(&mut w);
         assert_eq!(w.host.deliveries.borrow().len(), 1);
         let text = &w.host.deliveries.borrow()[0];
         assert!(text.contains("Channel title") && text.ends_with("\n> one\n> two"));
@@ -161,6 +163,7 @@ fn revoking_a_grant_cancels_pending_files_even_after_regrant_and_restart() {
         .unwrap()
         .inbox_key(&w.store.links[0])
         .unwrap()
+        .for_batch(pending.batch.clone())
         .open(&pending)
         .is_err());
     w.access(session(), Action::Remove { key }).unwrap();
@@ -188,6 +191,10 @@ fn forwarded_voice_is_quoted_after_transcription_and_revocation_cancels_speech()
         }
         w.host.speech_hold.store(false, Ordering::Release);
         finish_voice(&mut w);
+        if !revoke {
+            w.store.links[0].batches[0].expire();
+            super::collection::settle(&mut w);
+        }
         if revoke {
             assert!(w.host.deliveries.borrow().is_empty())
         } else {
@@ -279,4 +286,34 @@ fn moving_a_topic_retires_inherited_access_before_downloading_queued_files() {
     assert_eq!(w.store.accepts(chat, 8), None);
     assert_eq!(w.store.accepts(chat, 7), Some(0));
     assert!(w.api.as_ref().unwrap().downloads.borrow().is_empty());
+}
+
+#[test]
+fn revoking_one_of_two_collectors_retires_only_their_card_and_content() {
+    let (_temp, mut w) = fixture();
+    let key = add(&mut w, session, 8, false);
+    tick(&mut w, forwarded(msg(8, 8, -17)));
+    tick(&mut w, forwarded(msg(9, 7, -17)));
+    let drafts = &w.store.links[0].batches;
+    assert_eq!(drafts.len(), 2);
+    let guest_card = drafts[0].card.unwrap();
+    let owner_card = drafts[1].card.unwrap();
+    w.access(session(), Action::Remove { key }).unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(w.store.valid_collections());
+    let l = &w.store.links[0];
+    assert_eq!(l.batches.len(), 1);
+    assert_eq!(l.batches[0].card, Some(owner_card));
+    assert_eq!(l.inbox.len(), 1);
+    assert_eq!(w.store.receipts[0].card, guest_card);
+    tick(&mut w, msg(10, 7, -17));
+    w.store.links[0].batches[0].expire();
+    super::collection::settle(&mut w);
+    assert_eq!(
+        w.host.deliveries.borrow()[0]
+            .matches("private prompt")
+            .count(),
+        2
+    );
 }
