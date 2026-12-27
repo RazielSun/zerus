@@ -19,6 +19,18 @@ const USAGE: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD
                      catalog edition-seal CATALOG.json PUBLIC_KEY SEQUENCE ISSUED_AT EXPIRES_AT SIGNATURE [NEXT_KEY NEXT_SIGNATURE]\n\
                      catalog verify SIGNED.json PUBLIC_KEY_HEX\n\
                      catalog verify-target SIGNED.json NAMESPACE PUBLIC_KEY_HEX [LAST_SEQUENCE LAST_SHA256]";
+const BUILD_HELP: &str = "catalog build NAMESPACE [MANIFEST.json ...] [--withdraw OLD.json] ...
+
+Write an unsigned catalog to stdout using local manifest paths.
+List every current offer. Repeat --withdraw for each original manifest
+to retire, including earlier withdrawals. Supply at least one entry.
+
+  hgs extension catalog build ember new.json --withdraw old.json
+  hgs extension catalog build ember --withdraw old.json --withdraw new.json
+
+The second example withdraws both versions and leaves no offers.
+Check the result with hgs extension catalog check FILE.
+For official catalog submissions see hgs guide extension-submit.";
 pub const MAX_ARGS: usize = 2 + MAX_CATALOG_PACKAGES + 2 * MAX_WITHDRAWALS;
 
 use super::input::{file, read, Failure};
@@ -196,7 +208,10 @@ fn run(args: &[OsString]) -> Result<()> {
         return Err(Error::Limit.into());
     }
     let mut line = match args {
-        [arg] if arg == "--help" => USAGE.as_bytes().to_vec(),
+        [arg] if arg == "--help" || arg == "-h" => USAGE.as_bytes().to_vec(),
+        [arg, flag] if arg == "build" && (flag == "--help" || flag == "-h") => {
+            BUILD_HELP.as_bytes().to_vec()
+        }
         [arg, namespace, inputs @ ..] if arg == "build" => build(namespace, inputs)?,
         [arg, path] if arg == "check" && path == "-" => {
             let text = read(io::stdin().lock(), MAX_CATALOG_BYTES)?;

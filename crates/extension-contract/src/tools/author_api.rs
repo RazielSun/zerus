@@ -40,6 +40,50 @@ pub(super) fn limits() -> Value {
     })
 }
 
+// Manifest scope is always "selection". Describe the host's actual selection
+// here without changing the manifest, the proposal or any digest.
+fn query_usage(query: &str) -> Result<(&'static str, &'static str)> {
+    Ok(match query {
+        "overview.attention/1" => (
+            "allComputers",
+            "Counts sessions needing attention across all computers in Overview, including local Review later marks.",
+        ),
+        "overview.offline/1" => (
+            "allComputers",
+            "Counts sessions across all computers whose status data is missing or stale. Freshness depends on the computer's status feed, independent of session idle time.",
+        ),
+        "overview.active/1" => (
+            "allComputers",
+            "Counts active sessions across all computers in Overview, including sessions with local drafts.",
+        ),
+        "overview.all/1" => (
+            "allComputers",
+            "Counts all sessions known to Overview across all computers, including sessions without fresh status data.",
+        ),
+        "sessions.background/1" => (
+            "filteredSessions",
+            "Filters Sessions to show current background work within the existing machine, project and other filters.",
+        ),
+        "session.progress/1" => (
+            "selectedSession",
+            "Shows progress from the selected session's loaded plan.",
+        ),
+        "session.subagents/1" => (
+            "selectedSession",
+            "Counts subagents and their activity in the selected session.",
+        ),
+        "activity.breakdown/1" => (
+            "selectedSession",
+            "Counts events by type in the selected session's bounded, already loaded Activity window.",
+        ),
+        "activity.groups/1" => (
+            "selectedSession",
+            "Groups events in the selected session's bounded, already loaded Activity window. No fixed time range is guaranteed.",
+        ),
+        _ => return Err(super::usage()),
+    })
+}
+
 pub(super) fn describe() -> Result<Value> {
     let rules = ActivityRules {
         display: "percentage".into(),
@@ -59,9 +103,11 @@ pub(super) fn describe() -> Result<Value> {
         for entry in slot.queries {
             let grouped = entry.query == "activity.groups/1";
             let (label, sample) = synthetic_sample(entry.query, grouped.then_some(&rules))?;
+            let (coverage, data_use) = query_usage(entry.query)?;
             queries.push(json!({
                 "slot":slot.slot,"supported":slot.minor,"query":entry.query,
                 "permission":entry.permission,"since":entry.since,"label":label,
+                "coverage":coverage,"dataUse":data_use,
                 "exampleSince":if grouped {TOOL_PERCENTAGE_SINCE} else {entry.since},
                 "rules":if grouped {"required"} else {"forbidden"}, "syntheticExample":sample
             }));
@@ -123,6 +169,9 @@ pub(super) fn describe() -> Result<Value> {
             },
             "prepare":["python3","-B","tools/submit.py","../proposal.json","../listing.json"],
             "prepareFrom":"Clean trusted checkout of the catalog repository. Keep both inputs outside it.",
+            "withdraw":["python3","-B","tools/withdraw.py","PACKAGE_ID","--digest","CURRENT_DIGEST"],
+            "withdrawGuide":"WITHDRAW.md",
+            "withdrawal":"From a clean trusted catalog checkout, pin the current offered package digest. Prepare a PR withdrawing all offered versions of that ID and removing its listing. Preserve other packages.",
             "preflight":["python3","-B","catalog/review.py","--head","SHA","--actor","LOGIN","--actor-id","ID","--hgs","ABS"],
             "verify":["python3","-B","catalog/review.py","--pr","NUMBER","--hgs","ABS"],
             "trust":"Run from trusted upstream main with the proposal commit fetched. Preflight cannot grant approval.",
@@ -158,12 +207,14 @@ pub(super) fn describe() -> Result<Value> {
         "delivery":{
             "apiVersion":1,"guide":["hgs","guide","extension-delivery"],
             "prefix":["hgs","extension"],
+            "fixedArgumentOrder":true,
             "fileDigest":"digest FILE",
             "sign":"sign CATALOG --namespace NS --key PUB --sequence N --issued-at START --expires-at END --expect-sha256 SHA --signer ABS",
             "publish":"publish SIGNED DIR --namespace NS --key PUB --expect-sha256 SHA",
             "upload":"publish SIGNED --publisher ABS --namespace NS --key PUB --expect-sha256 SHA",
             "desktop":["installed","install FILE ID --digest HEX --revision R","update FILE ID --digest HEX --revision R --current OLD_HEX","enable ID --digest HEX --revision R","disable ID --digest HEX --revision R"],
             "signedInput":"Append --key PUB --expect-sha256 SHA for a numbered signed catalog instead of a manifest.",
+            "signedUpdate":"update SIGNED ID --digest HEX --revision R --current OLD_HEX --key PUB --expect-sha256 SHA",
             "pins":{"HEX":"canonical package digest","SHA":"exact input file SHA-256 including newline","PUB":"independently trusted publisher public key","R":"installed store revision"},
             "helpers":{
                 "ABS":"Owner-selected absolute executable path. Runs in its own directory with a cleared environment except Windows SystemRoot.",

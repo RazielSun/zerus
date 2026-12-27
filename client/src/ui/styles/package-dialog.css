@@ -5,7 +5,7 @@
   .pkg-dialog .pkg-grants svg { flex: none; color: var(--z-color-accent); }
   .pkg-dialog .dlg-body { padding-block: 6px 16px; }
   .pkg-dialog .pkg-required { margin-bottom: 10px; color: var(--z-color-text-2); }
-  .pkg-dialog .pkg-pick, .pkg-dialog .pkg-identity > div, .pkg-dialog .pkg-grants > div {
+  .pkg-dialog .pkg-pick, .pkg-dialog .pkg-identity > div {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -43,10 +43,10 @@
   .pkg-dialog .pkg-identity .pkg-replaces { font-weight: 550; color: var(--z-color-text); }
   .pkg-dialog .pkg-grants { margin: 12px 0 6px; }
   .pkg-dialog .pkg-grants h4 { font-size: var(--fs-sm); font-weight: 600; }
-  .pkg-dialog .pkg-grants h4:not(:first-child) { margin-top: 10px; }
-  .pkg-dialog .pkg-grants > div { margin-top: 5px; }
-  .pkg-dialog .pkg-grants > div span:first-of-type { flex: 1 1 160px; }
-  .pkg-dialog .pkg-added { color: var(--z-color-warn); font-weight: 550; font-size: var(--fs-xs); }
+  .pkg-dialog .pkg-grants section + section { margin-top: 10px; }
+  .pkg-dialog .pkg-grants ul { margin: 0; padding: 0; list-style: none; }
+  .pkg-dialog .pkg-grants li { display: flex; align-items: baseline; gap: 9px; margin-top: 5px; }
+  .pkg-dialog .pkg-added h4, .pkg-dialog .pkg-added svg { color: var(--z-color-warn); }
   .pkg-dialog .pkg-removed, .pkg-dialog .pkg-removed svg { color: var(--z-color-text-2); }
   .pkg-dialog :is(.pkg-details > details, .pkg-source, .pkg-examples) {
     color: var(--z-color-text-2);

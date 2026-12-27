@@ -1,22 +1,25 @@
 Extension authoring (hgs guide extension)
 
-Work in an empty directory. No account or network is needed. Packages select built-in
-views and cannot read messages or run code. Use fresh output paths. Try a starter first.
+Work offline in an empty directory. Packages select built-in views and cannot read
+messages or run code. Use fresh output paths.
 
   hgs extension create ember.watch inspector > starter.json
   hgs extension dev starter.json
   hgs extension validate starter.json
 
-Default starter is overview. Use background for a session list. Dev shows synthetic
-results once. Validate returns review JSON with permissions, slot APIs and digest.
+Starters include overview (default) and background. Dev shows synthetic data.
+Validate returns JSON with permissions, slot APIs and digest.
 
   hgs extension describe
   hgs extension schema --draft
 
 Expect apiVersion 1. Read sdk, queries, activity, limits, examples.first and examples.update.
-If a query is missing, describe the gap with a synthetic example in the proposal.
-Never invent queries or broaden access. To customize a package, use a draft like this.
-Save it as first.draft.json in UTF-8. Choose your own namespace before sharing.
+Read coverage and dataUse for each query. Overview totals cover all computers.
+Offline counts sessions on computers without fresh status data. Background respects
+Sessions filters. Inspector cards use the selected session.
+
+Report missing queries with a synthetic example. Never invent queries or broaden access.
+Save this UTF-8 draft as first.draft.json. Use your own namespace before sharing.
 
   {"id":"ember.watch","version":"1.0.0","contributes":[{"id":"now","query":"overview.attention/1"}]}
 

@@ -90,15 +90,15 @@ function Capabilities(props: { item: PackagePreview }) {
   return <>
     <Show when={manifest().contributes.some(c => c.slot === "overview.metric/1")}>
       <p>{tr("Overview totals for all computers")}</p>
-      <ul><For each={manifest().contributes}>{c => c.slot === "overview.metric/1" && <li>{metricLabel(c.query)}</li>}</For></ul>
+      <ul class="pkg-capabilities"><For each={manifest().contributes}>{c => c.slot === "overview.metric/1" && <li>{metricLabel(c.query)}</li>}</For></ul>
     </Show>
     <Show when={manifest().contributes.some(c => c.slot === "sessions.view/1")}>
       <p>{tr("Session views in the current selection")}</p>
-      <ul><li>{tr("Background sessions on connected computers")}</li></ul>
+      <ul class="pkg-capabilities"><li>{tr("Background sessions on connected computers")}</li></ul>
     </Show>
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
-      <ul><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
+      <ul class="pkg-capabilities"><For each={manifest().contributes}>{c => c.slot === "session.inspector/1" && <li>{inspectorLabel(c.query)}</li>}</For></ul>
       <Show when={breakdown() || rules()}>
         <p>{tr("Zerus counts up to 256 recent entries already loaded in Activity, excluding inherited entries. Only you can start a separate count of retained history on this computer.")}</p>
       </Show>
@@ -119,10 +119,22 @@ function Capabilities(props: { item: PackagePreview }) {
   </>;
 }
 
+function PermissionGroup(props: { title: string; permissions: string[]; change?: "added" | "removed" }) {
+  return <Show when={props.permissions.length}>
+    <section classList={{ "pkg-added": props.change === "added", "pkg-removed": props.change === "removed" }}>
+      <h4>{props.title}</h4>
+      <ul><For each={props.permissions}>{permission =>
+        <li><Icon name={props.change === "added" ? "plus" : props.change === "removed" ? "x" : "check"} />
+          {permissionLabel(permission)}</li>
+      }</For></ul>
+    </section>
+  </Show>;
+}
+
 function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage; origin: PackageOrigin; publisherKey?: string }) {
   const manifest = () => props.item.manifest;
   const entry = createMemo(() => reviewListing(props.item, props.origin, props.publisherKey));
-  const removed = () => props.replacing?.manifest.permissions.filter(p => !manifest().permissions.includes(p));
+  const previous = () => props.replacing?.manifest.permissions;
   return <>
     <header class="pkg-identity">
       <div>
@@ -137,24 +149,18 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
     </header>
     <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
     <PackagePreviewPanel item={props.item} />
-    <section class="pkg-grants">
-      <h4>{tr("What this package can show")}</h4>
-      <For each={manifest().permissions}>{permission =>
-        <div>
-          <Icon name="check" />
-          <span>{permissionLabel(permission)}</span>
-          <Show when={props.replacing && !props.replacing.manifest.permissions.includes(permission)}>
-            <span class="pkg-added">{tr("Added permissions")}</span>
-          </Show>
-        </div>
-      }</For>
-      <Show when={removed()?.length}>
-        <h4>{tr("Removed permissions")}</h4>
-        <For each={removed()}>{permission =>
-          <div class="pkg-removed"><Icon name="x" />{permissionLabel(permission)}</div>
-        }</For>
-      </Show>
-    </section>
+    <div class="pkg-grants">
+      <Show when={previous()} fallback={
+        <PermissionGroup title={tr("What this package can show")} permissions={manifest().permissions} />
+      }>{prior => <>
+        <PermissionGroup title={tr("Added permissions")} change="added"
+          permissions={manifest().permissions.filter(p => !prior().includes(p))} />
+        <PermissionGroup title={tr("Removed permissions")} change="removed"
+          permissions={prior().filter(p => !manifest().permissions.includes(p))} />
+        <PermissionGroup title={tr("Unchanged permissions")}
+          permissions={manifest().permissions.filter(p => prior().includes(p))} />
+      </>}</Show>
+    </div>
   </>;
 }
 

@@ -46,6 +46,23 @@ with a synthetic example. Packages can only select capabilities the host offers.
 For a separate worked example, pass `examples.first` and `examples.update`
 individually to `compose`.
 
+The manifest always says `"scope":"selection"`. Match each query to its
+`coverage` and `dataUse` in `describe` when explaining the package to users.
+Keep these discovery fields out of drafts and manifests.
+
+| Coverage | What the host uses |
+| --- | --- |
+| `allComputers` | Overview totals across all computers in the window, independent of filters in Sessions. |
+| `filteredSessions` | The current Sessions list. The Background filter respects the other filters and requires fresh status data. |
+| `selectedSession` | Already loaded data for the session shown in the inspector. Activity counts cover a bounded window without a guaranteed time range. |
+
+The two Overview totals in this example count sessions separately.
+`overview.offline/1` counts known sessions on computers without fresh status
+data. If a computer loses its connection while it has three sessions,
+those sessions contribute three to that counter. An idle session on a
+computer with fresh data contributes zero. The window can show partial
+coverage before a computer supplies its first rows.
+
 The following draft reproduces the first version in the request. Use a
 fresh directory, keep the input separate from the output and check each
 exit code before proceeding. Use `-` for one draft or manifest on stdin.
@@ -300,8 +317,8 @@ support URL. Replace them with verified details before review.
   "locales": {
     "en": {
       "name": "Shift Watch",
-      "description": "Spot sessions that need attention or lack current data in Overview.",
-      "dataUse": "Zerus shows two counts for the selected sessions."
+      "description": "See separate totals in Overview for sessions needing attention and sessions without fresh status data.",
+      "dataUse": "Zerus counts sessions across all computers in the window. Status freshness follows the computer's status feed."
     }
   },
   "license": "MIT",
@@ -346,6 +363,24 @@ A signed Zerus release carries that snapshot. Users find selected packages under
 **Settings → Extensions → Catalog**, review the installation and enable
 it separately. Existing installations never poll GitHub for new listings.
 
+### Withdraw a package
+
+Follow the [catalog withdrawal guide](https://github.com/ufna/zerus-extensions/blob/main/WITHDRAW.md).
+In a clean checkout of trusted catalog main, independently verify the
+canonical digest of the current offer and set `CURRENT_DIGEST` to it.
+Replace the example package ID.
+
+```sh
+python3 -B tools/withdraw.py ember.shift-watch --digest "$CURRENT_DIGEST"
+```
+
+Optionally supply `--actor LOGIN --actor-id ID` to check the submitting
+account and `--hgs ABS` for a trusted absolute CLI path. Check that the diff
+removes the listing, withdraws every previously offered version of this ID,
+preserves past releases and leaves unrelated packages available. Submit it
+as a separate PR for review. Existing users keep their local copy and see
+a warning when the updated catalog reaches them.
+
 ### Request a new capability
 
 In the [Zerus project](https://github.com/ufna/zerus), describe a result
@@ -359,6 +394,8 @@ publishes the new contract.
 
 For a private exchange, assemble an unsigned catalog yourself.
 The official submission tool handles this step for catalog PRs.
+Use `hgs extension catalog build --help` for examples, including a catalog
+with only withdrawals.
 
 ```sh
 hgs extension catalog build ember shift-watch-1.0.0.json > first.json
@@ -406,7 +443,10 @@ previous release and its withdrawals first. The publisher allocates edition
 numbers. A higher number alone says nothing about package versions.
 
 Run each command separately and check its exit status. Replace uppercase
-placeholders with reviewed values. Pin **the whole file**, including any
+placeholders with reviewed values. Keep the arguments in the exact order
+shown in `describe` under `delivery`. In particular, put `--expect-sha256`
+before `--signer` and `--current` before `--key` on signed updates.
+Pin **the whole file**, including any
 final newline, with the corresponding `digest` result. Keep outputs in
 fresh files. Never overwrite an input with redirected output.
 
