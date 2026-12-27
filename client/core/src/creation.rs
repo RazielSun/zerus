@@ -134,6 +134,15 @@ pub fn terminal(operation: &Value) -> bool {
     )
 }
 
+/// Setup ended after Git had started. The worktree itself stays unconfirmed.
+pub fn interrupted_worktree(operation: &Value) -> bool {
+    let request = text(operation, "worktree_interrupted");
+    canonical_uuid(request)
+        && text(operation, "worktree_id") == request
+        && !flag(operation, "worktree_done")
+        && !flag(operation, "launch_dispatched")
+}
+
 fn uuid_digits(text: &str) -> Option<&str> {
     let text = text
         .strip_prefix('{')
@@ -1283,6 +1292,13 @@ impl Creations {
         self.flights.values().any(|(_, owner)| owner == id)
     }
 
+    /// An actual status read, distinct from the short command acknowledgement.
+    pub fn checking_result(&self, id: &str) -> bool {
+        self.operations.get(id).is_some_and(|op| {
+            matches!(text(op, "state"), "unknown" | "recover") && self.in_flight(id)
+        })
+    }
+
     /// The journal's error, if it could not be read or saved.
     pub fn storage_error(&self) -> &str {
         &self.storage_error
@@ -1913,6 +1929,32 @@ impl Creations {
         placement: &mut dyn Placement,
     ) -> Vec<Effect> {
         if let Some((kind, id)) = self.take(flight) {
+            // Only the desktop worker can return this internal answer after
+            // validating the drained original. Direct CLI replies carry status.
+            let interrupted = text(&answer.data, "interrupted_worktree");
+            if matches!(kind, Kind::Create | Kind::Receipt)
+                && !answer.ok
+                && answer
+                    .data
+                    .as_object()
+                    .is_some_and(|object| object.len() == 1)
+                && canonical_uuid(interrupted)
+            {
+                let mut value = self.get(&id);
+                if text(&value, "worktree_id") == interrupted
+                    && !flag(&value, "worktree_done")
+                    && !flag(&value, "launch_dispatched")
+                {
+                    // Stop setup only. Keep the uncertain request and destination.
+                    // No worktree_done, no future fence and no Continue setup.
+                    value["worktree_interrupted"] = Value::from(interrupted);
+                    self.put(&id, value);
+                    self.stage(&id, "stopped", &answer.error);
+                    self.release(&id);
+                    self.persist(&id, After::Nothing);
+                    return self.finish();
+                }
+            }
             match kind {
                 Kind::Identity | Kind::Directory => {
                     self.directory_answer(&id, kind == Kind::Identity, answer, placement)
@@ -2199,6 +2241,11 @@ impl Creations {
         match text(&result, "status") {
             "created" if verifying => self.launch(id),
             "created" => self.prepared(id, &result, true),
+            "pending" | "running" => self.failed(
+                id,
+                "Worktree preparation has not finished. Check again later.",
+                true,
+            ),
             "failed" => {
                 let detail = result
                     .get("detail")
@@ -2388,12 +2435,15 @@ impl Creations {
         let Some(mut value) = self.operations.get(id).cloned() else {
             return;
         };
-        if self.in_flight(id) || text(&value, "state") == "bound" {
+        if self.in_flight(id) || text(&value, "state") == "bound" || interrupted_worktree(&value) {
             return;
         }
         let worktree_open = has(&value, "worktree_id") && !flag(&value, "worktree_done");
         if worktree_open && flag(&value, "worktree_receipts") {
             self.receipt(Kind::Receipt, id, "status");
+            // Unlike a clone status read, this does not change the journal.
+            // Publish the in-flight state before the reply arrives.
+            self.effects.push(Effect::Changed { id: id.into() });
         } else if worktree_open {
             self.stage(
                 id,
@@ -2436,6 +2486,7 @@ impl Creations {
         if text(&value, "state") == "bound"
             || flag(&value, "launch_dispatched")
             || flag(&value, "worktree_store_ready")
+            || interrupted_worktree(&value)
         {
             return Vec::new();
         }

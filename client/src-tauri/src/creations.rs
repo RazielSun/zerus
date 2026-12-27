@@ -210,6 +210,10 @@ pub struct CreationCard {
     worktree_receipts: bool,
     worktree_pending: bool,
     worktree_fenced: bool,
+    worktree_interrupted: bool,
+    checking_result: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree_refusal_id: Option<String>,
     worktree_recovery: bool,
@@ -223,12 +227,20 @@ pub struct CreationCard {
 
 impl CreationCard {
     fn of(id: &str, operation: &Value, can_edit: bool, local_mac: bool) -> Self {
+        let interrupted = creation::interrupted_worktree(operation);
+        let pending =
+            !text(operation, "worktree_id").is_empty() && !flag(operation, "worktree_done");
         Self {
             id: id.into(),
             launch_id: text(operation, "launch_id").into(),
             tag: text(operation, "tag").into(),
             state: text(operation, "state").into(),
-            caption: creation::caption(text(operation, "state")).into(),
+            caption: match text(operation, "state") {
+                "stopped" if interrupted => "Worktree needs review",
+                "recover" if pending => creation::caption("unknown"),
+                state => creation::caption(state),
+            }
+            .into(),
             error: text(operation, "error").into(),
             created: operation["created"].as_i64().unwrap_or_default(),
             updated: operation["updated"]
@@ -257,8 +269,10 @@ impl CreationCard {
             launch_dispatched: flag(operation, "launch_dispatched"),
             stop_requested: flag(operation, "stop_requested"),
             worktree_receipts: flag(operation, "worktree_receipts"),
-            worktree_pending: !text(operation, "worktree_id").is_empty()
-                && !flag(operation, "worktree_done"),
+            worktree_pending: pending,
+            worktree_interrupted: interrupted,
+            checking_result: false,
+            checked_at: None,
             worktree_fenced: operation["worktree_future_fence"].as_str()
                 == operation["worktree_id"].as_str()
                 && !text(operation, "worktree_id").is_empty(),
@@ -1026,12 +1040,20 @@ impl Worker {
             .collect::<BTreeSet<_>>()
         {
             if let Some(operation) = self.queue.operation(id) {
-                let card = CreationCard::of(
+                let mut card = CreationCard::of(
                     id,
                     operation,
                     self.queue.can_edit(id),
                     self.services.recovery_mac,
                 );
+                card.checking_result = self.queue.checking_result(id);
+                if let Some(previous) = cache.cards.get(id) {
+                    card.checked_at = if previous.checking_result && !card.checking_result {
+                        Some((self.services.clock)())
+                    } else {
+                        previous.checked_at.filter(|_| previous.state == card.state)
+                    };
+                }
                 cache.operations.insert(id.clone(), operation.clone());
                 cache.cards.insert(id.clone(), card);
             }
@@ -3810,6 +3832,85 @@ mod tests {
         assert_eq!(value["clone_previous"].as_array().unwrap().len(), 1);
         fake.stop(host);
     }
+    #[test]
+    fn check_recovers_an_interrupted_checkout_without_replaying_or_launching() {
+        use zerus_client_core::desktop::creation_worktree as wire;
+        let fake = Fake::new();
+        let mut services = fake.services();
+        let (release, blocked) = mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let initial = Mutex::new(None);
+        services.service_worktree = Some(Arc::new(move |id, op, fresh, create, _| {
+            if create {
+                assert!(fresh);
+                let intent = wire::Intent {
+                    scope: wire::Scope {
+                        configuration: "a".repeat(64),
+                        service_epoch: MACHINE.into(),
+                    },
+                    creation_id: id.into(),
+                    worktree_request_id: text(op, "worktree_id").into(),
+                    revision: op["revision"].as_u64().unwrap(),
+                    original: creation::effect_checkpoint(op).unwrap(),
+                };
+                *lock(&initial) = Some(intent.verify().unwrap());
+                return Some(creation::Answer {
+                    ok: false,
+                    data: Value::Null,
+                    error: "Connection lost".into(),
+                });
+            }
+            assert!(!fresh);
+            let original = lock(&initial).take().unwrap();
+            let plan = wire::Plan::from_operation(id, op).unwrap();
+            lock(&blocked).recv_timeout(Duration::from_secs(8)).unwrap();
+            let receipt = wire::Receipt {
+                binding: original.binding,
+                admission_epoch: MACHINE.into(),
+                revision: 9,
+                phase: wire::Phase::Unknown,
+                drained: true,
+                code: "worktree_result_unconfirmed".into(),
+                worktree: Some(json!({
+                    "schema":1,"request_id":plan.worktree_request_id,
+                    "fingerprint":plan.request_fingerprint().unwrap(),"effects_started":true,
+                    "status":"unconfirmed","detail":"Git was interrupted."
+                })),
+            };
+            crate::desktop_service::creation_worktree::settled(&receipt, &plan, false)
+        }));
+        let file = fake.dir.join("creations.json");
+        let host = CreationHost::new(file.clone(), services);
+        let id = admitted(&host, worktree_plan());
+        state(&host, &id, "unknown");
+        let request = operation(&host, &id)["worktree_id"].clone();
+        host.action(id.clone(), CreationAction::Check).unwrap();
+        assert!(host.view()[0].checking_result);
+        host.action(id.clone(), CreationAction::Check).unwrap();
+        release.send(()).unwrap();
+        state(&host, &id, "stopped");
+        let card = &host.view()[0];
+        assert!(card.worktree_interrupted && card.can_edit && !card.can_resume);
+        assert!(card.checked_at.is_some());
+        assert!(!card.checking_result && !card.worktree_fenced);
+        assert_eq!(card.error, "Git was interrupted.");
+        assert!(host.flush_journal_for_test());
+        fake.stop(host);
+        let host = CreationHost::new(file, fake.services());
+        state(&host, &id, "stopped");
+        for action in [
+            CreationAction::Check,
+            CreationAction::Resume,
+            CreationAction::Stop,
+        ] {
+            host.action(id.clone(), action).unwrap();
+        }
+        assert_eq!(host.plan(&id).unwrap()["worktree_id"], request);
+        assert!(host.view()[0].worktree_interrupted);
+        assert!(!launched_directly(&fake));
+        fake.stop(host);
+    }
+
     #[test]
     fn explicit_stop_of_a_service_unknown_uses_its_native_lane_without_direct_fallback() {
         let fake = Fake::new();

@@ -323,11 +323,12 @@ pub(super) fn run_git(
         }
     }
     crate::platform::git_noninteractive(&mut cmd);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     #[cfg(windows)]
     let result = crate::platform::run_bounded_admitted(
         &mut cmd,
         [65536, 65536],
-        Instant::now() + Duration::from_secs(seconds),
+        deadline,
         cancelled,
         |child| {
             if cancelled() {
@@ -337,19 +338,20 @@ pub(super) fn run_git(
         },
     );
     #[cfg(unix)]
-    let result = crate::platform::run_bounded(
-        &mut cmd,
-        [65536, 65536],
-        Instant::now() + Duration::from_secs(seconds),
-        cancelled,
-    );
+    let result = crate::platform::run_bounded(&mut cmd, [65536, 65536], deadline, cancelled);
     let (status, out, err) = result.map_err(|e| match e {
         crate::platform::RunError::Spawn(e) => format!("Cannot start Git: {e}"),
         crate::platform::RunError::Io(e) => format!("Cannot read Git result: {e}"),
         crate::platform::RunError::TooLarge => {
             "Git output exceeded the limit; inspect the destination before continuing".into()
         }
-        _ => "Git timed out; inspect the destination before continuing".into(),
+        crate::platform::RunError::Stopped if Instant::now() >= deadline => {
+            "Git timed out; inspect the destination before continuing".into()
+        }
+        crate::platform::RunError::Stopped => {
+            "Git was interrupted. Inspect the destination before continuing.".into()
+        }
+        _ => "Git did not return a result. Inspect the destination before continuing.".into(),
     })?;
     if !status.success() {
         return Err(format!(
@@ -619,6 +621,25 @@ fn execute(args: &[String], state: &Path, control: Option<&Control<'_>>) -> Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn stopping_git_before_its_deadline_does_not_report_a_timeout() {
+        let run = |seconds, stop| {
+            run_git(
+                None,
+                &[],
+                Bind::default(),
+                &["--version"],
+                seconds,
+                &|| stop,
+                #[cfg(windows)]
+                None,
+            )
+            .unwrap_err()
+        };
+        assert!(run(300, true).starts_with("Git was interrupted"));
+        assert!(run(0, false).starts_with("Git timed out"));
+    }
 
     fn owned_fixture() -> (
         PathBuf,

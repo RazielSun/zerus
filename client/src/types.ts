@@ -939,6 +939,9 @@ export interface CreationCard {
   show_pending: boolean; launch_dispatched: boolean; stop_requested: boolean; worktree_receipts: boolean;
   /** Metadata-only stop: the original UUID and its unknown past remain retained. */
   worktree_fenced?: boolean;
+  worktree_interrupted?: boolean;
+  checking_result?: boolean;
+  checked_at?: number;
   worktree_refusal_id?: string;
   worktree_pending?: boolean;
   worktree_recovery?: boolean;

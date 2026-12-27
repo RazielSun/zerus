@@ -632,6 +632,20 @@ fn a_lost_worktree_is_read_again_and_never_recreated() {
     );
     let effects = driver.creations.check(&id);
     driver.take(effects);
+    assert!(driver.creations.checking_result(&id));
+    assert!(driver.creations.check(&id).is_empty());
+    let (flight, call) = driver.call();
+    assert!(matches!(call, Call::WorktreeReceipt { ref action, .. } if action == "status"));
+    driver.answer(
+        flight,
+        ok(json!({"status":"pending","request_id":worktree})),
+    );
+    assert_eq!(driver.state(&id), "unknown");
+    assert!(!driver.creations.checking_result(&id));
+    assert!(!driver.creations.can_edit(&id));
+    assert!(!can_resume(&driver.op(&id)));
+    let effects = driver.creations.check(&id);
+    driver.take(effects);
     let (flight, call) = driver.call();
     assert!(matches!(call, Call::WorktreeReceipt { ref action, .. } if action == "status"));
     driver.answer(
