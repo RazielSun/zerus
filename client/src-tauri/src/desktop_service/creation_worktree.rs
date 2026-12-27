@@ -53,6 +53,15 @@ pub(crate) fn settled(
     plan: &wire::Plan,
     create: bool,
 ) -> Option<creation::Answer> {
+    // Keep the worker's actual diagnostic on create, Check and Stop. A raw
+    // worktrees status reply alone says nothing about service resource drain.
+    if let Some(detail) = receipt.interrupted_detail(plan) {
+        return Some(creation::Answer {
+            ok: false,
+            data: json!({"interrupted_worktree":plan.worktree_request_id}),
+            error: detail.into(),
+        });
+    }
     Some(match receipt.result(plan)? {
         Ok(data) => creation::Answer {
             ok: true,
@@ -177,6 +186,13 @@ pub(crate) fn call(
             };
             if let Some(answer) = settled(&receipt, &plan, wait) {
                 return Ok(Some(answer));
+            }
+            if !wait && !receipt.drained {
+                return Ok(Some(creation::Answer {
+                    ok: true,
+                    data: json!({"status":"pending","request_id":plan.worktree_request_id}),
+                    error: String::new(),
+                }));
             }
             if !wait || receipt.drained || Instant::now() >= until {
                 return Err(());

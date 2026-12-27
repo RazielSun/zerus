@@ -570,6 +570,16 @@ describe("repository source (NewSessionDialog.cpp 590-639)", () => {
     expect(t.choices()).toMatchObject({ predecessor: "failed-1", repository: { destination: "/workspace/fresh", name: "fresh", new_project: true, project_name: "Team project" } });
   });
 
+  it("Recreate after an interrupted checkout reviews a fresh branch at the original source", async () => {
+    const t = setup(w => { w.context = { branch: "work-fresh", own_windows_session: null, build_style: "posix",
+      remembered: { agent: "codex", accounts: {}, open_terminal: false }, swarm: "" }; });
+    const recipe = { id: "original", tag: "work-old", branch: "work-old", target: "/srv/repo", source: "/srv/repo",
+      destination: "/srv/repo-work-old", worktree_id: "old", worktree_interrupted: "old", auto: true };
+    await t.open({ agent: "codex", recipe });
+    expect(t.state()).toMatchObject({ name: "work-fresh", folderPath: "/srv/repo", autoPreferred: true });
+    expect(t.world.of("creationSubmit")).toHaveLength(0);
+  });
+
   it("a later edit of the restored destination names the project again", async () => {
     const t = setup();
     await t.open({ agent: "codex", recipe: { repository: true, url: "git@example.invalid:team/fresh.git", target: "/workspace/fresh", new_project: true, project_name: "Team project" } });

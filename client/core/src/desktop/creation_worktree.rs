@@ -520,6 +520,30 @@ impl std::fmt::Debug for Receipt {
     }
 }
 impl Receipt {
+    /// The worker has ended, but Git may have left a partial checkout. This
+    /// is diagnostic evidence only. It must never pass the result gate below.
+    pub fn interrupted_detail(&self, plan: &Plan) -> Option<&str> {
+        if self.phase != Phase::Unknown
+            || !self.drained
+            || !self.valid()
+            || !self.binding.agrees(plan)
+        {
+            return None;
+        }
+        let value = self.worktree.as_ref()?;
+        if value["schema"] != 1
+            || value["request_id"] != plan.worktree_request_id
+            || value["fingerprint"] != plan.request_fingerprint()?
+            || value["status"] != "unconfirmed"
+            || value["effects_started"] != true
+        {
+            return None;
+        }
+        value["detail"]
+            .as_str()
+            .filter(|detail| !detail.trim().is_empty())
+    }
+
     pub fn valid(&self) -> bool {
         self.binding.valid()
             && uuid(&self.admission_epoch)
@@ -966,6 +990,36 @@ mod tests {
                 "path":plan.destination,"common_dir":plan.common_dir,"branch":plan.branch,
                 "effects_started":true,"started_at":1,"finished_at":2})),
         }
+    }
+
+    #[test]
+    fn interrupted_checkout_is_diagnostic_only_after_exact_worker_drain() {
+        let verified = checkpoint().verify().unwrap();
+        let plan = &verified.plan;
+        let mut receipt = completed(&verified);
+        receipt.phase = Phase::Unknown;
+        let data = receipt.worktree.as_mut().unwrap();
+        data["status"] = json!("unconfirmed");
+        data["detail"] = json!("Git was interrupted.");
+        assert_eq!(
+            receipt.interrupted_detail(plan),
+            Some("Git was interrupted.")
+        );
+        assert!(receipt.result(plan).is_none());
+        for (field, value) in [
+            ("fingerprint", json!("b".repeat(64))),
+            ("effects_started", json!(false)),
+            ("request_id", json!(MACHINE)),
+            ("status", json!("running")),
+            ("schema", json!(2)),
+            ("detail", json!("")),
+        ] {
+            let mut other = receipt.clone();
+            other.worktree.as_mut().unwrap()[field] = value;
+            assert!(other.interrupted_detail(plan).is_none(), "{field}");
+        }
+        receipt.drained = false;
+        assert!(receipt.interrupted_detail(plan).is_none());
     }
 
     #[test]

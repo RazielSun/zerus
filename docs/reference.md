@@ -5686,6 +5686,21 @@ of the real session. After 30 seconds without a stage update, the detail view
 explains that preparation is taking longer than usual. It never invents a
 percentage. Failed and uncertain creations remain available for review.
 
+**Check result** reads the original request once. During a worktree or clone
+lookup, the card shows **Checking result…** and disables conflicting actions.
+The last check time updates even when the answer is unchanged. For agent startup,
+the card reports when it requested a session refresh. Only the matching session
+confirms a launch.
+
+If Git started writing and the desktop service confirms that the original
+worker and its resources have finished without a confirmed checkout, the card
+shows **Worktree needs review**. Setup stops. The folder and branch may be
+incomplete. Copy the path from the card and expand **Full log** for the Git
+diagnostic. **Recreate…** opens New session with a fresh branch and destination
+for review. It leaves the original request and files intact. Nothing starts
+until you choose **Start session**. Missing or unmatched evidence keeps the
+original outcome unknown.
+
 Creation cards appear in All and Active, with separate creation counts and the
 same project, machine, account, folder and text scopes. The newly submitted card
 is temporarily revealed without changing those scopes; **Return to filters**

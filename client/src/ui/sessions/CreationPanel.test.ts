@@ -130,6 +130,47 @@ it("keeps an uncertain original check-only, without edit, Continue or automatic 
   expect(calls.edit).not.toHaveBeenCalled();
 });
 
+it("keeps Check busy until the read finishes and shows when an unchanged result was checked", async () => {
+  const original = { ...failed(), launch_dispatched: false, state: "unknown", can_edit: false,
+    worktree_pending: true, caption: "Creation result unknown", updated: 1030,
+    error: "The computer did not confirm the repository operation. Check its result before trying again." };
+  state.write(original);
+  const host = mount(); await flush();
+  const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label)!;
+  const check = button("Check result");
+  check.click();
+  check.click();
+  expect(calls.action).toHaveBeenCalledExactlyOnceWith("original", "check");
+  state.write({ ...original, checking_result: true });
+  await flush();
+  expect(check.disabled).toBe(true);
+  expect(button("Stop creating").disabled).toBe(true);
+  expect(host.textContent).toContain("Checking result…");
+  expect(host.textContent).not.toContain("Last checked");
+  state.write({ ...original, checking_result: false, checked_at: 1033 });
+  expect(check.disabled).toBe(false);
+  expect(host.textContent).toContain("Last checked at");
+  expect(host.textContent).toContain("without creating another worktree");
+  expect(host.querySelector(".cr-timer")?.textContent).toBe("0:30");
+});
+
+it("offers only a separate reviewed setup after a drained interruption and keeps the original log", async () => {
+  state.write({ ...failed(), launch_dispatched: false, state: "stopped", caption: "Worktree needs review",
+    error: "Git was interrupted.", destination: "/srv/repo-work-old", branch: "work-old",
+    worktree_interrupted: true, worktree_pending: true, worktree_receipts: true });
+  const host = mount(); await flush();
+  expect(host.querySelector(".cr-progress")?.getAttribute("data-tone")).toBe("review");
+  expect(host.textContent).toContain("Existing files are kept");
+  expect(host.querySelector("textarea")?.value).toContain("Git was interrupted.");
+  const buttons = [...host.querySelectorAll("button")];
+  expect(buttons.some(b => ["Check result", "Stop creating", "Continue setup"].includes(b.textContent ?? ""))).toBe(false);
+  host.querySelector<HTMLButtonElement>('[aria-label="Copy path"]')!.click();
+  expect(calls.copy).toHaveBeenCalledExactlyOnceWith("/srv/repo-work-old");
+  buttons.find(b => b.textContent === "Recreate…")!.click();
+  expect(calls.edit).toHaveBeenCalledExactlyOnceWith("original");
+  expect(calls.action).not.toHaveBeenCalled();
+});
+
 
 it.each(["unknown", "recover"])("lets an explicit Stop retry its metadata fence from %s", async (phase) => {
   state.write({ ...failed(), state: phase, launch_dispatched: false, stop_requested: true, worktree_pending: true, can_edit: false });
@@ -190,4 +231,7 @@ it("keeps an unknown launch visibly unconfirmed even without native history", as
   const check = [...host.querySelectorAll("button")].find(b => b.textContent === "Check result")!;
   check.click();
   expect(calls.action).toHaveBeenCalledExactlyOnceWith("original", "check");
+  await flush();
+  expect(host.textContent).toContain("Refresh requested at");
+  expect(host.textContent).not.toContain("Last checked at");
 });

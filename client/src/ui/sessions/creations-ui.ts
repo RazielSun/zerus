@@ -21,7 +21,7 @@ const STAGES = new Set<string>([
   trNoop("Verifying checkout…"), trNoop("Starting agent…"), trNoop("Confirming session…"),
   trNoop("Stopping setup…"), trNoop("Setup stopped"), trNoop("Store ready"),
   trNoop("Continue setup"), trNoop("Creation result unknown"), trNoop("Could not save creation"),
-  trNoop("Creation failed"), trNoop("Session created"),
+  trNoop("Creation failed"), trNoop("Session created"), trNoop("Worktree needs review"),
 ]);
 export const stageCaption = (value: string) => STAGES.has(value) ? tr(value) : value;
 
@@ -79,7 +79,14 @@ export const computerOf = (c: Pick<CreationCard, "machine" | "host">) => c.host 
 export const accessibleText = (c: CreationCard) => `${c.tag}, ${computerOf(c)}, ${stageCaption(c.caption)}`;
 
 /** The row's detail line: the error, else "Preparing the session in the background" only before the first stage writes the error field (384). */
-export function rowDetail(c: Pick<CreationCard, "error" | "caption" | "state">): string {
+export function rowDetail(c: Pick<CreationCard, "error" | "caption" | "state" | "worktree_interrupted" | "worktree_pending">): string {
+  if (c.worktree_interrupted && c.state === "stopped") return tr("Git stopped. The checkout may be incomplete.");
+  if (c.worktree_pending && c.error === "Worktree preparation has not finished. Check again later.") {
+    return tr("Worktree preparation has not finished. Check again later.");
+  }
+  if (c.worktree_pending && c.error === "The computer did not confirm the repository operation. Check its result before trying again.") {
+    return tr("No confirmed worktree result yet. Check result reads the original request without creating another worktree.");
+  }
   const error = c.error === WORKTREE_STORE_REFUSED ? tr(WORKTREE_STORE_REFUSED)
     : c.error === WORKTREE_STORE_READY ? tr(WORKTREE_STORE_READY) : c.error;
   const detail = error || (c.state === "saving" ? tr(PREPARING) : "");
@@ -132,7 +139,7 @@ export function panelButtons(c: CreationCard): PanelButtons {
   const s = c.state;
   return {
     resume: c.can_resume,
-    check: s === "unknown" || s === "recover" || s === "confirming",
+    check: s === "unknown" || (s === "recover" && !c.can_resume) || s === "confirming",
     stop: !c.launch_dispatched && !c.worktree_store_ready && s !== "stopped" && (s !== "failed" || c.worktree_pending === true) && s !== "storage_error",
     stopEnabled: !c.stop_requested || s === "unknown" || s === "recover",
     stopText: s === "cloning" || (s === "worktree" && !c.worktree_receipts) ? BUTTON.stopAfter : BUTTON.stop,
@@ -177,6 +184,9 @@ export function worktreeStoreRefusalId(c: CreationCard): string | undefined {
 
 /** The sticky notice for a failed, unknown or unsaved creation (1579-1585), and the memory key it is shown once for. */
 export function noticeOf(c: CreationCard): { key: string; text: string; attempt?: string } | undefined {
+  if (c.worktree_interrupted && c.state === "stopped") {
+    return { key: "worktree interrupted", text: tr("Creation %1: %2\n%3", c.tag, stageCaption(c.caption), rowDetail(c)) };
+  }
   if (c.state !== "failed" && c.state !== "unknown" && c.state !== "storage_error") return undefined;
   const refusal = worktreeStoreRefusalId(c);
   if (refusal) {

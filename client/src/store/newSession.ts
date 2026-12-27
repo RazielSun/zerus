@@ -1060,7 +1060,9 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
   /** Edit choices…: a failed creation's choices (787-808). */
   function restoreCreationChoices(plan: Json) {
     predecessor = string(plan.id);
-    name = string(plan.tag);
+    // Recreate keeps a custom session name. A generated one follows the
+    // fresh branch, never the interrupted checkout's branch.
+    name = plan.worktree_interrupted && plan.tag === plan.branch ? branch : string(plan.tag);
     openTerminal = plan.terminal === true;
     selectAccount(string(plan.account));
     if (plan.repository === true && plan.clone_done !== true) {

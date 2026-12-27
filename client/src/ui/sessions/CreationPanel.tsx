@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { tr } from "../../i18n";
 import { BUTTON, PROGRESS, WORKTREE_STORE_COMMAND, WORKTREE_STORE_EXPLANATION, WORKTREE_STORE_FAILED, WORKTREE_STORE_PEER_MAC,
   WORKTREE_STORE_PEER_REVIEW, WORKTREE_STORE_READY, activeCreation, computerOf, createDetailsView, elapsed, panelButtons, panelStatus, rowDetail, stageCaption, worktreeStoreRefusalId } from "./creations-ui";
@@ -19,7 +19,7 @@ function stageClock(at: number) {
 function creationTone(card: CreationCard) {
   if (activeCreation(card)) return "active";
   if (card.state === "failed" || card.state === "storage_error") return "error";
-  if (card.state === "unknown" || card.state === "recover") return "review";
+  if (card.state === "unknown" || card.state === "recover" || card.worktree_interrupted) return "review";
   if (card.state === "store_ready" || card.state === "bound") return "ready";
   return "quiet";
 }
@@ -31,6 +31,11 @@ function Progress(props: { card: CreationCard }) {
   const tone = () => creationTone(c());
   const message = () => c().error && !c().worktree_store_ready && rowDetail(c());
   const slow = () => activeCreation(c()) && now() - (c().updated || c().created) >= 30;
+  const until = () => activeCreation(c()) ? now() : c().updated || now();
+  const copyPath = () => void copyText(target()).then(
+    () => toast(tr("Copied"), tr("Path copied")),
+    () => toast(tr("Not copied"), tr("The clipboard is unavailable"), "error"),
+  );
   return <>
     <header class="cr-head">
       <span class="cr-glyph"><AgentGlyph agent={agent()} size={24} /></span>
@@ -42,12 +47,15 @@ function Progress(props: { card: CreationCard }) {
           <span><Icon name="monitor" size={13} />{computerOf(c())}</span>
         </div>
       </div>
-      <span class="cr-timer tabular" role="timer" aria-label={panelStatus(c(), now())}><Icon name="clock" size={14} />{elapsed(c(), now())}</span>
+      <span class="cr-timer tabular" role="timer" aria-label={panelStatus(c(), until())}><Icon name="clock" size={14} />{elapsed(c(), until())}</span>
     </header>
     <Show when={target() || c().branch}>
       <div class="cr-location">
         <Show when={target()}>{path => <div><Icon name="folder" /><code>{path()}</code></div>}</Show>
         <Show when={c().branch}>{branch => <div><Icon name="git-branch" /><code>{branch()}</code></div>}</Show>
+        <Show when={target() && (c().worktree_pending || c().worktree_interrupted)}>
+          <button class="icon-btn cr-copy" title={tr("Copy path")} aria-label={tr("Copy path")} onClick={copyPath}><Icon name="copy" size={15} /></button>
+        </Show>
       </div>
     </Show>
     <div class="cr-progress" data-tone={tone()}>
@@ -66,7 +74,12 @@ function Progress(props: { card: CreationCard }) {
           <time class="tabular">{stageClock(c().updated || c().created)}</time>
         </li>
       </ol>
-      <Show when={message()}>{reason => <p class="cr-note" role="status">{reason()}</p>}</Show>
+      <Show when={message()}>{reason => <div class="cr-note" role="status">
+        <p>{reason()}</p>
+        <Show when={c().worktree_interrupted && c().state === "stopped"}>
+          <p>{tr("Recreate lets you review a new folder and branch. Existing files are kept.")}</p>
+        </Show>
+      </div>}</Show>
       <Show when={slow()}><p class="cr-note">{tr("This is taking longer than usual. The last confirmed stage is shown above.")}</p></Show>
     </div>
   </>;
@@ -81,6 +94,25 @@ export function CreationPanel() {
   let details: { element: HTMLTextAreaElement; view: ReturnType<typeof createDetailsView> } | undefined;
   const card = selectedCard;
   const id = createMemo(() => card()?.id);
+  const [sending, setSending] = createSignal<string>();
+  const [refresh, setRefresh] = createSignal<{ id: string; at: number }>();
+  const checking = () => !!card()?.checking_result || (!!id() && sending() === id());
+  const feedback = () => {
+    const current = card();
+    if (!current) return "";
+    // A launch check requests a session refresh. Acknowledgement alone
+    // never means that the session appeared or the refresh completed.
+    const request = refresh();
+    if (current.launch_dispatched && request?.id === current.id) return tr("Refresh requested at %1", stageClock(request.at));
+    return current.checked_at ? tr("Last checked at %1", stageClock(current.checked_at)) : "";
+  };
+  const check = async (target: string) => {
+    if (checking()) return;
+    setSending(target);
+    if (card()?.launch_dispatched) setRefresh({ id: target, at: Date.now() / 1000 });
+    try { await runCreationAction(target, "check"); }
+    finally { if (sending() === target) setSending(undefined); }
+  };
   const copyCommand = () => void copyText(WORKTREE_STORE_COMMAND).then(
     () => toast(tr("Copied"), tr("The command is on the clipboard")),
     () => toast(tr("Not copied"), tr("The clipboard is unavailable"), "error"),
@@ -130,17 +162,22 @@ export function CreationPanel() {
                 </Show>
               </div>
             </Show>
+            <div class="cr-check-status" role="status">
+              <Show when={checking()} fallback={feedback()}>
+                <span class="cr-spin" />{tr("Checking result…")}
+              </Show>
+            </div>
             <details class="cr-log" ref={log}>
               <summary><Icon name="chevron-right" size={14} />{tr("Full log")}</summary>
               <textarea class="field cr-text" readonly aria-label={tr(PROGRESS)} ref={text} />
             </details>
             <div class="cr-actions">
-              <Show when={buttons().resume}><button class="btn primary" onClick={() => void runCreationAction(c().id, "resume")}>{tr(BUTTON.resume)}</button></Show>
-              <Show when={buttons().check}><button class="btn" classList={{ primary: !buttons().resume }} onClick={() => void runCreationAction(c().id, "check")}>{tr(BUTTON.check)}</button></Show>
+              <Show when={buttons().resume}><button class="btn primary" disabled={checking()} onClick={() => void runCreationAction(c().id, "resume")}>{tr(BUTTON.resume)}</button></Show>
+              <Show when={buttons().check}><button class="btn" disabled={checking()} aria-busy={checking()} classList={{ primary: !buttons().resume }} onClick={() => void check(c().id)}>{tr(BUTTON.check)}</button></Show>
               <Show when={buttons().stop}>
-                <button class="btn danger" disabled={!buttons().stopEnabled} onClick={() => void runCreationAction(c().id, "stop")}>{tr(buttons().stopText)}</button>
+                <button class="btn danger" disabled={checking() || !buttons().stopEnabled} onClick={() => void runCreationAction(c().id, "stop")}>{tr(buttons().stopText)}</button>
               </Show>
-              <Show when={buttons().edit}><button class="btn" classList={{ primary: !buttons().resume && !buttons().check }} onClick={() => void editChoices(c().id)}>{tr(c().worktree_fenced || c().worktree_store_ready ? BUTTON.recreate : BUTTON.edit)}</button></Show>
+              <Show when={buttons().edit}><button class="btn" disabled={checking()} classList={{ primary: !buttons().resume && !buttons().check }} onClick={() => void editChoices(c().id)}>{tr(c().worktree_interrupted || c().worktree_fenced || c().worktree_store_ready ? BUTTON.recreate : BUTTON.edit)}</button></Show>
               <span class="grow" />
               <button class="btn" onClick={() => void hideCreation(c().id)}>{tr(BUTTON.hide)}</button>
               <button class="btn cr-back" onClick={returnToFilters}>{tr(BUTTON.back)}</button>
