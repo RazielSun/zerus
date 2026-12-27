@@ -1684,6 +1684,35 @@ it("groups only a unique, complete Kimi input with a successful terminal submiss
   expect(build([{ ...turn, ...scope, kimi_request_id: id }])).toMatchObject([{ id: "local-request", receipt: "Sent" }]);
 });
 
+it("joins a delayed terminal send only to its unique Codex turn, even after the queue waited 49 minutes", () => {
+  const scope = { agent: "codex", run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";
+  const turn = "018ceab0-ad43-7fee-a933-e75089f72b34";
+  const receipt = { ...scope, request_id: request, text: "Check the build", preview: "Check the build",
+    queued_at: 100, submitted_at: 3040, codex_terminal_turn_id: turn, attachments: [] };
+  const native: ActivityEvent = { run_id: scope.run_id, type: "UserPromptSubmit", seq: 10, at: 3040.44,
+    codex_activity_turn: turn, detail: receipt.text, message_text: receipt.text, message_text_truncated: false };
+  const other = { ...native, seq: 11, codex_activity_turn: "018ceab0-ad43-7fee-a933-e75089f72b35" };
+  const projection = createTranscriptProjection();
+  const build = (events: ActivityEvent[], terminalOnly: TerminalOutboxReceipt[] = [receipt]) =>
+    projection.build(events, scope, [], [], [], { terminalOnly, terminalScope: scope });
+  const original = { id: `local-${request}`, at: timeText(100), body: receipt.text, receipt: "Sent" };
+  expect(build([])).toMatchObject([{ ...original, terminalReceipt: true }]);
+  expect(build([native])).toMatchObject([{ ...original, codexBusyMatch: { at: timeText(native.at), body: receipt.text } }]);
+  expect(build([native], [])).toMatchObject([{ ...original, codexBusyMatch: { at: timeText(native.at) } }]);
+  expect(build([native, other])).toMatchObject([{ ...original }, { id: "s11", body: receipt.text }]);
+  expect(build([native, { ...native, seq: 12 }])).toHaveLength(3);
+  for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { at: 3039 }, { message_text: "Different" },
+    { message_text_truncated: true }, { codex_activity_turn: other.codex_activity_turn }, { codex_client_id: "another" },
+    { codex_terminal_request_id: other.codex_activity_turn }, { request_id: "other" }, { source: "other" }]) {
+    expect(build([{ ...native, ...change }]), JSON.stringify(change)).toHaveLength(2);
+  }
+  expect(build([native], [{ ...receipt, codex_terminal_turn_id: null }])).toMatchObject([
+    { ...original, compactTerminalReceipt: true }, { id: "s10" },
+  ]);
+  expect(build([native], [receipt, { ...receipt, request_id: "another" }])).toHaveLength(3);
+});
+
 it("keeps one visible copy beside an unbound Codex terminal receipt without claiming delivery", () => {
   const scope = { run_id: "run", conversation_id: "conversation" };
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";

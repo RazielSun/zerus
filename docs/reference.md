@@ -3577,6 +3577,14 @@ input lock before offering the message. A compatible terminal can accept an
 ordinary next message while Claude Code or Kimi works. The host checks the
 exact native composer, preserves earlier input and leaves the message waiting
 if the terminal holds an unsent draft.
+If an idle Codex terminal still shows its dim empty placeholder but the
+prompt marker is overwritten, a desktop queue check can request a redraw.
+It can grow a detached, automatically sized single-pane window to 80 rows.
+That check sends no input. The next check verifies the new frame and queue
+order before sending. Activity keeps the queue time and shows the Codex
+input time in the status tooltip when a text-only terminal receipt and one
+prompt share the same run, conversation, native turn and full text. This
+display match never triggers another send.
 A compatible OpenCode service or
 DeepSeek bridge can accept an exact next-turn offer while the agent works.
 Desktop can send a new message or advance its original waiting entries and

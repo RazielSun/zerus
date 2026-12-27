@@ -905,15 +905,14 @@ impl TerminalBackend for Tmux {
                 "-p",
                 "-t",
                 pane,
-                "#{session_attached}\t#{window_height}",
+                "#{session_attached}\t#{window_panes}\t#{window_linked}\t#{window_height}",
             ]),
             true,
         )?;
         let size = String::from_utf8_lossy(&size.stdout);
-        let height = match size.trim_end().split_once('\t') {
-            Some(("0", height)) => height.parse::<u16>().ok(),
-            _ => None,
-        };
+        // A linked window can also be viewed through a different session.
+        let height = size.trim_end().strip_prefix("0\t1\t0\t")
+            .and_then(|height| height.parse::<u16>().ok());
         let local = tmux(
             &owned(&["show-options", "-w", "-v", "-t", pane, "window-size"]),
             true,

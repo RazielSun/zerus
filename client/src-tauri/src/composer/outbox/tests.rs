@@ -252,7 +252,11 @@ fn queued_views_carry_complete_russian_and_english_text_beside_the_preview() {
         let rows = view(std::slice::from_ref(&entry), "draft", None);
         assert_eq!(rows[0].text, text);
         assert_eq!(rows[0].preview, expected_preview);
-        let receipt = TerminalReceiptView::from_original(&entry, 100.0);
+        let receipt = TerminalReceiptView::from_original(&entry, &Value::Null, 100.0);
+        assert!(receipt.codex_terminal_turn_id.is_none());
+        let mismatch = json!({"submitted_at": 200.0, "submitted_text": "different",
+            "codex_terminal_turn_id": "018ceab0-ad43-7fee-a933-e75089f72b34"});
+        assert!(TerminalReceiptView::from_original(&entry, &mismatch, 201.0).codex_terminal_turn_id.is_none());
         assert_eq!(receipt.text, text);
         assert_eq!(receipt.preview, expected_preview);
     }
@@ -1819,7 +1823,9 @@ fn outbox_transport(agent: &str, transport: &'static str, terminal_status: bool)
     let name = session.name.clone();
     *lock(&fake.outcome) = Box::new(move |_, request| Outcome::Done {
         receipt: json!({"status":"submitted", "transport":transport, "request_id":request,
-            "name":name, "run_id":"run-1", "conversation_id":"conv-1"}),
+            "name":name, "run_id":"run-1", "conversation_id":"conv-1",
+            "submitted_at":3100.25, "submitted_text":"Synthetic native prompt",
+            "codex_terminal_turn_id":"018ceab0-ad43-7fee-a933-e75089f72b34"}),
         cleanup: None,
     });
     lock(&fake.row).phase = Some("idle".into());
@@ -1831,7 +1837,9 @@ fn outbox_transport(agent: &str, transport: &'static str, terminal_status: bool)
         assert_eq!((&receipt.request_id, receipt.run_id.as_str(), receipt.conversation_id.as_str()), (&original, "run-1", "conv-1"));
         assert_eq!(receipt.preview, "Synthetic native prompt");
         assert!(receipt.delivery_in_composer);
-        assert!(receipt.queued_at.is_some());
+        assert_eq!(receipt.queued_at, entry.queued_at);
+        assert_eq!(receipt.submitted_at, Some(3100.25));
+        assert_eq!(receipt.codex_terminal_turn_id.as_deref(), Some("018ceab0-ad43-7fee-a933-e75089f72b34"));
     } else {
         assert!(view.terminal_only_outbox.is_empty());
     }

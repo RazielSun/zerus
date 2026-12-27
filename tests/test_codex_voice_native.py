@@ -83,6 +83,63 @@ class VoiceTerminal(native.StartupFixture):
         self.assertFalse(json.loads(self.hgs("voice", "codex-direct", "status"))["codex_direct"])
         self.hgs("voice", "codex-direct", "enable")
 
+    def test_detached_ordered_send_recovers_overwritten_prompt_without_opening_terminal(self):
+        self.enable_direct_fixture()
+        self.launch_with_hook_trust()
+        self.deliver_first()
+        text = "Synthetic delayed desktop prompt"
+        request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                       expected_conversation_id=self.binding(self.name)["conversation_id"],
+                       text=text, only_when_idle=True)
+
+        def offer():
+            result = subprocess.run(
+                [str(HGS), "send", self.name, "--codex-ordered-turn", "--json"],
+                env=self.env, input=json.dumps(request), text=True, capture_output=True, timeout=25,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def field(name):
+            return self.t("display-message", "-p", "-t", self.name, "#{" + name + "}").strip()
+
+        self.until("idle placeholder", lambda: "› Ask Codex to do anything" in self.screen())
+        self.assertEqual(field("session_attached"), "0")
+        # A previous viewer sized the terminal and disconnected.
+        self.t("resize-window", "-t", self.name, "-x", "139", "-y", "52")
+        self.until("resized prompt", lambda: int(field("cursor_y")) > 40 and "› Ask Codex to do anything" in self.screen())
+        height = field("window_height")
+        self.t("send-keys", "-t", self.name, "-l", "UNSENT_DRAFT")
+        self.until("real draft", lambda: "UNSENT_DRAFT" in self.screen())
+        self.assertEqual(offer()["status"], "waiting_for_idle")
+        self.assertEqual(field("window_height"), height)
+        self.assertIn("UNSENT_DRAFT", self.screen())
+        self.t("send-keys", "-t", self.name, "C-u")
+        self.until("cleared draft", lambda: "› Ask Codex to do anything" in self.screen())
+
+        # Emulate stale cells in tmux output only. No bytes go to Codex input.
+        row = int(field("cursor_y")) + 1
+        with open(field("pane_tty"), "wb", buffering=0) as pane:
+            pane.write(f"\x1b[{row};1Hp/".encode())
+        self.until("overwritten marker", lambda: "p/Ask Codex to do anything" in self.screen())
+        # An explicit size is protected even when the prompt is damaged.
+        self.assertEqual(offer()["status"], "waiting_for_idle")
+        self.assertEqual(field("window_height"), height)
+        self.t("set-option", "-w", "-u", "-t", self.name, "window-size")
+        self.assertEqual(offer()["status"], "waiting_for_idle")
+        self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
+        self.until("unattended redraw", lambda: "› Ask Codex to do anything" in self.screen())
+        self.assertEqual(field("session_attached"), "0")
+        self.assertFalse(self.t("show-options", "-w", "-v", "-t", self.name, "window-size").strip())
+        receipt = offer()
+        self.assertEqual(receipt["status"], "submitted", receipt)
+        self.until("delayed message", lambda: self.turn_completed(text))
+        self.assertEqual(offer(), receipt)
+        self.assertEqual(sum(row["texts"][-1:] == [text] for row in self.server.requests), 1)
+        prompts = [e for e in self.inspect()["events"] if e.get("type") == "UserPromptSubmit"
+                   and e.get("message_text") == text]
+        self.assertEqual([e.get("codex_activity_turn") for e in prompts], [receipt["codex_terminal_turn_id"]])
+
     def test_terminal_and_audio_share_one_thread(self):
         self.enable_direct_fixture()
         native.NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
