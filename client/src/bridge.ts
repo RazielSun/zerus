@@ -1353,7 +1353,8 @@ export type ChatCommand =
   | { op: "select_forum"; key: string; project: string | null }
   | { op: "automatic"; key: string; project: string | null; enabled: boolean }
   | { op: "inherit_automatic"; key: string; project: string }
-  | { op: "updates"; key: string; enabled: boolean }
+  | { op: "updates"; key: string; enabled: boolean | null }
+  | { op: "update_defaults"; key: string; project: string | null; enabled: boolean | null }
   | { op: "export"; key: string; updates?: boolean }
   | { op: "open_forum" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
@@ -1363,6 +1364,10 @@ export interface ChatView {
   voice?: ChatSpeechProvider;
   voice_options?: { key: string; provider: ChatSpeechProvider }[];
   updates?: boolean;
+  update_override?: boolean;
+  update_defaults?: { enabled: boolean; projects: Record<string, boolean> };
+  update_project?: string;
+  trusted_count?: number;
   scope?: ChatScope | null;
   suggested?: ChatForum | null;
   forums?: ChatForum[];

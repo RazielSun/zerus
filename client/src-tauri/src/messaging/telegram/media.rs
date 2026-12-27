@@ -7,6 +7,7 @@ use super::{
 use serde_json::{json, Value};
 use zerus_client_core::attachments::{cache_name, sniff, MAX_ATTACHMENT_BYTES};
 
+pub(super) const ALBUM_LIMIT: usize = 10;
 const DOWNLOAD: &str = "Zerus could not download the attachment. Please resend it.";
 const SIZE: &str = "Send a nonempty file up to 10 MiB.";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
@@ -110,6 +111,89 @@ impl Telegram {
         })
     }
 
+    pub(super) fn upload_album(
+        &self,
+        chat: Address,
+        files: &[Attachment],
+        caption: Part<'_>,
+    ) -> std::result::Result<(), PostFailure> {
+        use super::{verify_message, REJECTED, UNAVAILABLE, UNSUPPORTED};
+        if !(2..=ALBUM_LIMIT).contains(&files.len()) {
+            return Err(PostFailure::Rejected(REJECTED, 60));
+        }
+        let converted: Vec<_> = files.iter().map(photo_copy).collect();
+        let photos: Vec<_> = files
+            .iter()
+            .zip(&converted)
+            .map(|(file, copy)| copy.as_ref().unwrap_or(file))
+            .collect();
+        // An album must contain one compatible media family. If Telegram
+        // explicitly refuses a photo, keep the originals together as files.
+        let send = |inline: bool| {
+            let boundary = uuid::Uuid::new_v4().simple().to_string();
+            let kind = if inline { "photo" } else { "document" };
+            let mut media = Vec::with_capacity(files.len());
+            let mut body = Vec::new();
+            for (i, file) in files.iter().enumerate() {
+                let field = format!("item{i}");
+                let mut item = json!({"type":kind,"media":format!("attach://{field}")});
+                if i == 0 && !caption.text.is_empty() {
+                    item["caption"] = json!(caption.text);
+                    if let Some(entities) = heading_entities(caption) {
+                        item["caption_entities"] = entities;
+                    }
+                }
+                media.push(item);
+                file_part(
+                    &mut body,
+                    &boundary,
+                    &field,
+                    if inline { photos[i] } else { file },
+                );
+            }
+            address_parts(&mut body, &boundary, chat);
+            text_part(
+                &mut body,
+                &boundary,
+                "media",
+                &Value::Array(media).to_string(),
+            );
+            body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            self.request_bytes(
+                "sendMediaGroup",
+                &format!("multipart/form-data; boundary={boundary}"),
+                &body,
+                TIMEOUT,
+            )
+        };
+        let inline = photos
+            .iter()
+            .all(|p| matches!(p.mime.as_str(), "image/png" | "image/jpeg"));
+        let sent = match send(inline) {
+            Err(PostFailure::Rejected(UNSUPPORTED, _)) if inline => send(false)?,
+            result => result?,
+        };
+        let items = sent
+            .as_array()
+            .filter(|a| a.len() == files.len())
+            .ok_or(PostFailure::Unknown(UNAVAILABLE))?;
+        let album = items[0]["media_group_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(PostFailure::Unknown(UNAVAILABLE))?;
+        for (i, item) in items.iter().enumerate() {
+            verify_message(chat, item)?;
+            if item["media_group_id"] != album
+                || items[..i]
+                    .iter()
+                    .any(|old| old["message_id"] == item["message_id"])
+            {
+                return Err(PostFailure::Unknown(UNAVAILABLE));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn upload(
         &self,
         chat: Address,
@@ -185,25 +269,45 @@ fn multipart(
     caption: Part<'_>,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(file.bytes.len() + caption.text.len() + 1024);
-    let mut part = |name: &str, value: &str| {
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
-    };
-    part("chat_id", &chat.group().to_string());
-    if let Some(thread) = chat.thread() {
-        part("message_thread_id", &thread.to_string());
-    }
+    address_parts(&mut body, boundary, chat);
     if !caption.text.is_empty() {
-        part("caption", caption.text);
+        text_part(&mut body, boundary, "caption", caption.text);
         if let Some(entities) = heading_entities(caption) {
-            part("caption_entities", &entities.to_string());
+            text_part(
+                &mut body,
+                boundary,
+                "caption_entities",
+                &entities.to_string(),
+            );
         }
     }
+    file_part(&mut body, boundary, field, file);
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn text_part(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+        .as_bytes(),
+    );
+}
+
+fn address_parts(body: &mut Vec<u8>, boundary: &str, chat: Address) {
+    text_part(body, boundary, "chat_id", &chat.group().to_string());
+    if let Some(thread) = chat.thread() {
+        text_part(body, boundary, "message_thread_id", &thread.to_string());
+    }
+}
+
+fn file_part(body: &mut Vec<u8>, boundary: &str, field: &str, file: &Attachment) {
     let name = cache_name(&file.name);
     let mime = &file.mime; // Sniffed locally from the verified attachment bytes.
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
     body.extend_from_slice(&file.bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
+    body.extend_from_slice(b"\r\n");
 }
 
 #[cfg(test)]

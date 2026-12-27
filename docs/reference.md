@@ -2812,7 +2812,7 @@ A Telegram rate limit delays the edit. If Zerus cannot confirm a rename,
 **External Chat** shows a warning. Messaging continues. Check the title
 in Telegram before renaming the session again.
 
-**Disconnect session** stops both directions for one session. It keeps the topic
+**Disconnect… → Disconnect** stops both directions for one session. It keeps the topic
 and the bot in the group. Zerus remembers the last 64 disabled topics on
 this device. Re-enabling a session in the same group reuses its remembered
 topic and skips messages sent while disabled. Up to 64 bindings can be active
@@ -2903,9 +2903,20 @@ Messages you send directly in Zerus carry the heading **👤 You via Zerus**
 in the app's interface language, including on the first attachment.
 The bot leaves final replies unlabelled and skips echoes of Telegram input.
 
-In **External Chat**, check **Send progress updates** when connecting a
-session or anytime after linking it. This option starts off for each group
-or topic. Only new text updates visible in Activity with **Detailed output**
+In **Settings → Integrations → Telegram → Progress updates**, set **All
+projects** (off by default) or choose a project. A project can have its own
+rule even if it uses the shared group. Up to 64 project rules can be saved.
+Changing the destination or auto-export does not change this preference.
+
+**External Chat** shows the effective rule for one session. Click the rule
+to open settings, or toggle the switch to override it for this session.
+**Use project rule** or **Use global rule** restores inheritance. Sessions
+that already had progress enabled keep an explicit opt-in after upgrading.
+New links, including automatic topics, inherit by default. Existing links
+start at their next successful sync after a default is enabled. Earlier
+updates are skipped and final replies are unaffected.
+
+Only new text updates visible in Activity with **Detailed output**
 off are eligible. Telegram shows a localized **💭 Progress** heading and
 italic text. Tool output and attachments are excluded. Changing the view
 in Activity has no effect on delivery.
@@ -2957,10 +2968,14 @@ Ordinary document and source links stay links.
 
 Zerus sends JPEG and PNG as photos, converts supported WebP and BMP pictures
 to PNG and sends GIFs as animations. Other files travel as documents.
-If conversion fails or Telegram rejects the media format, Zerus tries the
-original file as a document. The first available file carries the reply text
-as a plain caption. Longer captions continue in a separate message. If a
-linked file is unavailable, the chat receives a notice and the reply continues.
+Zerus groups consecutive photos from one prompt or reply into ordered
+albums of up to ten within the attachment size limit. A single remaining
+photo travels on its own. Only the first upload carries the caption, including
+the author heading for a prompt. Text beyond the 1,024-character caption
+limit continues separately. If conversion fails or Telegram explicitly
+rejects the photo format, Zerus tries the original files as documents.
+A missing reply file produces a notice and the reply continues. An
+unconfirmed album delivery is never retried automatically.
 
 OpenCode input can appear while still queued, as it does in Activity.
 Earlier history, tool output, routed questions, native
@@ -2994,13 +3009,14 @@ the badge to see the group and whether new sessions connect automatically.
 
 A linked session shows a Telegram badge on the lower-right corner of the
 agent icon in the full card, compact row and collapsed session list. Hover
-over the badge to see the group and scope. Blue means all projects, green
-means a project group and amber means a dedicated session group.
+over the badge to see the group and scope. Green means a shared group, blue
+means a project group and orange means a dedicated session group. The
+**Card icons** legend in Telegram settings uses the same colors.
 Clicking the badge selects the session
 just like clicking the card. The badge indicates a saved link and stays
 visible during a temporary network outage. Disabling the extension hides it.
 
-**Open Chat** opens the linked topic, a private post link for a supergroup or Telegram Web
+**Open in Telegram** opens the linked topic, a private post link for a supergroup or Telegram Web
 for a basic group. A changed conversation requires a fresh pairing. Check
 both ends of a delivery marked uncertain before sending again. Zerus never
 automatically repeats an uncertain send.

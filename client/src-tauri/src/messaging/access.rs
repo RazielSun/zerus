@@ -188,6 +188,10 @@ impl Store {
         (actor == self.account.as_ref()?.owner.id || self.grant(i, actor).is_some()).then_some(i)
     }
 
+    pub(super) fn trusted_count(&self, i: usize) -> usize {
+        self.members(&Target::Session(i)).count()
+    }
+
     pub(super) fn grant(&self, i: usize, actor: i64) -> Option<&Grant> {
         self.members(&Target::Session(i))
             .find(|g| g.person.id == actor)

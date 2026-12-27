@@ -8,15 +8,19 @@ import { Icon } from "../lib/icons";
 import "../styles/telegram.css";
 
 type Target = {
-  scopeKey: string; count?: number; project?: string | null; selection?: ChatSelection;
+  summary?: string; scopeKey: string; count?: number; project?: string | null; selection?: ChatSelection;
   title: string; group: string; bot: string; disabled: boolean; refresh?: () => void;
 };
 
 export function AccessButton(props: Target) {
   const [open, setOpen] = createSignal(false);
   return <>
-    <button class="btn" disabled={props.disabled} aria-label={tr("Access for %1", props.title)} onClick={() => setOpen(true)}>
-      <Icon name="lock" size={14} />{tr("Access")}{props.count && props.count > 1 ? " (" + props.count + ")" : ""}
+    <button class={props.summary ? "chat-access" : "btn"} disabled={props.disabled}
+      aria-label={props.summary ? undefined : tr("Access for %1", props.title)} onClick={() => setOpen(true)}>
+      <Icon name="lock" size={props.summary ? 17 : 14} />
+      <Show when={props.summary} fallback={<>{tr("Access")}{props.count && props.count > 1 ? " (" + props.count + ")" : ""}</>}>
+        <strong>{tr("Who can message the bot")}</strong><span>{props.summary}</span><Icon name="chevron-right" size={15} />
+      </Show>
     </button>
     <Show when={open()}><AccessDialog target={props} close={() => { setOpen(false); props.refresh?.(); }} /></Show>
   </>;

@@ -111,7 +111,7 @@ fn photo_roundtrip_keeps_bytes_and_caption_on_document_fallback() {
     assert_eq!(attachment.mime, "image/png");
     assert_eq!(&*attachment.bytes, png);
     assert!(api
-        .post_file(Address::Group(-5), &attachment, caption.into())
+        .post_files(Address::Group(-5), &[attachment], caption.into())
         .is_ok());
     assert!(api.post(Address::Group(-5), "**done**".into()).is_ok());
     server.join().unwrap();
@@ -184,7 +184,11 @@ fn final_activity_reply_posts_local_png_once_as_a_photo_with_caption() {
         assert!(body.windows(png.len()).any(|part| part == png));
     });
     assert!(api
-        .post_file(Address::Group(-5), &image, api.caption(&item.text).into())
+        .post_files(
+            Address::Group(-5),
+            std::slice::from_ref(&image),
+            api.caption(&item.text).into()
+        )
         .is_ok());
     server.join().unwrap();
 }
@@ -227,7 +231,11 @@ fn activity_bitmap_and_webp_are_delivered_as_photos_and_gif_as_animation() {
             reference: String::new(),
         };
         assert!(api
-            .post_file(Address::Group(-5), &file, "preview".into())
+            .post_files(
+                Address::Group(-5),
+                std::slice::from_ref(&file),
+                "preview".into()
+            )
             .is_ok());
     }
     server.join().unwrap();
@@ -328,7 +336,9 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
             bytes: vec![1, 2].into(),
             reference: String::new(),
         };
-        assert!(api.post_file(Address::Group(-5), &file, owner).is_ok());
+        assert!(api
+            .post_files(Address::Group(-5), std::slice::from_ref(&file), owner)
+            .is_ok());
         assert_eq!(
             api.post(Address::Group(-5), text.as_str().into()).ok(),
             Some(text.len())
@@ -405,7 +415,9 @@ fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thre
         bytes: b"notes"[..].into(),
         reference: String::new(),
     };
-    assert!(api.post_file(target, &file, "".into()).is_ok());
+    assert!(api
+        .post_files(target, std::slice::from_ref(&file), "".into())
+        .is_ok());
     assert!(matches!(
         api.post(target, "plain".into()),
         Err(PostFailure::Unknown(_))
@@ -600,4 +612,86 @@ fn only_direct_collect_commands_are_controls() {
         u["message"]["forward_origin"] = json!({"type":"hidden_user"});
         assert!(decode(&u).is_none());
     }
+}
+
+#[test]
+fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
+    for reject_photo in [false, true] {
+        let (listener, api) = loopback();
+        let server = std::thread::spawn(move || {
+            let reply = json!({"ok":true,"result":[
+                {"message_id":12,"media_group_id":"x","chat":{"id":-5},"message_thread_id":22},
+                {"message_id":13,"media_group_id":"x","chat":{"id":-5},"message_thread_id":22}
+            ]});
+            let route = "POST /bot1:fixture/sendMediaGroup";
+            if reject_photo {
+                exchange(&listener, route, 400, br#"{"ok":false,"error_code":400}"#);
+            }
+            let body = exchange(&listener, route, 200, reply.to_string().as_bytes());
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains("name=\"message_thread_id\"\r\n\r\n22\r\n"));
+            assert!(text.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
+            let data = text
+                .split_once("name=\"media\"\r\n\r\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            let media: Value = serde_json::from_str(data).unwrap();
+            assert_eq!(media[0]["caption"], "👤 You via Zerus\nPhotos");
+            assert_eq!(media[0]["caption_entities"][0]["type"], "bold");
+            assert!(media[1]["caption"].is_null());
+            for i in [0, 1] {
+                assert_eq!(
+                    media[i]["type"],
+                    if reject_photo { "document" } else { "photo" }
+                );
+                assert_eq!(media[i]["media"], format!("attach://item{i}"));
+                assert!(text.contains(&format!("name=\"item{i}\"; filename=\"screen{i}.png\"")));
+            }
+        });
+        let files = [0, 1].map(|i| Attachment {
+            name: format!("screen{i}.png"),
+            mime: "image/png".into(),
+            bytes: vec![0, 255, i].into(),
+            reference: String::new(),
+        });
+        assert!(api
+            .post_files(
+                Address::Topic {
+                    group: -5,
+                    thread: 22
+                },
+                &files,
+                Part {
+                    text: "👤 You via Zerus\nPhotos",
+                    heading: true,
+                    update: false
+                }
+            )
+            .is_ok());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn incomplete_album_receipt_never_triggers_fallback() {
+    let (listener, api) = loopback();
+    let server =
+        std::thread::spawn(move || {
+            exchange(&listener,"POST /bot1:fixture/sendMediaGroup",200,
+        br#"{"ok":true,"result":[{"chat":{"id":-5},"message_id":12,"media_group_id":"x"}]}"#)
+        });
+    let files = [0, 1].map(|i| Attachment {
+        name: format!("{i}.png"),
+        mime: "image/png".into(),
+        bytes: vec![i].into(),
+        reference: String::new(),
+    });
+    assert!(matches!(
+        api.post_files(Address::Group(-5), &files, "".into()),
+        Err(PostFailure::Unknown(_))
+    ));
+    server.join().unwrap();
 }
