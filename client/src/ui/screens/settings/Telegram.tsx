@@ -166,11 +166,6 @@ function BotProfile(props: { chat: Chat }) {
     ["prism", () => tr("Amethyst")],
     ["flame", () => tr("Flame")],
     ["platinum", () => tr("Silver blades")],
-    ["mark", () => tr("Zerus mark")],
-    ["chat", () => tr("Chat bubble")],
-    ["pilot", () => tr("Robot pilot")],
-    ["jade", () => tr("Jade glass")],
-    ["orbit", () => tr("Paper plane")],
   ] as const;
   // Keep the installed photo selectable for people who used an earlier build.
   const previous = [
@@ -186,7 +181,9 @@ function BotProfile(props: { chat: Chat }) {
     ?? earlier().find(([id]) => id === savedPhoto()));
   function choosePhoto() {
     setExpanded(false);
-    setChoice(savedPhoto() ?? defaultPhoto);
+    // A retired photo can still appear in the bot header, never as a hidden choice.
+    const saved = [...options, ...earlier()].find(([id]) => id === savedPhoto());
+    setChoice(saved?.[0] ?? defaultPhoto);
   }
   function apply() {
     const avatar = choice();

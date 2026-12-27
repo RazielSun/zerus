@@ -2783,9 +2783,10 @@ the profile alone.
 
 Use **Settings → Integrations → Telegram → Bot profile → Sync profile…**
 to choose a photo. The first ten choices include **Shadow**, the default
-for new bots. **More photos** shows earlier designs. An existing selection
-stays selected across upgrades. Confirm **Sync profile** to replace the public
-photo, descriptions and menus. This keeps groups and access rules intact.
+for new bots. **More photos** shows five blade designs. If the current photo
+is no longer available, the picker suggests **Shadow**. Only confirming
+**Sync profile** replaces the public photo, descriptions and menus.
+This keeps groups and access rules intact.
 Zerus leaves later edits in Telegram alone. An interrupted sync can leave
 some fields updated. Check Telegram before starting another sync.
 

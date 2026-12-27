@@ -773,11 +773,28 @@ it("offers Shadow when no saved photo exists and keeps an earlier choice visible
   expect(button("Shadow").getAttribute("aria-pressed")).toBe("true");
   expect(button("Frost")).toBeUndefined();
   button("More photos").click();
-  expect(document.querySelectorAll(".tg-avatar-list img")).toHaveLength(20);
+  const extra = Array.from(document.querySelectorAll(".tg-avatar-list img")).slice(10);
+  expect(extra.map(img => img.getAttribute("src"))).toEqual(
+    ["frost", "chitin", "prism", "flame", "platinum"].map(id => `/telegram/${id}-64.webp`));
   button("Frost").click();
   button("Show less").click();
   expect(button("Frost").getAttribute("aria-pressed")).toBe("true");
   expect(button("Zerus mark")).toBeUndefined();
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+
+it.each(["mark", "chat", "pilot", "jade", "orbit"])("only shows retired %s in the current bot header", async avatar => {
+  mock.mockResolvedValue({ ...connected, profile: { avatar, status: "synced" } });
+  mount();
+  await vi.waitFor(() => expect(button("Sync profile…")).toBeTruthy());
+  expect(document.querySelector(".tg-bot img")?.getAttribute("src")).toBe(`/telegram/${avatar}-36.webp`);
+  button("Sync profile…").click();
+  expect(document.querySelector(".tg-earlier-photo")).toBeNull();
+  button("More photos").click();
+  expect(document.querySelectorAll(".tg-avatar-list img")).toHaveLength(15);
+  expect(document.querySelector(`.tg-profile img[src^="/telegram/${avatar}-"]`)).toBeNull();
+  expect(button("Shadow").getAttribute("aria-pressed")).toBe("true");
+  button("Cancel").click();
   expect(mock).toHaveBeenCalledTimes(1);
 });
 
