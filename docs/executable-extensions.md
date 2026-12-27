@@ -79,9 +79,10 @@ hgs extension run failure.wasm --sha256 "$REVIEWED_SHA256" \
 
 This example should report 1,500 basis points. A changed binary, missing
 grant, unsupported import, timeout, trap or invalid result produces a nonzero
-exit and no metric. Diagnose the JSON error on standard error. Use a clean
-launcher with no inherited descriptors beyond standard input, output and
-error. A launcher that ignores SIGCHLD prevents safe worker supervision.
+exit and no metric. Diagnose the JSON error on standard error. The desktop
+and CLI mark nonstandard file descriptors close-on-exec for isolated calls.
+The worker independently refuses unexpected handles before reading the
+module. A launcher that ignores SIGCHLD prevents safe worker supervision.
 
 ## Use the desktop manager
 

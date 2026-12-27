@@ -503,7 +503,9 @@ replace `DIR` with `--publisher ABS` using the authorized upload program.
 | Publisher | Namespace, decimal sequence and signed file SHA-256 as three arguments. Exact signed file bytes on stdin | A JSON object with exactly `apiVersion` equal to 1, `namespace`, numeric `sequence` and `sha256` matching the arguments |
 
 Helpers run directly in their own directory with a cleared environment
-(Windows retains SystemRoot). Use an executable with an absolute interpreter
+(Windows retains SystemRoot). On Linux and macOS only standard input,
+output and error pass through exec. If Zerus cannot establish the descriptor
+boundary it refuses the launch. Use an executable with an absolute interpreter
 path on Unix or an EXE on Windows. The helper should contact its own
 credential service. Keep private keys and tokens out of arguments, output,
 manifests and chat. Helpers have 30 seconds, must exit zero and must keep
