@@ -194,16 +194,11 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     assert_eq!(draft.form_state["id"], id(2));
 
     driver.input(Input::Send);
-    let Out::Shown { shown } = wait(
-        &outs,
-        |out| matches!(out, Out::Shown {shown} if shown.countdown.is_some()),
-    ) else {
+    // No timer tick is necessary after the person presses Send in a preview.
+    let Out::Shown { shown } = wait(&outs, state(State::Submitting)) else {
         unreachable!()
     };
-    let ticket = shown.countdown.unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    driver.input(Input::CountdownElapsed(ticket));
-    driver.input(Input::CountdownElapsed(ticket));
+    assert!(shown.countdown.is_none());
     let Out::Message { key, message } = wait(&outs, |out| matches!(out, Out::Message { .. }))
     else {
         unreachable!()

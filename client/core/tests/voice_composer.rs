@@ -507,6 +507,20 @@ fn the_time_limit_keeps_a_preview_even_with_one_click_send() {
     assert!(driver.calls.is_empty() && driver.saves.is_empty());
 }
 
+fn automatic() -> Driver {
+    let mut driver = Driver::new(target(), preferences());
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    driver.composer.started();
+    driver.composer.finish_recording();
+    let effects = driver.composer.recorded(pcm(3), None);
+    driver.take(effects);
+    driver.save(true);
+    assert!(driver.shown().countdown.is_some());
+    driver
+}
+
 fn preview() -> Driver {
     let mut driver = Driver::new(
         target(),
@@ -547,7 +561,7 @@ fn playback_reads_only_the_exact_saved_recording_without_any_delivery_effect() {
     assert_eq!(before, (driver.saves.len(), driver.calls.len()));
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     assert!(
         driver.composer.preview(&id).is_none(),
         "delivery locks playback"
@@ -563,7 +577,7 @@ fn preview_then_send_and_a_lost_answer_is_only_checked() {
     assert_eq!(shown.send_label, "Send voice");
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (token, _) = driver.call();
     driver.answer(token, Err("connection lost".into()));
@@ -595,7 +609,7 @@ fn an_interrupted_send_reopens_uncertain_and_cancel_asks_the_computer() {
     let mut first = preview();
     let effects = first.composer.send();
     first.take(effects);
-    first.expire();
+    assert!(first.shown().countdown.is_none());
     let checkpoint = first.save(true);
     // The app quit here. The saved draft reopens uncertain.
     let next = Arc::new(AtomicU64::new(100));
@@ -659,39 +673,69 @@ fn a_cold_cache_asks_and_a_changed_composer_sends_nothing() {
     };
     let effects = driver.composer.send_confirmed(ticket, true);
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     assert_eq!(driver.composer.state(), State::Submitting);
     // A ticket is answered once.
     assert!(driver.composer.send_confirmed(ticket, true).is_empty());
 }
 
 #[test]
-fn countdown_cannot_race_a_stop_rearm_or_an_early_callback() {
-    let mut driver = preview();
-    let effects = driver.composer.send();
+fn automatic_finish_keeps_its_countdown_after_a_required_confirmation() {
+    let mut driver = Driver::new(
+        Target { warning: "Cold cache".into(), ..target() },
+        preferences(),
+    );
+    let effects = driver.composer.press();
     driver.take(effects);
-    let first = driver.shown().countdown.unwrap();
+    driver.profiles(providers());
+    driver.composer.started();
+    driver.composer.finish_recording();
+    let effects = driver.composer.recorded(pcm(3), None);
+    driver.take(effects);
+    driver.save(true);
+    let Some(Ask::ColdCache { ticket, .. }) = driver.asks.pop_front() else {
+        panic!()
+    };
+    assert!(driver.shown().countdown.is_none());
+    let effects = driver.composer.send_confirmed(ticket, true);
+    driver.take(effects);
+    assert!(driver.saves.is_empty() && driver.calls.is_empty());
+    driver.expire();
+    driver.save(true);
+    assert_eq!(driver.calls.len(), 1);
+}
+
+#[test]
+fn stopped_countdown_cannot_delay_or_duplicate_a_reviewed_send() {
+    let mut driver = automatic();
+    let ticket = driver.shown().countdown.unwrap();
     assert!(driver.shown().play_enabled && driver.shown().discard_enabled);
     assert!(driver.composer.send().is_empty());
-    assert_eq!(driver.shown().countdown, Some(first));
+    assert_eq!(driver.shown().countdown, Some(ticket));
     assert!(driver.composer.stop_recording(false).is_empty());
     assert!(driver.shown().countdown.is_none() && driver.shown().send_enabled);
-    assert!(driver
-        .composer
-        .countdown_elapsed(first, elapsed())
-        .is_empty());
     let effects = driver.composer.send();
     driver.take(effects);
-    let second = driver.shown().countdown.unwrap();
-    assert_ne!(first, second);
+    assert_eq!(driver.shown().state, State::Submitting);
+    assert!(driver.shown().countdown.is_none());
+    assert!(driver.composer.send().is_empty());
     assert!(driver
         .composer
-        .countdown_elapsed(first, elapsed())
+        .countdown_elapsed(ticket, elapsed())
         .is_empty());
-    assert_eq!(driver.shown().countdown, Some(second));
+    assert!(driver.calls.is_empty());
+    assert_eq!(driver.saves.len(), 1);
+    driver.save(true);
+    assert_eq!(driver.calls.len(), 1);
+}
+
+#[test]
+fn an_early_timer_callback_cannot_submit_an_automatic_recording() {
+    let mut driver = automatic();
+    let ticket = driver.shown().countdown.unwrap();
     assert!(driver
         .composer
-        .countdown_elapsed(second, std::time::Instant::now())
+        .countdown_elapsed(ticket, std::time::Instant::now())
         .is_empty());
     assert!(driver.calls.is_empty() && driver.saves.is_empty());
     assert_eq!(driver.shown().state, State::Preview);
@@ -730,9 +774,7 @@ fn stopping_during_save_and_reopening_during_countdown_both_leave_a_draft() {
 #[test]
 fn the_countdown_does_not_follow_a_changed_recipient_or_provider() {
     for case in 0..4 {
-        let mut d = preview();
-        let effects = d.composer.send();
-        d.take(effects);
+        let mut d = automatic();
         let ticket = d.shown().countdown.unwrap();
         let effects = match case {
             0 => d.composer.update(
@@ -775,16 +817,13 @@ fn trash_stops_capture_or_countdown_before_asking_and_keep_never_resumes() {
         let mut d = if during_capture {
             Driver::new(target(), preferences())
         } else {
-            preview()
+            automatic()
         };
         if during_capture {
             let effects = d.composer.press();
             d.take(effects);
             d.profiles(providers());
             let effects = d.composer.started();
-            d.take(effects);
-        } else {
-            let effects = d.composer.send();
             d.take(effects);
         }
         let old = d.shown().countdown;
@@ -838,7 +877,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (token, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -866,7 +905,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (token, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -892,7 +931,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     assert!(driver.composer.choose_provider(1).is_empty());
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (_, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -916,7 +955,7 @@ fn an_answer_after_the_composer_moved_on_still_records_the_message() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (token, _) = driver.call();
     let message = driver.composer.id().to_owned();
@@ -1439,7 +1478,7 @@ fn an_explicit_send_goes_out_after_its_checkpoint_even_if_the_composer_moved_on(
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
-    driver.expire();
+    assert!(driver.shown().countdown.is_none());
     let other = Target {
         key: "local\nclaude/p/other".into(),
         session: "claude/p/other".into(),
@@ -1583,7 +1622,7 @@ fn direct_audio_requires_consent_and_cannot_replace_the_preferred_transcriber() 
     assert_eq!(model, "gpt-6.3-astra");
     let effects = d.composer.send_confirmed(ticket, true);
     d.take(effects);
-    d.expire();
+    assert!(d.shown().countdown.is_none());
     d.save(true);
     let (_, Call::Voice { payload, .. }) = d.call() else {
         panic!()
@@ -1659,7 +1698,7 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
     assert!(d.shown().send_enabled);
     let effects = d.composer.send();
     d.take(effects);
-    d.expire();
+    assert!(d.shown().countdown.is_none());
     d.save(true);
     let (token, Call::Voice { payload, .. }) = d.call() else { panic!() };
     assert_eq!(payload["first_session_id"], first.session_id);
@@ -1717,9 +1756,7 @@ fn restored_recording_is_editable_and_append_failure_preserves_the_original() {
 
 #[test]
 fn edits_cancel_countdown_and_only_one_complete_request_can_follow_both_transcripts() {
-    let mut driver = preview();
-    let effects = driver.composer.send();
-    driver.take(effects);
+    let mut driver = automatic();
     let ticket = driver.shown().countdown.unwrap();
     let current = Target {
         draft_revision: Some(4),
@@ -1733,8 +1770,9 @@ fn edits_cancel_countdown_and_only_one_complete_request_can_follow_both_transcri
         .is_empty());
     assert!(driver.calls.is_empty());
     second_clip(&mut driver);
-    driver.composer.send();
-    driver.expire();
+    let effects = driver.composer.send();
+    driver.take(effects);
+    assert!(driver.shown().countdown.is_none());
     for (index, transcript) in ["First", "Second"].iter().enumerate() {
         let stored = driver.save(true);
         assert_eq!(stored.form_state["submitted"], false);
@@ -1776,8 +1814,9 @@ fn edits_cancel_countdown_and_only_one_complete_request_can_follow_both_transcri
 fn ambiguous_speech_job_recovers_by_status_without_reupload_or_partial_delivery() {
     let mut driver = preview();
     second_clip(&mut driver);
-    driver.composer.send();
-    driver.expire();
+    let effects = driver.composer.send();
+    driver.take(effects);
+    assert!(driver.shown().countdown.is_none());
     let checkpoint = driver.save(true);
     let (token, Call::Clip { payload, .. }) = driver.call() else {
         panic!()
@@ -1810,8 +1849,9 @@ fn ambiguous_speech_job_recovers_by_status_without_reupload_or_partial_delivery(
     restored.save(true);
     assert!(restored.calls.is_empty());
     assert_eq!(restored.shown().clips[0].transcript, "first");
-    restored.composer.send();
-    restored.expire();
+    let effects = restored.composer.send();
+    restored.take(effects);
+    assert!(restored.shown().countdown.is_none());
     restored.save(true);
     let (token, Call::Clip { payload, .. }) = restored.call() else {
         panic!()
@@ -1847,8 +1887,9 @@ fn voice_with_existing_files_or_text_never_auto_sends() {
     driver.take(effects);
     driver.save(true);
     assert!(driver.shown().combined && driver.shown().countdown.is_none());
-    driver.composer.send();
-    driver.expire();
+    let effects = driver.composer.send();
+    driver.take(effects);
+    assert!(driver.shown().countdown.is_none());
     driver.save(true);
     let (token, Call::Clip { payload, .. }) = driver.call() else {
         panic!()
@@ -1873,9 +1914,8 @@ fn voice_with_existing_files_or_text_never_auto_sends() {
 #[test]
 fn explicit_session_departure_expires_only_a_live_countdown_once() {
     for expire_first in [false, true] {
-        let mut d = preview();
-        assert!(d.composer.leaving_session(&target()).is_empty());
-        d.composer.send();
+        assert!(preview().composer.leaving_session(&target()).is_empty());
+        let mut d = automatic();
         let ticket = d.shown().countdown.unwrap();
         if expire_first {
             let effects = d.composer.countdown_elapsed(ticket, elapsed());
@@ -1900,8 +1940,7 @@ fn explicit_session_departure_expires_only_a_live_countdown_once() {
         assert_eq!(payload["expected_conversation_id"], "conv-1");
     }
     for cancel in [false, true] {
-        let mut d = preview();
-        d.composer.send();
+        let mut d = automatic();
         if cancel {
             d.composer.cancel_countdown();
         }
@@ -1929,8 +1968,9 @@ fn composed_departure_finishes_in_the_original_editor_even_across_a_quick_return
         };
         d.composer.update(original.clone(), true, preferences());
         second_clip(&mut d);
-        d.composer.send();
-        let ticket = d.shown().countdown.unwrap();
+        let effects = d.composer.send();
+        d.take(effects);
+        assert!(d.shown().countdown.is_none());
         let effects = d.composer.leaving_session(&original);
         d.take(effects);
         let next = Target {
@@ -1942,7 +1982,6 @@ fn composed_departure_finishes_in_the_original_editor_even_across_a_quick_return
         d.take(effects);
         let (load, _) = d.loads.pop_front().unwrap();
         d.composer.loaded(load, None);
-        assert!(d.composer.countdown_elapsed(ticket, elapsed()).is_empty());
         for i in 0..2 {
             d.save(true);
             let (token, Call::Clip { payload, .. }) = d.call() else {
@@ -1977,7 +2016,8 @@ fn failed_send_checkpoint_reports_the_original_session_after_switching() {
         if composed {
             second_clip(&mut d);
         }
-        d.composer.send();
+        let effects = d.composer.send();
+        d.take(effects);
         let effects = d.composer.leaving_session(&target());
         d.take(effects);
         d.composer.update(
@@ -2003,7 +2043,8 @@ fn simultaneous_departures_are_bounded_and_late_errors_follow_each_recipient() {
     let mut original = target();
     let mut replies = Vec::new();
     for index in 1..=4 {
-        d.composer.send();
+        let effects = d.composer.send();
+        d.take(effects);
         let effects = d.composer.leaving_session(&original);
         d.take(effects);
         d.save(true);
@@ -2032,11 +2073,15 @@ fn simultaneous_departures_are_bounded_and_late_errors_follow_each_recipient() {
         d.save(true);
     }
     let id = d.shown().id;
-    d.composer.send();
-    let effects = d.composer.leaving_session(&original);
-    assert!(
-        matches!(effects.as_slice(), [Effect::BackgroundFailure { session, .. }] if session == &original.session)
-    );
+    let effects = d.composer.send();
+    d.take(effects);
+    assert!(d.shown().countdown.is_none());
+    assert!(d
+        .composer
+        .notice()
+        .1
+        .contains("Other recordings are still sending"));
+    assert!(d.composer.leaving_session(&original).is_empty());
     assert!(d.saves.is_empty() && d.calls.is_empty());
     for (token, expected) in replies.into_iter().rev() {
         let effects = d.composer.answered(token, Err("offline".into()));
@@ -2045,8 +2090,9 @@ fn simultaneous_departures_are_bounded_and_late_errors_follow_each_recipient() {
         );
         assert_eq!(d.shown().id, id);
     }
-    d.composer.send();
-    d.expire();
+    let effects = d.composer.send();
+    d.take(effects);
+    assert!(d.shown().countdown.is_none());
     d.save(true);
     let (_, Call::Voice { session, .. }) = d.call() else {
         panic!()

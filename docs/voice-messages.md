@@ -67,10 +67,14 @@ on this device. The setting preserves the existing preview preference.
 
 - **Automatically** (default) starts a three-second countdown when you finish
   a single recording in an empty editor. No further Send click is needed.
-- **After review** keeps a preview until you press **Send**. This also starts
-  a three-second countdown.
+- **After review** keeps a preview until you press **Send**.
 
-The countdown starts after saving the draft and obtaining any required
+Sending a saved draft starts immediately after any required confirmation.
+This includes pressing **Send** or Enter after stopping an automatic countdown.
+Zerus still checks the recipient and provider and saves the delivery attempt
+before contacting the service.
+
+The automatic countdown starts after saving the draft and obtaining any required
 confirmation. The ring and remaining seconds appear inside **Stop** in the
 same place as **Send**. Clicking anywhere on the button, including the number,
 pressing Escape or starting playback leaves a preview without
@@ -122,7 +126,7 @@ without contacting the agent. Closing the list stops playback. The recording
 menu holds provider selection, refresh and details.
 
 Editing text, adding files or recording another clip stops the countdown. Press **Send**
-or Enter to send the combined message. After the countdown Zerus obtains
+or Enter to send the combined message. Zerus immediately requests the
 missing transcripts in recording order. An interrupted speech job is checked
 by its saved job ID. A failed transcription keeps all clips, text and files.
 Changing the original draft or its recipient invalidates the pending send. Direct audio and
