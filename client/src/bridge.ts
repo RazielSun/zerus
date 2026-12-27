@@ -1340,7 +1340,9 @@ export type ChatAccess = {
   ticket: string | null; candidate: ChatPerson | null;
 };
 export type CollectionDelay = "five" | "ten" | "thirty" | "manual";
+export type BotAvatar = "mark" | "chat" | "pilot" | "jade" | "orbit";
 export type ChatCommand =
+  | { op: "sync_profile"; key: string; avatar: BotAvatar }
   | { op: "collection_delay"; key: string; delay: CollectionDelay }
   | { op: "access"; key: string; project: string | null; action: AccessAction }
   | { op: "voice_options"; key: string }
@@ -1359,6 +1361,7 @@ export type ChatCommand =
   | { op: "open_forum" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  profile?: { avatar: BotAvatar; status: "syncing" | "synced" | "custom" | "incomplete" };
   collection_delay?: CollectionDelay;
   access?: ChatAccess;
   voice?: ChatSpeechProvider;

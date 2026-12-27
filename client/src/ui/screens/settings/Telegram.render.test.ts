@@ -717,3 +717,42 @@ it("changes progress independently of auto-export, resets projects and explains 
     applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
   }
 });
+
+it("previews five profile photos and sends only a bundled choice on explicit sync", async () => {
+  mock.mockResolvedValueOnce({ ...connected, profile: { avatar: "mark", status: "custom" } })
+    .mockResolvedValue({ ...connected, profile: { avatar: "pilot", status: "synced" } });
+  mount();
+  await vi.waitFor(() => expect(button("Sync profile…")).toBeTruthy());
+  expect(document.body.textContent).toContain("left unchanged");
+  button("Sync profile…").click();
+  expect(document.querySelectorAll(".tg-avatar-list img")).toHaveLength(5);
+  button("Robot pilot").click();
+  expect(button("Robot pilot").getAttribute("aria-pressed")).toBe("true");
+  expect(document.body.textContent).toContain("for @fixture_bot");
+  expect(mock).toHaveBeenCalledTimes(1);
+  button("Cancel").click();
+  expect(mock).toHaveBeenCalledTimes(1);
+  button("Sync profile…").click();
+  button("Robot pilot").click();
+  button("Sync profile").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Zerus profile applied"));
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "sync_profile", key: "account", avatar: "pilot" }, undefined);
+  expect(document.querySelector(".tg-profile-icon")?.getAttribute("src")).toBe("/telegram/pilot.jpg");
+  button("Sync profile…").click();
+  expect(button("Robot pilot").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("refreshes sync status and keeps a profile failure separate from the connection", async () => {
+  vi.useFakeTimers();
+  mock.mockResolvedValueOnce({ ...connected, profile: { avatar: "mark", status: "syncing" } })
+    .mockResolvedValue({ ...connected, profile: { avatar: "mark", status: "incomplete" } });
+  mount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button("Sync profile…").disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(button("Sync profile…").disabled).toBe(false);
+  expect(document.body.textContent).toContain("Profile sync was not completed");
+  expect(document.body.textContent).toContain("Bot connected");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(mock).toHaveBeenCalledTimes(2);
+});

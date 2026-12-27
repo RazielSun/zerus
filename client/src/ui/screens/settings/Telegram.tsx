@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, Match, onMount, Show, Switch } from "solid-js";
-import type { ChatForum, ChatSpeechProvider, CollectionDelay } from "../../../bridge";
+import type { BotAvatar, ChatForum, ChatSpeechProvider, CollectionDelay } from "../../../bridge";
 import { telegram, TelegramLoading } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { automaticFor, createChatView } from "../../../store/externalChat";
@@ -52,6 +52,7 @@ function ConnectBot(props: { chat: Chat }) {
           </Show>
         </Row>
         <p class="set-hint">{tr("Only confirm your own account. Connecting lets this bot read messages in every group you add it to. Use a dedicated bot.")}</p>
+        <p class="set-hint">{tr("Zerus will set the bot’s public photo, descriptions and command menus. Its name and username stay the same.")}</p>
         <Actions>
           <button class="btn" disabled={busy()} onClick={() => run({ op: "cancel", ticket: view()!.pending! })}>{tr("Cancel")}</button>
           <button class="btn primary" disabled={busy() || !view()?.candidate} onClick={() => run({ op: "confirm", ticket: view()!.pending! })}>{tr("Confirm account")}</button>
@@ -81,7 +82,9 @@ function ConnectedBot(props: { chat: Chat }) {
   return <>
     <Group>
       <div class="tg-line tg-bot">
-        <span class="tg-logo">{telegram.badge()}</span>
+        <Show when={view()?.profile?.status === "synced"} fallback={<span class="tg-logo">{telegram.badge()}</span>}>
+          <img class="tg-profile-icon" alt="" src={avatarUrl(view()!.profile!.avatar)} />
+        </Show>
         <div class="tg-copy">
           <strong dir="ltr">@{view()?.bot?.name}</strong>
           <span class="tg-status" role="status">
@@ -111,6 +114,7 @@ function ConnectedBot(props: { chat: Chat }) {
         </Show>
       </Show>
       <Show when={!confirming() && !view()?.pending}>
+        <BotProfile chat={props.chat} />
         <Forwarding chat={props.chat} />
         <VoiceNotes chat={props.chat} />
       </Show>
@@ -125,6 +129,62 @@ function ConnectedBot(props: { chat: Chat }) {
       </Show>
     </Show>
   </>;
+}
+
+const avatarUrl = (avatar: BotAvatar) => "/telegram/" + avatar + ".jpg";
+
+function BotProfile(props: { chat: Chat }) {
+  const { view, busy, run } = props.chat;
+  const [choice, setChoice] = createSignal<BotAvatar>();
+  const profile = () => view()?.profile;
+  const syncing = () => profile()?.status === "syncing";
+  const options = [
+    ["mark", () => tr("Zerus mark")],
+    ["chat", () => tr("Chat bubble")],
+    ["pilot", () => tr("Robot pilot")],
+    ["jade", () => tr("Jade glass")],
+    ["orbit", () => tr("Paper plane")],
+  ] as const;
+  function apply() {
+    const avatar = choice();
+    if (!avatar || syncing() || busy()) return;
+    setChoice(undefined);
+    void run({ op: "sync_profile", key: view()!.account!, avatar });
+  }
+  return <section class="tg-voice tg-profile">
+    <div class="tg-line">
+      <div class="tg-copy">
+        <h3><Icon name="user-round-cog" size={17} />{tr("Bot profile")}</h3>
+        <p role="status">
+          <Switch fallback={tr("Use the Zerus photo, descriptions and command menus on Telegram.")}>
+            <Match when={syncing()}>{tr("Syncing profile with Telegram…")}</Match>
+            <Match when={profile()?.status === "custom"}>{tr("Your existing Telegram profile was left unchanged.")}</Match>
+            <Match when={profile()?.status === "synced"}>{tr("Zerus profile applied. Sync again to restore it after changes in Telegram.")}</Match>
+            <Match when={profile()?.status === "incomplete"}>{tr("Profile sync was not completed. Check Telegram before trying again.")}</Match>
+          </Switch>
+        </p>
+      </div>
+      <Show when={!choice()}>
+        <button class="btn" disabled={busy() || syncing()} onClick={() => setChoice(profile()?.avatar ?? "mark")}>
+          <Icon name="refresh-cw" size={14} />{tr("Sync profile…")}
+        </button>
+      </Show>
+    </div>
+    <Show when={choice()}>
+      <div class="tg-avatar-list" role="group" aria-label={tr("Choose a bot photo")}>
+        <For each={options}>{([id, label]) =>
+          <button type="button" aria-pressed={choice() === id} disabled={busy() || syncing()} onClick={() => setChoice(id)}>
+            <img src={avatarUrl(id)} alt="" />{label()}
+          </button>}
+        </For>
+      </div>
+      <p>{tr("This replaces the public photo, descriptions and command menus for @%1. The bot’s name, username and access rules stay unchanged.", view()?.bot?.name ?? "")}</p>
+      <Actions>
+        <button class="btn ghost" disabled={busy()} onClick={() => setChoice(undefined)}>{tr("Cancel")}</button>
+        <button class="btn primary" disabled={busy() || syncing()} onClick={apply}>{tr("Sync profile")}</button>
+      </Actions>
+    </Show>
+  </section>;
 }
 
 function ProgressRules(props: { chat: Chat }) {

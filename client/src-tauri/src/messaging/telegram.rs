@@ -3,6 +3,9 @@
 mod access;
 mod cards;
 mod media;
+mod profile;
+#[cfg(test)]
+pub(super) use profile::menu_body;
 #[cfg(test)]
 mod transport_tests;
 
@@ -311,6 +314,11 @@ fn decode(update: &Value) -> Option<Event> {
     } else {
         (m["caption"].as_str().unwrap_or(""), Some(media::remote(m)?))
     };
+    if id == actor && chat["type"] == "private" && forward.is_none() {
+        if let Some(request) = profile::parse(m, actor) {
+            return Some(Event::Menu(request));
+        }
+    }
     let nonce = m["text"]
         .as_str()
         .and_then(|s| s.split_once(' '))
@@ -544,6 +552,22 @@ impl Adapter for Telegram {
     // Update IDs can reset after a week. Expire the offset after retention
     // (up to 24h from creation) but well before the sequence can restart.
     const OFFSET_TTL: Option<i64> = Some(2 * 86400);
+
+    fn profile_step(
+        &self,
+        step: super::profile::Step,
+        avatar: super::profile::Avatar,
+    ) -> Result<super::profile::Step> {
+        self.apply_profile(step, avatar)
+    }
+    fn menu(
+        &self,
+        request: &super::profile::Request,
+        role: super::profile::Role,
+        links: &[super::Binding],
+    ) -> Result<()> {
+        self.send_menu(request, role, links)
+    }
 
     fn inbox_key(&self, link: &super::Binding) -> Result<super::inbox::Key> {
         super::inbox::Key::derive(self.secret().as_bytes(), link)

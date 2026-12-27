@@ -5,6 +5,7 @@ mod activity;
 mod collect;
 mod delivery;
 mod inbox;
+mod profile;
 mod reply_files;
 mod runtime;
 mod telegram;
@@ -45,6 +46,7 @@ struct Incoming {
 }
 #[derive(Clone)]
 enum Event {
+    Menu(profile::Request),
     PairOwner(String, Person),
     PairChat(String, i64, Chat, bool),
     SharedUser {
@@ -168,6 +170,13 @@ impl<'a> From<&'a str> for Part<'a> {
 trait Adapter {
     const ID: &'static str;
     const OFFSET_TTL: Option<i64> = None;
+    fn profile_step(&self, step: profile::Step, avatar: profile::Avatar) -> Result<profile::Step>;
+    fn menu(
+        &self,
+        request: &profile::Request,
+        role: profile::Role,
+        links: &[Binding],
+    ) -> Result<()>;
     fn inbox_key(&self, link: &Binding) -> Result<inbox::Key>;
     fn poll(&self, offset: i64) -> Result<Vec<Incoming>>;
     /// Read the pending batch without acknowledging any group's input.
@@ -286,6 +295,8 @@ struct UpdateDefaults {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<profile::Profile>,
     #[serde(default)]
     update_defaults: Option<UpdateDefaults>,
     #[serde(default)]
@@ -452,6 +463,10 @@ impl Pending {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SyncProfile {
+        key: String,
+        avatar: profile::Avatar,
+    },
     CollectionDelay {
         key: String,
         delay: collect::Delay,
@@ -563,6 +578,8 @@ impl From<&Binding> for ChatBinding {
 
 #[derive(Default, Serialize)]
 pub struct View {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<profile::Profile>,
     collection_delay: collect::Delay,
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<access::Panel>,
@@ -631,6 +648,7 @@ struct Worker<A, H = Host> {
     input_next: usize,
     launches: VecDeque<topics::Launch>,
     auto_error: Option<&'static str>,
+    profile_step: Option<profile::Step>,
 }
 
 impl<A: Messenger> Worker<A> {
@@ -672,6 +690,7 @@ impl<A: Messenger> Worker<A> {
             input_next: 0,
             launches: VecDeque::new(),
             auto_error: None,
+            profile_step: None,
         };
         worker.store.recover();
         worker.prune_access();
@@ -695,6 +714,9 @@ impl<A: Messenger> Worker<A> {
         let a = self.store.account.as_ref().ok_or(A::MISSING)?;
         let token = entry::<A>(&a.key)?.get_password().map_err(|_| LOCKED)?;
         self.api = Some(A::restore(token, &a.bot)?);
+        if self.store.profile.is_none() {
+            self.profile_step = Some(profile::Step::Inspect(0));
+        }
         self.fault = None;
         Ok(())
     }
@@ -920,6 +942,11 @@ impl<A: Messenger> Worker<A> {
             .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()));
         let update_override = link.and_then(|l| l.update_override);
         let mut v = View {
+            profile: if s.is_none() && account.is_some() {
+                self.profile_view()
+            } else {
+                None
+            },
             collection_delay: self.store.collection_delay,
             access: None,
             voice: account
@@ -1005,7 +1032,8 @@ impl<A: Messenger> Worker<A> {
 impl<A, H> Worker<A, H> {
     fn polling(&self) -> bool {
         self.api.is_some()
-            && (self.picker.is_some()
+            && (self.store.account.is_some()
+                || self.picker.is_some()
                 || self.pending.is_some()
                 || !self.store.receipts.is_empty()
                 || self.store.links.iter().any(|l| !l.paused))
@@ -1023,6 +1051,7 @@ impl<A, H> Worker<A, H> {
         self.pending = None;
         if self.store.account.is_none() {
             self.api = None;
+            self.profile_step = None;
             self.store = Store {
                 cleanup: self.store.cleanup.take(),
                 ..Store::default()
@@ -1075,7 +1104,7 @@ impl<A: Messenger> Worker<A> {
                     owner,
                     voice: None,
                 });
-                self.persist()?;
+                self.begin_profile(profile::Avatar::default())?;
             }
             Pairing::Forum {
                 project,
@@ -1104,6 +1133,16 @@ impl<A: Messenger> Worker<A> {
         let s = s.as_ref();
         let account = self.store.account.as_ref();
         match command {
+            Command::SyncProfile { key, avatar } => {
+                if s.is_some()
+                    || account.is_none_or(|a| a.key != key)
+                    || self.pending.is_some()
+                    || self.profile_step.is_some()
+                {
+                    return Err(STALE);
+                }
+                self.begin_profile(avatar)?;
+            }
             Command::CollectionDelay { key, delay } => {
                 if s.is_some() || account.is_none_or(|a| a.key != key) {
                     return Err(STALE);

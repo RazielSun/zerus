@@ -19,6 +19,7 @@ struct FakeAdapter {
     answers: RefCell<Vec<String>>,
     incoming: RefCell<Vec<Incoming>>,
     poll_offset: Cell<i64>,
+    menus: RefCell<Vec<(i64, profile::Role)>>,
     disable_on_poll: Option<Arc<AtomicU64>>,
     pending_failed: Cell<bool>,
     sent: RefCell<Vec<(i64, String)>>,
@@ -36,6 +37,17 @@ impl Adapter for FakeAdapter {
     const ID: &'static str = "fixture";
     const OFFSET_TTL: Option<i64> = Telegram::OFFSET_TTL;
 
+    fn profile_step(&self, _: profile::Step, _: profile::Avatar) -> Result<profile::Step> {
+        if self.no_network.get() {
+            Err(UNAVAILABLE)
+        } else {
+            Ok(profile::Step::Synced)
+        }
+    }
+    fn menu(&self, req: &profile::Request, role: profile::Role, _: &[Binding]) -> Result<()> {
+        self.menus.borrow_mut().push((req.actor, role));
+        Ok(())
+    }
     fn inbox_key(&self, link: &Binding) -> Result<inbox::Key> {
         inbox::Key::derive(b"test credential", link)
     }
@@ -387,6 +399,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
             next: 0,
             input_next: 0,
             auto_error: None,
+            profile_step: None,
             launches: VecDeque::new(),
         },
     )
@@ -653,7 +666,7 @@ fn pairing_fences_only_its_own_backlog_and_keeps_the_open_chat_link() {
 }
 
 #[test]
-fn cancelling_the_last_selector_clears_only_the_idle_poll_error() {
+fn cancelling_the_last_selector_keeps_a_connected_bot_listening_for_private_commands() {
     let (_temp, mut w) = fixture();
     let id = w.store.links[0].id.clone();
     let selector = || {
@@ -669,11 +682,12 @@ fn cancelling_the_last_selector_clears_only_the_idle_poll_error() {
     w.store.links[0].pause();
     w.pending = Some(selector());
     w.cancel();
-    assert_eq!(w.poll_error, None);
+    assert_eq!(w.poll_error, Some(UNAVAILABLE));
     assert!(w.api.is_some());
+    assert!(w.polling());
     w.pending = Some(selector());
     assert!(w.polling());
-    assert_eq!(w.poll_error, None);
+    assert_eq!(w.poll_error, Some(UNAVAILABLE));
     w.api = None;
     w.fault = Some(LOCKED);
     w.cancel();
@@ -2846,4 +2860,142 @@ fn progress_commands_require_current_account_and_project_and_do_not_list_default
     assert!(view.update_defaults.is_none());
     assert_eq!(view.trusted_count, Some(0));
     assert!(!view.updates);
+}
+
+#[test]
+fn private_start_works_before_the_first_link_and_does_not_repeat_after_restart() {
+    let (_temp, mut w) = fixture();
+    w.store.links.clear();
+    assert!(w.polling());
+    let update = Incoming {
+        id: 47,
+        event: Some(Event::Menu(profile::Request {
+            actor: 44,
+            bot: None,
+            date: chrono::Utc::now().timestamp(),
+            russian: false,
+            help: false,
+        })),
+    };
+    w.api
+        .as_ref()
+        .unwrap()
+        .incoming
+        .replace(vec![update.clone()]);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert_eq!(w.store.offset, 48);
+    w.api.as_ref().unwrap().incoming.replace(vec![update]);
+    w.tick().unwrap();
+    assert_eq!(
+        w.api.as_ref().unwrap().menus.borrow().as_slice(),
+        &[(44, profile::Role::Visitor)]
+    );
+    assert!(w.store.links.is_empty());
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+}
+
+#[test]
+fn profile_uploads_are_reserved_once_and_failure_does_not_disconnect_the_bot() {
+    use profile::{Avatar, Status, Step};
+    let (_temp, mut w) = fixture();
+    w.begin_profile(Avatar::Jade).unwrap();
+    assert_eq!(load(&w.file).profile.unwrap().status, Status::Incomplete);
+    assert_eq!(w.profile_view().unwrap().status, Status::Syncing);
+    w.api.as_ref().unwrap().no_network.set(true);
+    w.advance_profile();
+    assert_eq!(w.profile_step, None);
+    w.store = load(&w.file);
+    w.store.recover();
+    assert_eq!(w.store.profile.unwrap().status, Status::Incomplete);
+    assert!(w.polling() && w.store.links.len() == 1);
+    w.api.as_ref().unwrap().no_network.set(false);
+    w.begin_profile(Avatar::Orbit).unwrap();
+    assert_eq!(w.profile_step, Some(Step::Apply(0)));
+    w.advance_profile();
+    let saved = load(&w.file).profile.unwrap();
+    assert_eq!(saved.status, Status::Synced);
+    assert_eq!(saved.avatar, Avatar::Orbit);
+}
+
+#[test]
+fn profile_sync_is_limited_to_the_current_settings_account_and_bundled_artwork() {
+    use profile::Avatar;
+    let (temp, fixture) = fixture();
+    let host = Host {
+        pump: crate::pump::Pump::default(),
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut worker = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    worker.store = fixture.store;
+    let selected = worker.store.links[0].id.selection.clone();
+    let command = |key: &str| Command::SyncProfile {
+        key: key.into(),
+        avatar: Avatar::Chat,
+    };
+    assert!(matches!(
+        worker.handle(command("fixture"), Some(selected)),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        worker.handle(command("replaced"), None),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        worker.handle(command("fixture"), None),
+        Err(LOCKED)
+    ));
+    for body in [
+        json!({"op":"sync_profile","key":"fixture","avatar":"/tmp/arbitrary.jpg"}),
+        json!({"op":"sync_profile","key":"fixture","avatar":"jade","url":"https://example.invalid"}),
+    ] {
+        assert!(serde_json::from_value::<Command>(body).is_err());
+    }
+    worker.api = Some(Telegram::new(format!("1:{}", "a".repeat(32))).unwrap());
+    assert!(worker.handle(command("fixture"), None).is_ok());
+    assert!(matches!(
+        worker.handle(command("fixture"), None),
+        Err(STALE)
+    ));
+}
+
+#[test]
+fn only_the_owner_gets_private_destinations_and_only_five_active_chats() {
+    use profile::{Request, Role};
+    let (_temp, mut w) = fixture();
+    let sample = w.store.links.pop().unwrap();
+    let links: Vec<_> = (0..8)
+        .map(|i| {
+            let mut link = sample.clone();
+            link.chat.title = format!("Private group {i}");
+            link.chat.large = true;
+            link.chat.id = Address::Topic {
+                group: -1_000_000_000_007,
+                thread: 10 + i,
+            };
+            link.paused = i == 7;
+            link.uncertain = i == 6;
+            link
+        })
+        .collect();
+    let req = Request {
+        actor: 7,
+        date: 19,
+        help: false,
+        russian: false,
+        bot: None,
+    };
+    for role in [Role::Owner, Role::Manager, Role::Member, Role::Visitor] {
+        let body = telegram::menu_body(&req, role, &links);
+        let wire = body.to_string();
+        if role == Role::Owner {
+            assert_eq!(wire.matches("https://t.me/c/").count(), 5);
+            assert!(wire.contains("https://t.me/c/7/15"));
+            assert!(wire.contains("Private group 5"));
+            assert!(!wire.contains("Private group 6") && !wire.contains("Private group 7"));
+        } else {
+            assert!(!wire.contains("Private group") && !wire.contains("t.me/c/"));
+        }
+    }
 }

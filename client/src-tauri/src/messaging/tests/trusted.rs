@@ -317,3 +317,39 @@ fn revoking_one_of_two_collectors_retires_only_their_card_and_content() {
         2
     );
 }
+
+#[test]
+fn the_private_menu_respects_guest_grants_project_moves_and_the_operator_identity() {
+    use profile::{Request, Role};
+    let (_temp, mut w) = fixture();
+    topic(&mut w);
+    w.access(project(), Action::Customize).unwrap();
+    add(&mut w, project, 23, true);
+    add(&mut w, project, 24, false);
+    let date = chrono::Utc::now().timestamp() + 2;
+    let request = |actor| Request {
+        actor,
+        date,
+        help: false,
+        russian: false,
+        bot: Some("TEST_bot".into()),
+    };
+    for (actor, role) in [
+        (7, Role::Owner),
+        (23, Role::Manager),
+        (24, Role::Member),
+        (25, Role::Visitor),
+    ] {
+        assert_eq!(w.menu_role(&request(actor), date), Ok(Some(role)));
+    }
+    let mut stale = request(23);
+    stale.date -= 60;
+    assert_eq!(w.menu_role(&stale, date), Ok(Some(Role::Visitor)));
+    w.host.moved.set(true);
+    assert_eq!(w.menu_role(&request(23), date), Ok(Some(Role::Visitor)));
+    assert_eq!(w.menu_role(&request(24), date), Ok(Some(Role::Visitor)));
+    let mut other = request(7);
+    other.bot = Some("other_bot".into());
+    assert_eq!(w.menu_role(&other, date), Ok(None));
+    assert_eq!(w.menu_role(&request(7), date + 601), Ok(None));
+}

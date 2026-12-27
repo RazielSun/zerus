@@ -43,6 +43,24 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.pin_access(i)?;
             }
             match update.event {
+                Some(Event::Menu(request)) => {
+                    if let Some(role) = self.menu_role(&request, now)? {
+                        // A private command never enters Activity. A lost
+                        // response must not repeat after a crash.
+                        self.store.offset = update.id + 1;
+                        self.store.last_update = now;
+                        self.persist()?;
+                        dirty = false;
+                        self.activation.check()?;
+                        let _ = self.api.as_ref().ok_or(LOCKED)?.menu(
+                            &request,
+                            role,
+                            &self.store.links,
+                        );
+                        drained &= updates.peek().is_none();
+                        break;
+                    }
+                }
                 Some(Event::PairOwner(key, owner)) => {
                     if let Some(Pending {
                         nonce,
