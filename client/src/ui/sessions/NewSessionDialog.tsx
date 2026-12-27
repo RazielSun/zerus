@@ -342,7 +342,7 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
         </div>
         <Show when={chat()}>{messenger =>
           <div class="form-row">
-            <label for="ns-external-chat">{tr(messenger().label)}</label>
+            <label for="ns-external-chat">{messenger().label}</label>
             <Dropdown id="ns-external-chat" class="field" data-keys="select" aria-label={tr("External Chat")}
               disabled={!editable()} value={route()?.mode ?? "inherit"}
               options={[
