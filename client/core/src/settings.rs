@@ -285,6 +285,10 @@ pub const KEYS: &[Key] = &[
     // names no device of the client's.
     key("speech/preview_before_send", Kind::Flag(false)),
     key("speech/global_stop", Kind::Flag(false)),
+    key(
+        "speech/global_recording_keys",
+        Kind::Choice(&["legacy", "review", "pair"]),
+    ),
     key("speech/video_mode", Kind::Flag(false)),
     key("speech/manage_host", Kind::Text("")),
     // The computer Use as default chose on, and a provider change not yet

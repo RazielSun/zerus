@@ -10,16 +10,28 @@ normal click on **Voice** or **Video**. The adjacent icon immediately to its rig
 switches microphone/camera mode without opening a device and remembers the mode
 on this computer. It stays disabled while opening, recording or retaining a
 preview. Recording continues after the starting click; the next **Send** click
-requests delivery. **Stop and preview**, Space or Escape retain a reviewable draft.
+requests delivery. While recording in Zerus, Space follows the main button.
+With **Preview before sending** on, Space saves a preview. With it off,
+Space requests delivery through the same provider and confirmation checks
+as Send. **Stop and preview** and Escape always keep a reviewable draft.
+Key repeat cannot start another capture or submit a saved preview.
 **Cancel recording** discards an active capture.
 
 Switching applications or minimizing the desktop window leaves capture running.
-Space and Escape work in Zerus. **Settings > Voice input > This device** offers
-an optional global shortcut, off by default. Ctrl+Alt+Shift+Space (Control+
-Option+Shift+Space on macOS) stops the active recording for review, even in
-another application. Linux requests the shortcut through the desktop portal
-and shows the actual assigned keys or a registration error. The shortcut never
-starts a recording, sends a message or selects between multiple recorders.
+Unmodified Space and Escape stay local to Zerus. **Settings > Voice input >
+This device > Global recording shortcuts** offers four choices.
+
+- **Off** is the default.
+- **Ctrl+Space to preview** always saves a draft.
+- **Ctrl+Alt+Shift+Space to preview** (Control+Option+Shift+Space on macOS)
+  retains the original shortcut for people who already enabled it.
+- **Send or preview** requests Ctrl+Space for the main action
+  and Ctrl+Esc for preview. Selecting this mode explicitly allows sending
+  from other apps when preview before sending is off.
+
+The settings page shows the assigned keys in action order or an error.
+Linux negotiates them through the desktop portal. A recording starts only
+in Zerus. Global commands require exactly one active recording.
 The recording time limit also keeps a preview.
 
 A session audio draft appears in Activity with a player and a Send button.

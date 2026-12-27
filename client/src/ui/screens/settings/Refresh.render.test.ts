@@ -10,6 +10,7 @@ import { MobileSection } from "./Mobile";
 import { ModelServersSection } from "./ModelServersSection";
 import { PrioritySection, RecoverySection } from "./Recovery";
 import { UpdatesSection } from "./Updates";
+import { flag, text } from "../../../store/settings";
 import { VoiceSection } from "./Voice";
 
 let dispose: (() => void) | undefined;
@@ -225,6 +226,39 @@ it("keeps voice focus and details for the same provider only", async () => {
   emit({ ...busy, seq: 4, host: "other" });
   expect(host.textContent).not.toContain("Provider detail");
   expect(row()).not.toBe(first);
+});
+
+it("keeps global voice actions opt-in and separates review from sending", async () => {
+  const view = { seq: 5, hosts: [], host: "", profiles: [], selected: null, loaded: true };
+  const { host } = mount(VoiceSection, command => {
+    if (command === "speech_input") return { view, media: true };
+    if (command === "voice_microphones") return [];
+    if (command === "voice_shortcut_status") return "Assigned by desktop";
+  });
+  const button = () => host.querySelector<HTMLButtonElement>("#voice-shortcuts");
+  await vi.waitFor(() => expect(button()?.textContent).toContain("Off"));
+  expect(flag("speech/global_stop")).toBe(false);
+  const select = async (label: string) => {
+    button()!.click();
+    const item = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(el => el.textContent === label);
+    expect(item).toBeTruthy();
+    item!.click();
+    await vi.waitFor(() => {
+      expect(button()?.disabled).toBe(false);
+      expect(button()?.textContent).toContain(label);
+    });
+  };
+  await select("Ctrl+Space to preview");
+  expect(flag("speech/global_stop")).toBe(true);
+  expect(text("speech/global_recording_keys")).toBe("review");
+  expect(host.textContent).toContain("Assigned by desktop");
+  await select("Send or preview");
+  expect(text("speech/global_recording_keys")).toBe("pair");
+  expect(host.textContent).toContain("may send the recording");
+  await select("Ctrl+Alt+Shift+Space to preview");
+  expect(text("speech/global_recording_keys")).toBe("legacy");
+  await select("Off");
+  expect(flag("speech/global_stop")).toBe(false);
 });
 
 it("does not replace a focused key field when a saved model server arrives", async () => {
