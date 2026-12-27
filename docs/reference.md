@@ -12941,6 +12941,11 @@ ranges, deletions and failed row checks retain their own scheduling.
 See the [retention and tool completion measurements](benchmarks/2026-12-21-watch-completion.md)
 and [publication retry measurements](benchmarks/2026-12-27-watch-retry.md).
 
+For live row checks, Watch asks one tmux client for attached clients and
+sessions in order. Failed or incomplete replies fall back to separate
+commands. Pane and binding checks still run under the state lock.
+See the [terminal read and visible badge measurements](benchmarks/2026-12-27-watch-terminal.md).
+
 While checking saved rows, Watch allows one second for a pending
 publication. A successful revision check through the journal also
 ends that wait when the applied catalog is still eligible. The next
