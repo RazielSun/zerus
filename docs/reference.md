@@ -2771,8 +2771,9 @@ for just that session. Each session has a single active destination.
 Changing or unlinking a group or moving a session leaves its current
 export in place. Disable it before selecting a different destination.
 
-Each project group has its own **Automatically export new sessions**
-switch. New groups start with it off. Upgrading preserves the previous
+Each project and its Telegram group share a row with an **Auto-export**
+switch. Hover over the switch or focus it with Tab to see which sessions
+it covers. New groups start with it off. Upgrading preserves the previous
 setting for each linked group. Replacing a group keeps its settings.
 
 The shared group's switch applies only to projects using that group.
@@ -2788,6 +2789,17 @@ For an existing session or one created elsewhere, open **External Chat**.
 The **Connect to** button names the destination group. The bot uses a
 topic for this session and shares only new messages. Check Telegram
 before retrying if topic creation could not be confirmed.
+
+Renaming a linked session in Zerus updates the same Telegram topic. The
+thread, history and link stay intact. Shared groups keep the project prefix
+from the time of export. Project groups show only the session name. A manual
+edit in Telegram stays until the next session rename in Zerus. On upgrade,
+Zerus uses the first verified session name as a baseline for older links.
+
+The desktop syncs the latest name when the session is reachable again.
+A Telegram rate limit delays the edit. If Zerus cannot confirm a rename,
+**External Chat** shows a warning. Messaging continues. Check the title
+in Telegram before renaming the session again.
 
 **Disconnect session** stops both directions for one session. It keeps the topic
 and the bot in the group. Zerus remembers the last 64 disabled topics on

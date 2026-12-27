@@ -18,6 +18,7 @@ struct FakeAdapter {
     pending_failed: Cell<bool>,
     sent: RefCell<Vec<(i64, String)>>,
     topics: RefCell<Vec<(i64, String)>>,
+    edits: RefCell<Vec<(i64, i64, String)>>,
     no_network: Cell<bool>,
     lost_ack: Cell<bool>,
     rate_limit: Cell<bool>,
@@ -98,6 +99,16 @@ impl Adapter for FakeAdapter {
         topics.push((group, title.to_owned()));
         Ok(41 + topics.len() as i64)
     }
+    fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit {
+        self.edits.borrow_mut().push((group, thread, title.into()));
+        if self.rate_limit.get() {
+            TopicEdit::RetryAfter(30)
+        } else if self.lost_ack.get() {
+            TopicEdit::Unconfirmed
+        } else {
+            TopicEdit::Confirmed
+        }
+    }
     fn leave(&self, _: i64) -> Result<()> {
         unreachable!()
     }
@@ -115,16 +126,24 @@ struct FakeHost {
     denied: Cell<bool>,
     before_send: Cell<bool>,
     stamps: Cell<u32>,
+    title: RefCell<String>,
     reply: Cell<bool>,
     page: RefCell<Option<serde_json::Value>>,
 }
 impl Sessions for FakeHost {
-    fn stamp(&self, _: &Identity) -> Result<(Option<f64>, bool)> {
+    fn stamp(&self, _: &Identity) -> Result<Stamp> {
         self.stamps.set(self.stamps.get() + 1);
         if self.changed.get() || self.before_send.get() && self.stamps.get() == 3 {
             return Err(STALE);
         }
-        Ok((Some(if self.reply.get() { 2. } else { 1. }), false))
+        Ok(Stamp {
+            updated_at: Some(if self.reply.get() { 2. } else { 1. }),
+            working: false,
+            title: self.title.borrow().clone(),
+        })
+    }
+    fn legacy_project(&self, _: &Identity) -> Option<String> {
+        Some("Design".into())
     }
     fn read(&self, id: &Identity, _: i64, updates: bool) -> Result<activity::Page> {
         self.stamp(id)?;
@@ -226,6 +245,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         problem: None,
         polled: None,
         chat: Chat {
+            topic: None,
             scope: Scope::Session,
             id: Address::Group(-17),
             title: "Example".into(),
@@ -1253,6 +1273,7 @@ fn list_badges_exposes_only_bound_session_identity_and_chat_label() {
     worker.pending = Some(Pending::new(Pairing::Group {
         id: worker.store.links[0].id.clone(),
         candidate: Some(Chat {
+            topic: None,
             scope: Scope::Session,
             id: Address::Group(-20),
             title: "Not confirmed".into(),
@@ -1414,7 +1435,7 @@ fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
         w.attach_topic(
             w.store.links[0].id.clone(),
             &forum(-21, Some("p")),
-            "Design",
+            TopicTitle::new(None, "Design"),
             true,
             false
         ),
@@ -1429,6 +1450,12 @@ fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
     let title = topics::topic_name(Some(&"ю".repeat(160)), &"😀".repeat(160));
     assert_eq!(title.chars().count(), 128);
     assert!(title.contains(": 😀"));
+    let long = TopicTitle::new(Some(&"ю".repeat(160)), &"😀".repeat(160));
+    assert!(long.renamed(&"😀".repeat(161)).is_none());
+    assert_eq!(
+        long.renamed("Done").unwrap(),
+        topics::topic_name(Some(&"ю".repeat(160)), "Done")
+    );
 }
 
 #[test]
@@ -1438,9 +1465,15 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let group = forum(-21, Some("design"));
     let mut sibling = id.clone();
     sibling.selection.session = "sibling".into();
-    w.attach_topic(id.clone(), &group, "Review", false, true)
-        .unwrap();
-    w.attach_topic(sibling, &group, "Spec", true, false)
+    w.attach_topic(
+        id.clone(),
+        &group,
+        TopicTitle::new(None, "Review"),
+        false,
+        true,
+    )
+    .unwrap();
+    w.attach_topic(sibling, &group, TopicTitle::new(None, "Spec"), true, false)
         .unwrap();
     let first = Address::Topic {
         group: -21,
@@ -1509,7 +1542,8 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
         .unwrap()
         .incoming
         .replace(vec![pending(first, 54), pending(second, 93)]);
-    w.attach_topic(id, &group, "Review", false, false).unwrap();
+    w.attach_topic(id, &group, TopicTitle::new(None, "Review"), false, false)
+        .unwrap();
     assert_eq!(w.store.links[1].input_after, 54);
     assert_eq!(w.store.links[1].chat.id, first);
     assert!(w.store.inactive_topics.is_empty());
@@ -1519,6 +1553,165 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     w.store.recover();
     assert!(!w.store.links[0].paused);
     assert!(w.store.links[1].paused && w.store.links[2].paused);
+}
+
+#[test]
+fn session_renames_edit_only_the_verified_thread_without_activity_or_replay() {
+    for (project, prefix, expected) in [
+        (None, Some("Design: A"), "Design: A: Finish 🎉"),
+        (Some("p"), None, "Finish 🎉"),
+    ] {
+        let (_temp, mut w) = fixture();
+        w.host.title.replace("Review".into());
+        w.tick().unwrap();
+        let id = w.store.links.remove(0).id;
+        w.attach_topic(
+            id,
+            &forum(-21, project),
+            TopicTitle::new(prefix, "Review"),
+            false,
+            false,
+        )
+        .unwrap();
+        w.tick().unwrap();
+        let cursor = w.store.links[0].cursor.clone();
+        w.host.title.replace("  Finish  🎉  ".into());
+        w.host.changed.set(true);
+        w.tick().unwrap();
+        w.host.changed.set(false);
+        w.store.links[0].paused = true;
+        w.tick().unwrap();
+        assert!(w.api.as_ref().unwrap().edits.borrow().is_empty());
+        w.store.links[0].paused = false;
+        w.tick().unwrap();
+        assert_eq!(w.store.links[0].cursor, cursor);
+        assert_eq!(w.store.links[0].chat.title, "Forum");
+        assert_eq!(w.store.links[0].input_after, 42);
+        w.store = load(&w.file);
+        w.store.recover();
+        w.host.title.replace("Finish 🎉".into());
+        w.tick().unwrap();
+        let api = w.api.as_ref().unwrap();
+        assert_eq!(*api.edits.borrow(), vec![(-21, 42, expected.to_owned())]);
+        assert_eq!(api.topics.borrow().len(), 1);
+        assert!(api.sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn old_topics_learn_a_baseline_and_disconnected_topics_wait_for_reactivation() {
+    let (_temp, mut w) = fixture();
+    let id = w.store.links.remove(0).id;
+    let group = forum(-23, None);
+    w.attach_topic(
+        id.clone(),
+        &group,
+        TopicTitle::new(Some("Design"), "Review"),
+        false,
+        false,
+    )
+    .unwrap();
+    w.store.links[0].chat.topic = None;
+    w.persist().unwrap();
+    w.store = load(&w.file);
+    w.host.title.replace("Existing".into());
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.tick().unwrap();
+    assert!(w.api.as_ref().unwrap().edits.borrow().is_empty());
+    w.host.title.replace("Updated".into());
+    w.tick().unwrap();
+    let removed = w.store.links.remove(0);
+    w.store.remember_topic(removed);
+    w.host.title.replace("Offline".into());
+    w.tick().unwrap();
+    assert_eq!(
+        *w.api.as_ref().unwrap().edits.borrow(),
+        vec![(-23, 42, "Design: Updated".into())]
+    );
+    w.attach_topic(
+        id,
+        &group,
+        TopicTitle::new(Some("Design"), "Offline"),
+        false,
+        false,
+    )
+    .unwrap();
+    w.tick().unwrap();
+    let api = w.api.as_ref().unwrap();
+    assert_eq!(api.topics.borrow().len(), 1);
+    assert_eq!(api.edits.borrow()[1], (-23, 42, "Design: Offline".into()));
+}
+
+#[test]
+fn uncertain_topic_edits_survive_restart_and_do_not_block_replies_or_repeat() {
+    let (_temp, mut w) = fixture();
+    let id = w.store.links.remove(0).id;
+    w.attach_topic(
+        id,
+        &forum(-21, Some("p")),
+        TopicTitle::new(None, "Review"),
+        false,
+        false,
+    )
+    .unwrap();
+    w.host.title.replace("Update".into());
+    w.api.as_ref().unwrap().lost_ack.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(w.store.links[0]
+        .chat
+        .topic
+        .as_ref()
+        .unwrap()
+        .problem()
+        .is_some());
+    w.api.as_ref().unwrap().lost_ack.set(false);
+    w.host.reply.set(true);
+    w.tick().unwrap();
+    assert_eq!(w.api.as_ref().unwrap().edits.borrow().len(), 1);
+    assert_eq!(
+        *w.api.as_ref().unwrap().sent.borrow(),
+        vec![(-21, "new answer".into())]
+    );
+    w.host.title.replace("Latest".into());
+    w.tick().unwrap();
+    assert_eq!(w.api.as_ref().unwrap().edits.borrow().len(), 2);
+    assert!(load(&w.file).links[0]
+        .chat
+        .topic
+        .as_ref()
+        .unwrap()
+        .problem()
+        .is_none());
+}
+
+#[test]
+fn provider_backoff_defers_edits_and_uses_only_the_latest_name() {
+    let (_temp, mut w) = fixture();
+    let id = w.store.links.remove(0).id;
+    w.attach_topic(
+        id,
+        &forum(-21, Some("p")),
+        TopicTitle::new(None, "Review"),
+        false,
+        false,
+    )
+    .unwrap();
+    w.host.title.replace("Update".into());
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.host.title.replace("Latest".into());
+    w.tick().unwrap();
+    assert_eq!(w.api.as_ref().unwrap().edits.borrow().len(), 1);
+    assert!(w.sync_topic_title(0, "Latest", i64::MAX).unwrap());
+    assert_eq!(
+        w.api.as_ref().unwrap().edits.borrow()[1],
+        (-21, 42, "Latest".into())
+    );
 }
 
 #[test]
@@ -1723,18 +1916,37 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     assert!(worker.launched_session(&launch).is_none());
     present(2, json!(["workstation\ncodex/repo/review"]));
     assert!(worker.launched_session(&launch).as_ref() == Some(&s));
-    assert_eq!(worker.suggestion(&s, None).unwrap().1, "Review");
+    assert_eq!(worker.suggestion(&s, None).unwrap().1.name, "Review");
     assert_eq!(worker.export(&s, "-20", None, false), Err(STALE));
     worker
         .handle(Command::RemoveForum { key: "-21".into() }, None)
         .unwrap();
-    assert_eq!(worker.suggestion(&s, None).unwrap().1, "Design: Review");
+    assert_eq!(
+        worker.suggestion(&s, None).unwrap().1.name,
+        "Design: Review"
+    );
     assert_eq!(
         worker.export(&s, "-20", Some("ungrouped"), false),
         Err(STALE)
     );
+    // A rename can arrive through the catalog while Activity is closed.
+    // The durable session and conversation still identify the export.
+    assert_eq!(
+        worker.host.legacy_project(&original.id).as_deref(),
+        Some("Design")
+    );
+    let mut renamed = worker.host.current(&original.id).unwrap();
+    renamed.name = "codex/repo/final".into();
+    renamed.title = "Final".into();
+    pump.push(Change::Upsert {
+        computer: ComputerId::local(),
+        key: "run:run".into(),
+        row: renamed,
+    });
+    assert_eq!(worker.host.stamp(&original.id).unwrap().title, "Final");
     let mut link = original;
     link.chat = Chat {
+        topic: None,
         scope: Scope::Project,
         id: Address::Topic {
             group: -21,

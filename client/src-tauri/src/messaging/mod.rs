@@ -10,7 +10,7 @@ mod telegram;
 mod tests;
 mod topics;
 mod typing;
-use topics::{Address, Forum, Scope};
+use topics::{Address, Forum, Scope, TopicEdit, TopicTitle};
 
 use activity::{Cursor, Host, Identity};
 pub use runtime::{start, Messaging};
@@ -71,8 +71,15 @@ enum PostFailure {
     Unknown(&'static str),
 }
 
+struct Stamp {
+    updated_at: Option<f64>,
+    working: bool,
+    title: String,
+}
+
 trait Sessions {
-    fn stamp(&self, id: &Identity) -> Result<(Option<f64>, bool)>;
+    fn stamp(&self, id: &Identity) -> Result<Stamp>;
+    fn legacy_project(&self, id: &Identity) -> Option<String>;
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<activity::Page>;
     fn prepare(&self, id: &Identity) -> Result<String>;
     fn attachment(
@@ -157,6 +164,7 @@ trait Adapter {
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
     fn check_forum(&self, group: i64) -> Result<()>;
     fn create_topic(&self, group: i64, title: &str) -> Result<i64>;
+    fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit;
     fn leave(&self, chat: i64) -> Result<()>;
     fn parts<'a>(&self, text: &'a str) -> Vec<&'a str>;
 }
@@ -171,6 +179,8 @@ struct Chat {
     id: Address,
     #[serde(default)]
     scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topic: Option<TopicTitle>,
     title: String,
     message: i64,
     large: bool,
@@ -729,7 +739,7 @@ impl<A: Messenger> Worker<A> {
                         } else if s.is_some_and(|s| s.conversation != l.id.selection.conversation) {
                             Some("The conversation changed. Disconnect and pair again.")
                         } else {
-                            l.problem
+                            l.problem.or_else(|| l.chat.topic.as_ref()?.problem())
                         }
                     })
                 }),

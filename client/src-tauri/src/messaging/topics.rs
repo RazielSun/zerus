@@ -146,7 +146,7 @@ impl Store {
     }
 
     pub(super) fn remember_topic(&mut self, link: Binding) {
-        // Keep only the address, never the inbox or an interrupted delivery.
+        // Keep the address and title state, never the inbox or an interrupted delivery.
         if self.inactive_topics.len() >= LIMIT {
             self.inactive_topics.pop_front();
         }
@@ -154,6 +154,57 @@ impl Store {
             id: link.id,
             chat: link.chat,
         });
+    }
+}
+
+pub(super) enum TopicEdit {
+    Confirmed,
+    RetryAfter(i64),
+    Unconfirmed,
+}
+
+// Keep the original shared-group prefix even if the session later moves.
+// Never expose another project's name to an existing group.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct TopicTitle {
+    project: Option<String>,
+    pub(super) name: String,
+    #[serde(default)]
+    unconfirmed: bool,
+    #[serde(default)]
+    retry_at: i64,
+}
+
+impl TopicTitle {
+    pub(super) fn new(project: Option<&str>, session: &str) -> Self {
+        Self {
+            project: project.map(|p| topic_name(None, p)),
+            name: topic_name(project, session),
+            unconfirmed: false,
+            retry_at: 0,
+        }
+    }
+
+    // The usual idle check should not format or allocate a new name.
+    // Normalize and apply Telegram's length limit only on a mismatch.
+    pub(super) fn renamed(&self, title: &str) -> Option<String> {
+        let session = match &self.project {
+            Some(project) => self
+                .name
+                .strip_prefix(project)
+                .and_then(|s| s.strip_prefix(": ")),
+            None => Some(self.name.as_str()),
+        };
+        if session == Some(title) {
+            return None;
+        }
+        let name = topic_name(self.project.as_deref(), title);
+        (name != self.name).then_some(name)
+    }
+
+    pub(super) fn problem(&self) -> Option<&'static str> {
+        self.unconfirmed
+            .then_some("Could not confirm the topic rename. Check the title in Telegram.")
     }
 }
 
@@ -179,6 +230,64 @@ pub(super) fn topic_name(project: Option<&str>, session: &str) -> String {
 }
 
 impl<A: Adapter, H: Sessions> Worker<A, H> {
+    /// Consume one rotation slot only when recording a baseline or editing a topic.
+    pub(super) fn sync_topic_title(&mut self, i: usize, title: &str, now: i64) -> Result<bool> {
+        let link = &mut self.store.links[i];
+        let Address::Topic { group, thread } = link.chat.id else {
+            return Ok(false);
+        };
+        if title.trim().is_empty() {
+            return Ok(false);
+        }
+        let Some(topic) = &mut link.chat.topic else {
+            // Older versions only saved the group name. Do not overwrite
+            // hand-edited Telegram titles when upgrading.
+            let prefix = match link.chat.scope {
+                Scope::Global => {
+                    let Some(project) = self.host.legacy_project(&link.id) else {
+                        return Ok(false);
+                    };
+                    Some(project)
+                }
+                Scope::Project => None,
+                Scope::Session => return Ok(false),
+            };
+            link.chat.topic = Some(TopicTitle::new(prefix.as_deref(), title));
+            self.persist()?;
+            return Ok(true);
+        };
+        if topic.retry_at > now {
+            return Ok(false);
+        }
+        let Some(name) = topic.renamed(title) else {
+            return Ok(false);
+        };
+        // Journal the intended name before crossing the network. A lost
+        // response must not trigger another edit or block message delivery.
+        let previous = topic.clone();
+        topic.name.clone_from(&name);
+        topic.unconfirmed = true;
+        topic.retry_at = 0;
+        self.persist()?;
+        self.activation.check()?;
+        let result = self
+            .api
+            .as_ref()
+            .ok_or(LOCKED)?
+            .edit_topic(group, thread, &name);
+        let topic = self.store.links[i].chat.topic.as_mut().ok_or(STATE)?;
+        match result {
+            TopicEdit::Confirmed => topic.unconfirmed = false,
+            TopicEdit::RetryAfter(delay) => {
+                *topic = previous;
+                topic.retry_at = delivery::retry_deadline(chrono::Utc::now(), delay);
+            }
+            TopicEdit::Unconfirmed => return Ok(true),
+        }
+        self.persist()?;
+        Ok(true)
+    }
+
     // A changed destination invalidates only its own pending launches.
     pub(super) fn discard_launches_for(&mut self, project: Option<&str>) {
         self.launches.retain(|l| match project {
@@ -231,7 +340,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         &mut self,
         id: Identity,
         forum: &Forum,
-        name: &str,
+        title: TopicTitle,
         automatic: bool,
         updates: bool,
     ) -> Result<()> {
@@ -258,6 +367,11 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             .position(|old| old.matches(&id) && old.chat.id.group() == forum.group)
         {
             let mut chat = self.store.inactive_topics[i].chat.clone();
+            if let Some(old) = &mut chat.topic {
+                old.project = title.project;
+            } else {
+                chat.topic = Some(title);
+            }
             chat.scope = forum.scope();
             chat.title = forum.title.clone();
             // The thread already exists. Fence both directions just like a
@@ -276,7 +390,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             page.link_cursor(updates)
         };
         self.activation.check()?;
-        let thread = api.create_topic(forum.group, name)?;
+        let thread = api.create_topic(forum.group, &title.name)?;
         let address = Address::Topic {
             group: forum.group,
             thread,
@@ -299,6 +413,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let chat = Chat {
             id: address,
             scope: forum.scope(),
+            topic: Some(title),
             large: true,
             title: forum.title.clone(),
             message: thread,
@@ -370,7 +485,7 @@ impl<A: Messenger> Worker<A> {
         &self,
         s: &Selection,
         launch_project: Option<&str>,
-    ) -> Result<(&Forum, String)> {
+    ) -> Result<(&Forum, TopicTitle)> {
         let (project, label, title) = self
             .host
             .pump
@@ -383,7 +498,7 @@ impl<A: Messenger> Worker<A> {
         let forum = self.store.forum(&project).ok_or(STALE)?;
         Ok((
             forum,
-            topic_name(forum.project.is_none().then_some(&label), &title),
+            TopicTitle::new(forum.project.is_none().then_some(&label), &title),
         ))
     }
 
@@ -395,12 +510,12 @@ impl<A: Messenger> Worker<A> {
         updates: bool,
     ) -> Result<()> {
         let id = self.host.capture(s)?;
-        let (forum, name) = self.suggestion(s, launch_project)?;
-        if forum.key != key || name.trim().is_empty() {
+        let (forum, title) = self.suggestion(s, launch_project)?;
+        if forum.key != key || title.name.trim().is_empty() {
             return Err(STALE);
         }
         let forum = forum.clone();
-        self.attach_topic(id, &forum, &name, launch_project.is_some(), updates)?;
+        self.attach_topic(id, &forum, title, launch_project.is_some(), updates)?;
         self.auto_error = None;
         Ok(())
     }

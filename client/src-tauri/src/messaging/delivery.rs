@@ -1,7 +1,7 @@
 use super::*;
 
 // Deadlines persist in whole seconds. Never shorten the provider's retry interval.
-fn retry_deadline(now: chrono::DateTime<chrono::Utc>, delay: i64) -> i64 {
+pub(super) fn retry_deadline(now: chrono::DateTime<chrono::Utc>, delay: i64) -> i64 {
     now.timestamp()
         .saturating_add(delay)
         .saturating_add(i64::from(now.timestamp_subsec_nanos() != 0))
@@ -240,7 +240,16 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if link.progress.as_ref().is_some_and(|p| p.retry_at > now) {
             return Ok(false);
         }
-        let (updated_at, working) = self.host.stamp(&link.id)?;
+        let Stamp {
+            updated_at,
+            working,
+            title,
+        } = self.host.stamp(&link.id)?;
+        // A rename need not change the Activity timestamp.
+        if self.sync_topic_title(i, &title, now)? {
+            return Ok(true);
+        }
+        let link = &mut self.store.links[i];
         let pending_update = link.progress.as_ref().is_some_and(|p| p.update);
         let poll_seconds = if pending_update || (working && link.cursor.updates_enabled()) {
             3
