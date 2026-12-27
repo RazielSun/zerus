@@ -1,3 +1,4 @@
+import { searchMetadata } from "./searchScope";
 import { batch, createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js";
 import * as bridge from "../bridge";
 import { bindArchivedRows as bindActionRows } from "./actions";
@@ -494,7 +495,7 @@ export const { archive, archiveRows, archiveCount, archiveTip, archiveRevealScop
     projects: projectFilter,
     firstRequest: Date.now(),
     active: () => stateFilter() === "archived" && page() === "sessions",
-    query: search,
+    query: () => searchMetadata() ? search() : "",
     computers: () => pagingComputers(catalog.computers, firstRows().values(), machineFilter(), machineCards),
   });
   const archiveRevealScope = () => JSON.stringify([search(), machineFilter(), projectFilter(), accountFilter(), folderFilter(), archive.range()]);

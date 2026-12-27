@@ -20,7 +20,7 @@ vi.mock("../../store/contentSearch", async () => {
   return {
     contentSearch: { errors: () => [], busy: () => false, refresh: () => {} },
     searchItems: () => [{ id: "metadata:k1", session, run: "", conversation: "" }],
-    searchStatus: () => "0 messages, 1 session, 1 creation",
+    searchSummary: () => ({ label: "Matches", limited: false, issues: [] }), searchStatus: () => "0 messages, 1 session, 1 creation",
     activateSearchItem: (item: { id: string }) => fixture.activated.push(item.id),
     searchCursor: cursor, setSearchCursor: setCursor,
   };

@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { applyBatch } from "./catalog";
 import { setPage, setSearch, setStateFilter } from "./ui";
-import { contentSearch, searchItems, searchStatus } from "./contentSearch";
+import { groupCalls, type SearchItem, contentSearch, searchItems, searchStatus } from "./contentSearch";
 import { metadataMatches, type SearchReply } from "./content-search-model";
 import { emptyBatch } from "../types";
 import { rowOut } from "./testing";
@@ -44,4 +44,16 @@ it("stops at the metadata cap and adds local hits without scanning the catalog a
   setSearch("missing");
   expect(searchItems()).toHaveLength(0);
   expect(metadataMatches).toHaveBeenCalledTimes(320);
+});
+
+it("collapses only complete identical calls in the same session and keeps the original IDs", () => {
+  const calls = ["a","a","b","a","a"].map((key, index) => ({
+    id: String(index), session: { key }, found: { hit: {
+      category: index === 4 ? "output" : "tool", event: { detail: "read file" }, content_truncated: index === 3,
+    } },
+  })) as unknown as SearchItem[];
+  const grouped = groupCalls(calls, new Set());
+  expect(grouped.map((item) => item.id)).toEqual(["0","2","3","4"]);
+  expect(grouped[0].repeats).toBe(2);
+  expect(groupCalls(calls, new Set(["0"]))).toEqual(calls);
 });

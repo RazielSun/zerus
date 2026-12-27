@@ -26,7 +26,7 @@ mod worker;
 mod query;
 mod wire;
 pub(crate) use catalog::{DiscoveryBudget, DiscoveryProgress};
-pub(super) use discovery::legacy_sources;
+pub(super) use discovery::{legacy_sources, target_sources};
 pub(super) use metadata_cache::stamp as scan_stamp;
 pub(super) use query::read as indexed;
 pub(super) use worker::request as request_worker;
@@ -41,11 +41,11 @@ const READ_BYTES: usize = 2 << 20;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
-    name: String,
-    run_id: String,
-    conversation_id: String,
+    pub(super) name: String,
+    pub(super) run_id: String,
+    pub(super) conversation_id: String,
     #[serde(default)]
-    archive_id: String,
+    pub(super) archive_id: String,
 }
 impl Identity {
     fn target(&self) -> Target {
@@ -1136,6 +1136,7 @@ pub(super) fn dispatch(args: &[String]) -> Option<Result<i32>> {
         [mode]
             if [
                 "--index-status",
+                "--index-resume",
                 "--index-step",
                 "--index-discover",
                 "--index-catchup",
@@ -1151,7 +1152,7 @@ pub(super) fn dispatch(args: &[String]) -> Option<Result<i32>> {
         if mode == "--index-status" && !directory.exists() {
             println!(
                 "{}",
-                json!({"abi":ABI,"coverage":{"state":"cold","file_bytes":0},"worker":"background_on_demand","disposable":true})
+                json!({"abi":ABI,"coverage":{"state":"cold","file_bytes":0},"progress":{"state":"cold"},"worker":"background_on_demand","disposable":true})
             );
             return Ok(0);
         }
@@ -1206,7 +1207,10 @@ pub(super) fn dispatch(args: &[String]) -> Option<Result<i32>> {
                 json!({"abi":ABI,"progress":progress,"status":store.status()?})
             );
         } else {
-            println!("{}", store.status()?);
+            let requested = mode == "--index-resume" && request_worker(&root());
+            let mut status = store.status()?;
+            status["progress"] = worker::status(&root(), &store, &status, requested)?;
+            println!("{status}");
         }
         Ok(0)
     })())

@@ -3,6 +3,7 @@ import { fleetRefresh } from "../../bridge";
 import { tr } from "../../i18n";
 import { countedAttention } from "../../store/attention";
 import { catalog, computerFresh, computerOffline } from "../../store/catalog";
+import { pinSearch } from "../../store/searchScope";
 import { activateSearchItem, searchCursor, searchItems, setSearchCursor, type SearchItem } from "../../store/contentSearch";
 import { composer } from "../../store/composer";
 import { refreshDashboard } from "../../store/dashboard";
@@ -133,7 +134,8 @@ const shownElement = <T extends Element>(el: T | null | undefined): T | undefine
   el?.isConnected && !el.closest("[hidden]") ? el : undefined;
 
 /** Ctrl+F: the session list's search field, selected; a collapsed list opens over the conversation. */
-export function focusSessionSearch() {
+export function focusSessionSearch(global = false) {
+  pinSearch(global ? undefined : selected());
   if (page() !== "sessions") setPage("sessions");
   if (stripMode() && !peek()) setPeek(true);
   const focus = () => {
@@ -249,7 +251,8 @@ export function installWindowCommands(): () => void {
     ["session.nextAttention", () => stepSession(1, true)],
     ["session.previousAttention", () => stepSession(-1, true)],
     ["session.rename", renameSelected],
-    ["session.search", focusSessionSearch],
+    ["session.search", () => focusSessionSearch()],
+    ["session.searchAll", () => focusSessionSearch(true)],
     ["view.refresh", refreshView],
     ["tab.next", () => stepTab(1)],
     ["tab.previous", () => stepTab(-1)],

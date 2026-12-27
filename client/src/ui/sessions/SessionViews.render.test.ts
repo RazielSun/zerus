@@ -3,13 +3,15 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useSessionViewport } from "./list-viewport.testing";
+import { pinSearch, searchFilter, searchPin, setSearchFilter } from "../../store/searchScope";
+import { searchPreview, setSearchPreview } from "../../store/searchSelection";
 import { SessionList } from "./SessionList";
 import { filterCounts, listRows } from "./model";
 import { applyBatch, catalog } from "../../store/catalog";
 import { rowOut } from "../../store/testing";
 import { emptyBatch } from "../../types";
 import {
-  folderFilter, nativeStateFilter, selectedKey, setFolderFilter, setMachineFilter, setPage, setSelectedKey,
+  folderFilter, nativeStateFilter, search, typeSearch, setSearch, selectedKey, setFolderFilter, setMachineFilter, setPage, setSelectedKey,
   setStateFilter, setStripMode, stateFilter,
 } from "../../store/ui";
 import * as packages from "../../extensions/packages";
@@ -40,7 +42,7 @@ afterEach(() => {
   dispose?.();
   host.remove();
   vi.restoreAllMocks(); vi.unstubAllGlobals();
-  setStripMode(false); setMachineFilter([]); setStateFilter("all"); setSelectedKey(undefined);
+  setSearch(""); setStripMode(false); setMachineFilter([]); setStateFilter("all"); setSelectedKey(undefined);
   applyBatch({ ...emptyBatch(), computers: [source("", "ended"), source("peer", "ended")],
     replaces: [{ computer: "", rows: [] }, { computer: "peer", rows: [] }] });
 });
@@ -98,4 +100,23 @@ it("tracks only fresh Background rows and keeps the selected view visible in the
   expect(host.querySelector('.strip-filters [aria-pressed="true"]')?.textContent).toContain("0");
   dispose(); dispose = undefined;
   expect(stateFilter()).toBe("all");
+});
+
+it("Escape clears the query, pinned scope and preview without changing selection", () => {
+  dispose = render(() => createComponent(SessionList, {}), host);
+  const key = "\nrun:2";
+  setSelectedKey(key);
+  pinSearch(catalog.rows[key]);
+  setSearchFilter("mine");
+  typeSearch("needle");
+  setSearchPreview({ key, run: "", conversation: "", query: "needle", hit: {} as never });
+  expect(host.querySelector(".search-pin")).toBeTruthy();
+  const field = host.querySelector<HTMLInputElement>(".sp-search input")!;
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(search()).toBe("");
+  expect(searchFilter()).toBe("chat");
+  expect(searchPreview()).toBeUndefined();
+  expect(searchPin()).toBeUndefined();
+  expect(selectedKey()).toBe(key);
+  expect(host.querySelector(".sp-scroll[role=tree]")).toBeTruthy();
 });

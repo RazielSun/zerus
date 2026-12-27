@@ -10,7 +10,7 @@ vi.mock("../../store/contentSearch", async () => {
  const [cursor,setCursor] = createSignal("");
  const session = {key:"one",name:"codex/demo/one",title:"One",agent:"codex",machine:"example",computer:"",runId:"run-one",conversationId:"conversation-one",get archiveId(){return fixture.archived ? "archive-one" : undefined;}};
  const entries = [1,2].map(n => ({id:`one\nm${n}`,session,run:"run-one",conversation:"conversation-one",found:{computer:"",machine:"example",hit:{message_id:`m${n}`,at:n,role:"assistant",snippet:"needle",event:{type:"AgentMessage",detail:"needle"}}}}));
- return {contentSearch:{errors:()=>[],busy:()=>false,refresh(){}},searchItems:()=>searchRows(entries as never).rows,searchStatus:()=>"2 messages, 1 session",activateSearchItem:(item:{id:string})=>fixture.activated.push(item.id),searchCursor:cursor,setSearchCursor:setCursor};
+ return {contentSearch:{errors:()=>[],busy:()=>false,refresh(){}},searchItems:()=>searchRows(entries as never).rows,searchSummary: () => ({ label: "Matches", limited: false, issues: [] }), searchStatus:()=>"2 messages, 1 session",activateSearchItem:(item:{id:string})=>fixture.activated.push(item.id),searchCursor:cursor,setSearchCursor:setCursor};
 });
 vi.mock("../../store/creations",()=>({searchCards:()=>[],selectCreation(){},selectedCreation:()=>undefined}));
 vi.mock("../../store/ui",()=>({search:()=>"needle",selectedKey:()=>"one",stateFilter:()=>"all"}));

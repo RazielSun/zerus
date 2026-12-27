@@ -1,3 +1,4 @@
+import type { Category, SearchScope } from "./searchScope";
 import { speedMatches } from "../ui/sessions/speed";
 import { batch, createSignal } from "solid-js";
 import type { Session } from "../ui/sessions/types";
@@ -11,7 +12,7 @@ export const SEARCH_HITS = 200;
 export const SEARCH_ROWS = 500;
 export interface SearchHit {
   name: string; run_id: string; conversation_id: string; archive_id: string; message_id: string;
-  at: number; role: string; snippet: string; event: ActivityEvent; content_truncated: boolean;
+  at: number; role: string; category?: Category; snippet: string; event: ActivityEvent; content_truncated: boolean;
   session: ViewRow | null; group: string;
 }
 export interface SearchReply { query: string; results: SearchHit[]; truncated: boolean; unavailable_sessions: number; contents_unavailable?: boolean;
@@ -21,7 +22,7 @@ function coverageNotice(reply: SearchReply): string {
   switch (reply.search_notice) {
     case "index_unavailable": return tr("search index unavailable");
     case "at_capacity": return tr("search index at capacity");
-    case "indexing": return tr("indexing history…");
+    case "indexing": return tr("History index incomplete");
     case "partial": return tr("some history unavailable");
     default: return "contents unavailable";
   }
@@ -29,7 +30,7 @@ function coverageNotice(reply: SearchReply): string {
 export interface SearchHost { computer: string; machine: string; online: boolean }
 export interface FoundHit { computer: string; machine: string; hit: SearchHit }
 export interface SearchPort {
-  read(computer: string, query: string, generation: number): Promise<SearchReply>;
+  read(computer: string, query: string, generation: number, scope?: SearchScope): Promise<SearchReply>;
   cancel(through: number): void;
   later?(run: () => void, ms: number): () => void;
   firstGeneration?: number;
@@ -44,6 +45,7 @@ export function createContentSearch(port: SearchPort) {
   const [limited, setLimited] = createSignal(false);
   const [unavailable, setUnavailable] = createSignal(0);
   const later = port.later ?? ((run, ms) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); });
+  let scope: SearchScope | undefined;
   let generation = port.firstGeneration ?? Date.now();
   let key = "", query = "", hosts: SearchHost[] = [], active = false;
   let queue: SearchHost[] = [];
@@ -62,9 +64,9 @@ export function createContentSearch(port: SearchPort) {
       // child exits. Other computers can still use the remaining lanes.
       const index = queue.findIndex((host) => !running.has(host.computer));
       if (index < 0) break;
-      const host = queue.splice(index, 1)[0], token = generation, text = query;
+      const host = queue.splice(index, 1)[0], token = generation, text = query, request = scope;
       running.add(host.computer); current++;
-      void Promise.resolve().then(() => port.read(host.computer, text, token)).then((reply) => {
+      void Promise.resolve().then(() => request ? port.read(host.computer, text, token, request) : port.read(host.computer, text, token)).then((reply) => {
         if (token !== generation || reply.query !== query) return;
         if (reply.truncated && !reply.results.length && (reply.contents_unavailable || reply.unavailable_sessions)) partialZero = true;
         const room = SEARCH_HITS - hits().length;
@@ -83,15 +85,15 @@ export function createContentSearch(port: SearchPort) {
       timer = later(() => {
         if (token !== generation) return;
         timer = undefined; const remaining = preparationRefreshes - 1;
-        configure(query, hosts, active, true); preparationRefreshes = remaining;
+        configure(query, hosts, active, true, scope); preparationRefreshes = remaining;
       }, 500);
     }
     updateBusy();
   }
-  function configure(nextQuery: string, nextHosts: SearchHost[], nextActive: boolean, force = false) {
-    const signature = JSON.stringify([nextQuery.trim(), nextHosts, nextActive]);
+  function configure(nextQuery: string, nextHosts: SearchHost[], nextActive: boolean, force = false, nextScope?: SearchScope) {
+    const signature = JSON.stringify([nextQuery.trim(), nextHosts, nextActive, nextScope]);
     if (key === signature && !force) return;
-    key = signature; port.cancel(generation++); clearTimers();
+    scope = nextScope; key = signature; port.cancel(generation++); clearTimers();
     query = nextQuery.trim(); hosts = nextHosts.slice(0, SEARCH_HOSTS); active = nextActive;
     queue = []; current = 0; partialZero = false; preparationRefreshes = 1;
     batch(() => { setHits([]); setErrors([]); setUnavailable(0); setLimited(nextHosts.length > SEARCH_HOSTS); setBusy(false); });
@@ -113,7 +115,7 @@ export function createContentSearch(port: SearchPort) {
     updateBusy();
   }
   return { hits, errors, busy, limited, unavailable, configure,
-    refresh: () => configure(query, hosts, active, true),
+    refresh: () => configure(query, hosts, active, true, scope),
     dispose: () => { active = false; partialZero = false; preparationRefreshes = 0; clearTimers(); queue = []; current = 0; setBusy(false); setHits([]); port.cancel(generation++); },
   };
 }

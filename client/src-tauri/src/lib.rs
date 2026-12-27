@@ -1785,6 +1785,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::codex_receipt_page,
         commands::codex_inherited_history,
         content_search::content_search,
+        content_search::content_search_index,
         content_search::cancel_content_search,
         native_ui::runtime::native_ui_open,
         native_ui::runtime::native_ui_browser,

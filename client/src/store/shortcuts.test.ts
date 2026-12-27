@@ -49,7 +49,9 @@ describe("chords as Qt writes them", () => {
 
 describe("commands and defaults (Shortcuts.cpp)", () => {
   it("keeps the existing command order and adds own-message navigation", () => {
-    expect(COMMANDS).toHaveLength(32);
+    expect(COMMANDS).toHaveLength(33);
+    expect(portableDefaults("session.search", "linux")).toEqual(["Ctrl+F"]);
+    expect(portableDefaults("session.searchAll", "macos")).toEqual(["Ctrl+Shift+F"]);
     expect(portableDefaults("go.analytics", "linux")).toEqual(["Ctrl+6"]);
     expect(nativeText(seq("Ctrl+6"), "macos")).toBe("⌘6");
     expect(COMMANDS[0].id).toBe("go.overview");

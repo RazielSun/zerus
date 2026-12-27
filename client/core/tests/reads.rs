@@ -330,6 +330,47 @@ fn search_reply() -> Value {
 }
 
 #[test]
+fn content_search_scopes_are_help_gated_and_exact_even_on_a_misbehaving_peer() {
+    use std::sync::atomic::AtomicBool;
+    use zerus_client_core::content_search::{index_status, read_scoped, Scope};
+    let scope: Scope = serde_json::from_value(json!({"filter":"tool","target":{
+        "name":"codex/example/search","run_id":"run-one","conversation_id":"conversation-one","archive_id":""
+    }})).unwrap();
+    let host = ComputerId::from("studio");
+    let cancel = AtomicBool::new(false);
+    let old = Fake::new(json!({"@studio --help":{"stdout":"hgs [@host] search --query"}}));
+    assert!(read_scoped(&old.hgs, &host, "needle", &cancel, Some(&scope)).is_err());
+    assert!(index_status(&old.hgs, &host, true).is_err());
+    assert!(old
+        .calls()
+        .iter()
+        .all(|call| call["argv"] == json!(["@studio", "--help"])));
+
+    let mut reply = search_reply();
+    reply["results"][0]["category"] = json!("tool");
+    let mut other = reply["results"][0].clone();
+    other["run_id"] = json!("other");
+    reply["results"].as_array_mut().unwrap().push(other);
+    let request = format!(
+        "@studio search --query needle --limit 100 --scope {}",
+        serde_json::to_string(&scope).unwrap()
+    );
+    let new = Fake::new(json!({
+        "@studio --help":{"stdout":"hgs [@host] search --query content-search-scope-v1"},
+        (request):{"stdout":reply.to_string()},
+        "@studio search --index-status":{"stdout":json!({"abi":"content-search-index-v1","progress":{"state":"paused","error":"private path"},"catalog":{"queued_paths":3,"pending_paths":1}}).to_string()},
+    }));
+    let result = read_scoped(&new.hgs, &host, "needle", &cancel, Some(&scope)).unwrap();
+    assert_eq!(result.results.len(), 1);
+    assert_eq!(result.results[0].run_id, "run-one");
+    let status = index_status(&new.hgs, &host, false).unwrap();
+    assert_eq!(status.progress.state, "paused");
+    assert!(!serde_json::to_string(&status)
+        .unwrap()
+        .contains("private path"));
+}
+
+#[test]
 fn content_search_probes_before_selecting_the_additive_indexed_argv() {
     use std::sync::atomic::AtomicBool;
     use zerus_client_core::content_search;
