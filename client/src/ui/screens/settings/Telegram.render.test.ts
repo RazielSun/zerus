@@ -718,28 +718,35 @@ it("changes progress independently of auto-export, resets projects and explains 
   }
 });
 
-it("previews five profile photos and sends only a bundled choice on explicit sync", async () => {
+it("previews ten photos at both pixel densities and sends only a bundled choice on explicit sync", async () => {
   mock.mockResolvedValueOnce({ ...connected, profile: { avatar: "mark", status: "custom" } })
-    .mockResolvedValue({ ...connected, profile: { avatar: "pilot", status: "synced" } });
+    .mockResolvedValue({ ...connected, profile: { avatar: "fold", status: "synced" } });
   mount();
   await vi.waitFor(() => expect(button("Sync profile…")).toBeTruthy());
   expect(document.body.textContent).toContain("left unchanged");
   button("Sync profile…").click();
-  expect(document.querySelectorAll(".tg-avatar-list img")).toHaveLength(5);
-  button("Robot pilot").click();
-  expect(button("Robot pilot").getAttribute("aria-pressed")).toBe("true");
+  const previews = Array.from(document.querySelectorAll<HTMLImageElement>(".tg-avatar-list img"));
+  const ids = ["fold", "buddy", "flight", "prompt", "swift", "mark", "chat", "pilot", "jade", "orbit"];
+  expect(previews.map(img => img.getAttribute("src"))).toEqual(ids.map(id => `/telegram/${id}-64.webp`));
+  expect(previews.map(img => img.getAttribute("srcset"))).toEqual(
+    ids.map(id => `/telegram/${id}-64.webp 1x, /telegram/${id}-128.webp 2x`));
+  expect(button("Zerus mark").getAttribute("aria-pressed")).toBe("true");
+  button("Paper Z").click();
+  expect(button("Paper Z").getAttribute("aria-pressed")).toBe("true");
   expect(document.body.textContent).toContain("for @fixture_bot");
   expect(mock).toHaveBeenCalledTimes(1);
   button("Cancel").click();
   expect(mock).toHaveBeenCalledTimes(1);
   button("Sync profile…").click();
-  button("Robot pilot").click();
+  button("Paper Z").click();
   button("Sync profile").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Zerus profile applied"));
-  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "sync_profile", key: "account", avatar: "pilot" }, undefined);
-  expect(document.querySelector(".tg-profile-icon")?.getAttribute("src")).toBe("/telegram/pilot.jpg");
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "sync_profile", key: "account", avatar: "fold" }, undefined);
+  const photo = document.querySelector(".tg-bot .tg-profile-icon");
+  expect(photo?.getAttribute("src")).toBe("/telegram/fold-36.webp");
+  expect(photo?.getAttribute("srcset")).toBe("/telegram/fold-36.webp 1x, /telegram/fold-72.webp 2x");
   button("Sync profile…").click();
-  expect(button("Robot pilot").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Paper Z").getAttribute("aria-pressed")).toBe("true");
 });
 
 it("refreshes sync status and keeps a profile failure separate from the connection", async () => {

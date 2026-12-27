@@ -12,12 +12,12 @@
   .tg-voice .dropdown-trigger { min-width: 0; max-width: 100%; }
   .tg-voice .tg-copy p { margin-inline-start: 25px; }
   .tg-logo svg { width: 30px; height: 30px; }
-  .tg-profile-icon { border-radius: 50%; width: 36px; height: 36px; }
+  .tg-profile-icon { display: block; flex: none; border-radius: 50%; }
   .tg-avatar-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-block: 4px; }
   .tg-avatar-list button { display: flex; flex-direction: column; align-items: center; gap: 7px;
     font-size: var(--fs-sm); color: var(--z-color-muted); padding: 10px 3px; border-radius: var(--z-radius-lg);
     border: 1px solid transparent; }
-  .tg-avatar-list img { width: min(64px, 85%); aspect-ratio: 1; border-radius: 50%; }
+  .tg-avatar-list img { max-width: 100%; height: auto; }
   .tg-avatar-list button:hover { background: var(--z-color-hover); }
   .tg-avatar-list button[aria-pressed="true"] { color: var(--z-color-accent); border-color: currentColor;
     background: color-mix(in srgb, currentColor 8%, transparent); }

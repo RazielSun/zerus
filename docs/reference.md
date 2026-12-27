@@ -2761,7 +2761,7 @@ custom content or cannot verify that these fields are empty, it leaves
 the profile alone.
 
 Use **Settings → Integrations → Telegram → Bot profile → Sync profile…**
-to select one of five photos. Confirm **Sync profile** to replace the public
+to choose a photo. Confirm **Sync profile** to replace the public
 photo, descriptions and menus. This keeps groups and access rules intact.
 Zerus leaves later edits in Telegram alone. An interrupted sync can leave
 some fields updated. Check Telegram before starting another sync.

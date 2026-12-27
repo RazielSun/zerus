@@ -83,7 +83,7 @@ function ConnectedBot(props: { chat: Chat }) {
     <Group>
       <div class="tg-line tg-bot">
         <Show when={view()?.profile?.status === "synced"} fallback={<span class="tg-logo">{telegram.badge()}</span>}>
-          <img class="tg-profile-icon" alt="" src={avatarUrl(view()!.profile!.avatar)} />
+          <AvatarPhoto avatar={view()!.profile!.avatar} size={36} />
         </Show>
         <div class="tg-copy">
           <strong dir="ltr">@{view()?.bot?.name}</strong>
@@ -131,7 +131,13 @@ function ConnectedBot(props: { chat: Chat }) {
   </>;
 }
 
-const avatarUrl = (avatar: BotAvatar) => "/telegram/" + avatar + ".jpg";
+// Use prefiltered previews at the actual display sizes. The full JPEG is
+// reserved for Telegram uploads and never loaded by the settings WebView.
+function AvatarPhoto(props: { avatar: BotAvatar; size: 36 | 64 }) {
+  const url = (scale: number) => `/telegram/${props.avatar}-${props.size * scale}.webp`;
+  return <img class="tg-profile-icon" alt="" width={props.size} height={props.size}
+    src={url(1)} srcset={`${url(1)} 1x, ${url(2)} 2x`} />;
+}
 
 function BotProfile(props: { chat: Chat }) {
   const { view, busy, run } = props.chat;
@@ -139,6 +145,11 @@ function BotProfile(props: { chat: Chat }) {
   const profile = () => view()?.profile;
   const syncing = () => profile()?.status === "syncing";
   const options = [
+    ["fold", () => tr("Paper Z")],
+    ["buddy", () => tr("Bot buddy")],
+    ["flight", () => tr("Flight")],
+    ["prompt", () => tr("Terminal chat")],
+    ["swift", () => tr("Swift bird")],
     ["mark", () => tr("Zerus mark")],
     ["chat", () => tr("Chat bubble")],
     ["pilot", () => tr("Robot pilot")],
@@ -174,7 +185,7 @@ function BotProfile(props: { chat: Chat }) {
       <div class="tg-avatar-list" role="group" aria-label={tr("Choose a bot photo")}>
         <For each={options}>{([id, label]) =>
           <button type="button" aria-pressed={choice() === id} disabled={busy() || syncing()} onClick={() => setChoice(id)}>
-            <img src={avatarUrl(id)} alt="" />{label()}
+            <AvatarPhoto avatar={id} size={64} />{label()}
           </button>}
         </For>
       </div>

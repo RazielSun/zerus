@@ -11,6 +11,11 @@ pub enum Avatar {
     Pilot,
     Jade,
     Orbit,
+    Fold,
+    Buddy,
+    Flight,
+    Prompt,
+    Swift,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
