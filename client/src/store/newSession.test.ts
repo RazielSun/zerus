@@ -17,6 +17,27 @@ vi.mock("../bridge", () => ({}));
 vi.mock("./creations", () => ({ creationAdmitted: () => {} }));
 
 describe("agent launch options", () => {
+  it("only reports a pending model read for the selected account", async () => {
+    const t = setup();
+    await t.open({agent:"codex", path:"/workspace/example"});
+    await t.choose("other");
+    t.world.hold("options:work");
+    t.world.hold("options:other");
+    await t.choose("work");
+    expect(t.state().optionsLoading).toBe(true);
+    expect(t.state().launchCatalog).toBeUndefined();
+    await t.choose("other");
+    t.world.release("options:work");
+    await settle();
+    expect(t.state().optionsLoading).toBe(true);
+    expect(t.state().launchCatalog).toBeUndefined();
+    t.world.release("options:other");
+    await settle();
+    expect(t.state().optionsLoading).toBe(false);
+    expect(t.state().launchCatalog?.models).toEqual([]);
+    expect(t.world.creating()).toEqual([]);
+  });
+
   it("binds overrides to the chosen computer and account", async () => {
     const t = setup();
     await t.open({agent:"codex", path:"/workspace/example"}); await t.choose("work");
@@ -256,6 +277,7 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
     await t.open({ agent: "codex" });
     expect(t.state().accountId).toBe("work");
     expect(t.state().agentChange).toContain("Codex to Claude, Kimi");
+    expect(t.state().accountNotices).toBe("agent-change");
     const switchProject = async (id: string) => {
       t.act.chooseProject(t.state().projects.findIndex((p) => p.id === id));
       await settle();
@@ -264,6 +286,7 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
     expect(t.state().accountId).toBe("other");
     expect(t.state().agentChange).toBeUndefined();
     expect(t.state().priorityHint).toBe("Project order selects #3. Earlier entries are unavailable here.");
+    expect(t.state().accountNotices).toBe("standard");
     await switchProject("q");
     expect(t.state().account).toBe(-1);
     expect(t.state().form?.start_enabled).toBe(false);
@@ -272,6 +295,7 @@ describe("accounts (NewSessionDialog.cpp 865-1023)", () => {
     expect(t.state().accountId).toBe("other");
     expect(t.state().manualPriority).toBe(true);
     expect(t.state().agentChange).toBeUndefined();
+    expect(t.state().accountNotices).toBe("agent-change");
     t.act.resetAccount();
     await settle();
     expect(t.state().accountId).toBe("work");

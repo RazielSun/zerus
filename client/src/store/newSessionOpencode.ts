@@ -13,6 +13,14 @@ import {
 // stays with its own computer and folder. Nothing here starts OpenCode
 // except its button.
 
+export function serviceNotice(profile: Json, starting = false) {
+  const state = string(profile.catalog_state);
+  const installed = profile.installed !== false;
+  const reason = !installed ? string(profile.install_reason) : state && state !== "ready" ? string(profile.catalog_reason) : "";
+  const offer = starting || (state === "not_running" && installed);
+  return { reason, offer, visible: offer || !!reason };
+}
+
 /** What the OpenCode part reads and asks of the rest of the dialog. */
 export interface OpenCodeHost {
   bridge: Pick<typeof bridge, "openCodeModels" | "openCodeFavorite" | "openCodeStart">;
@@ -330,17 +338,11 @@ export function createOpenCode(h: OpenCodeHost) {
   /** The service row (1229-1246). */
   function service(): OpenCodeView["service"] {
     const profile = h.openCodeProfile();
-    const state = string(profile.catalog_state);
     const starting = serviceStart !== 0 && serviceHost === h.host();
-    const present = Object.keys(profile).length > 0;
-    const installed = profile.installed !== false;
-    let reason = "";
-    if (present && !installed) reason = string(profile.install_reason);
-    else if (present && state && state !== "ready") reason = string(profile.catalog_reason);
-    const offer = starting || (state === "not_running" && installed);
+    const notice = serviceNotice(profile, starting);
     const machine = h.machineName();
     return {
-      visible: offer || reason !== "", reason, offer,
+      ...notice,
       text: starting ? tr("Starting OpenCode…") : tr("Start OpenCode on %1", machine),
       enabled: serviceEnabled(),
       tooltip: h.online(h.host()) ? tr("Start the shared OpenCode service on this computer. Zerus never stops it.") : tr("%1 is offline.", machine),
