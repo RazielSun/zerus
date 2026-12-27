@@ -204,7 +204,7 @@ trait Adapter {
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
     fn request_user(&self, owner: i64, request: i32) -> Result<()>;
     fn check_admin(&self, group: i64, actor: i64) -> Result<()>;
-    fn check_forum(&self, group: i64) -> Result<()>;
+    fn check_forum(&self, group: i64) -> topics::TopicResult;
     fn create_topic(&self, group: i64, title: &str) -> Result<i64>;
     fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit;
     fn leave(&self, chat: i64) -> Result<()>;
@@ -647,7 +647,7 @@ struct Worker<A, H = Host> {
     next: usize,
     input_next: usize,
     launches: VecDeque<topics::Launch>,
-    auto_error: Option<&'static str>,
+    auto_error: Option<(Option<Selection>, &'static str)>,
     profile_step: Option<profile::Step>,
 }
 
@@ -981,7 +981,10 @@ impl<A: Messenger> Worker<A> {
             problem: self
                 .fault
                 .or(self.poll_error)
-                .or(self.auto_error.filter(|_| s.is_none()))
+                .or_else(|| {
+                    let (failed, reason) = self.auto_error.as_ref()?;
+                    (s.is_none() || (link.is_none() && failed.as_ref() == s)).then_some(*reason)
+                })
                 .or_else(|| {
                     if link.is_none() && account.is_some() {
                         return s.and_then(|selection| self.host.capture(selection).err());
@@ -1339,7 +1342,8 @@ impl<A: Messenger> Worker<A> {
                 self.set_update_defaults(project, enabled)?;
             }
             Command::Export { key, updates } => {
-                self.export(s.ok_or(STALE)?, &key, None, updates)?;
+                self.export(s.ok_or(STALE)?, &key, None, updates)
+                    .map_err(topics::TopicError::message)?;
             }
             Command::Updates { key, enabled } => {
                 let s = s.ok_or(STALE)?;

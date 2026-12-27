@@ -16,7 +16,7 @@ mod regression;
 mod updates;
 
 const CHANGED: &str = "The session or conversation changed. Reconnect External Chat.";
-const OFFLINE: &str = "The session is unavailable.";
+pub(super) const OFFLINE: &str = "The session is unavailable.";
 pub(super) const GAP: &str = "Activity history changed. Reconnect External Chat.";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

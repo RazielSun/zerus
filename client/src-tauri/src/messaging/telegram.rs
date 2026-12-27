@@ -657,8 +657,20 @@ impl Adapter for Telegram {
     fn check_admin(&self, group: i64, actor: i64) -> Result<()> {
         self.verify_admin(group, actor)
     }
-    fn check_forum(&self, group: i64) -> Result<()> {
-        let chat = self.call("getChat", json!({"chat_id":group}))?;
+    fn check_forum(&self, group: i64) -> super::topics::TopicResult {
+        use super::topics::TopicError;
+        // Both operations are read-only. Keep Telegram's retry window
+        // without granting the same treatment to createForumTopic.
+        let get = |method, body| {
+            self.request(method, body).map_err(|error| match error {
+                PostFailure::Unknown(msg) => TopicError::Retry(msg, Duration::ZERO),
+                PostFailure::Rejected(RATE_LIMIT, delay) => {
+                    TopicError::Retry(RATE_LIMIT, Duration::from_secs(delay.max(1) as u64))
+                }
+                PostFailure::Rejected(msg, _) => TopicError::Stop(msg),
+            })
+        };
+        let chat = get("getChat", json!({"chat_id":group}))?;
         if chat["id"] != group
             || chat["type"] != "supergroup"
             || chat["is_forum"] != true
@@ -667,9 +679,9 @@ impl Adapter for Telegram {
                 .as_array()
                 .is_some_and(|names| !names.is_empty())
         {
-            return Err("Choose a private Telegram group with topics enabled.");
+            return Err("Choose a private Telegram group with topics enabled.".into());
         }
-        let member = self.call(
+        let member = get(
             "getChatMember",
             json!({"chat_id":group,"user_id":self.bot_id}),
         )?;
@@ -677,7 +689,7 @@ impl Adapter for Telegram {
             || member["status"] != "administrator"
             || member["can_manage_topics"] != true
         {
-            return Err("Give the bot Manage Topics permission in Telegram.");
+            return Err("Give the bot Manage Topics permission in Telegram.".into());
         }
         Ok(())
     }

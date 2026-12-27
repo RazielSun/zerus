@@ -47,6 +47,36 @@ fn loopback() -> (TcpListener, Telegram) {
 }
 
 #[test]
+fn temporary_forum_checks_back_off_without_replaying_unknown_topic_creation() {
+    use crate::messaging::topics::TopicError;
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let route = "POST /bot1:fixture/getChat";
+        exchange(&listener, route, 502, b"");
+        exchange(
+            &listener,
+            route,
+            429,
+            br#"{"ok":false,"error_code":429,"parameters":{"retry_after":37}}"#,
+        );
+        exchange(&listener, route, 403, br#"{"ok":false,"error_code":403}"#);
+        exchange(&listener, "POST /bot1:fixture/createForumTopic", 502, b"");
+    });
+    assert_eq!(
+        api.check_forum(-5),
+        Err(TopicError::Retry(UNAVAILABLE, Duration::ZERO))
+    );
+    assert_eq!(
+        api.check_forum(-5),
+        Err(TopicError::Retry(RATE_LIMIT, Duration::from_secs(37)))
+    );
+    assert!(matches!(api.check_forum(-5), Err(TopicError::Stop(_))));
+    let failure = api.create_topic(-5, "Review").unwrap_err();
+    assert!(matches!(TopicError::from(failure), TopicError::Stop(_)));
+    server.join().unwrap();
+}
+
+#[test]
 fn photo_roundtrip_keeps_bytes_and_caption_on_document_fallback() {
     let (listener, api) = loopback();
     let png = b"\x89PNG\r\n\x1a\n\x00\xff";

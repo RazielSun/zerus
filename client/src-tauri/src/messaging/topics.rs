@@ -3,6 +3,37 @@
 use super::*;
 use std::collections::BTreeMap;
 
+pub(super) type TopicResult = std::result::Result<(), TopicError>;
+
+#[derive(Debug, PartialEq)]
+pub(super) enum TopicError {
+    Retry(&'static str, Duration),
+    Stop(&'static str),
+}
+
+// All errors are terminal by default, including every failure at or after
+// create_topic. Only explicitly read-only probes may opt into retry.
+impl From<&'static str> for TopicError {
+    fn from(reason: &'static str) -> Self {
+        Self::Stop(reason)
+    }
+}
+
+impl TopicError {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Retry(msg, _) | Self::Stop(msg) => msg,
+        }
+    }
+
+    fn inspect(msg: &'static str) -> Self {
+        match msg {
+            activity::OFFLINE => Self::Retry(msg, Duration::ZERO),
+            _ => Self::Stop(msg),
+        }
+    }
+}
+
 // Preserve the v1 integer and inbox key for direct groups. Older builds must
 // reject topic records instead of accidentally publishing them to General.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -327,7 +358,11 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err("Remove a topic group before adding another.");
         }
         self.activation.check()?;
-        self.api.as_ref().ok_or(LOCKED)?.check_forum(group)?;
+        self.api
+            .as_ref()
+            .ok_or(LOCKED)?
+            .check_forum(group)
+            .map_err(TopicError::message)?;
         self.activation.check()?;
         self.discard_launches_for(project.as_deref());
         let previous = self
@@ -355,9 +390,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         id: Identity,
         forum: &Forum,
         title: TopicTitle,
-        automatic: bool,
+        launch: Option<&Launch>,
         updates: Option<bool>,
-    ) -> Result<()> {
+    ) -> TopicResult {
         if self.store.index(&id.selection, Some(&id.machine)).is_some()
             || self
                 .store
@@ -365,10 +400,10 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 .iter()
                 .any(|l| l.chat.id == Address::Group(forum.group))
         {
-            return Err(LINKED);
+            return Err(LINKED.into());
         }
         if self.store.links.len() >= LIMIT {
-            return Err("Disconnect an external chat before adding another.");
+            return Err("Disconnect an external chat before adding another.".into());
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
         self.activation.check()?;
@@ -390,16 +425,27 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             chat.title = forum.title.clone();
             // The thread already exists. Fence both directions just like a
             // direct pair so messages sent while disabled cannot leak through.
-            return self.attach(id, chat, updates);
+            return self.attach(id, chat, updates).map_err(Into::into);
         }
         let enabled = self.resolve_updates(&id, updates);
-        let page = self.host.read(&id, 0, enabled)?;
+        let page = self
+            .host
+            .read(&id, 0, enabled)
+            .map_err(TopicError::inspect)?;
         if page.run != id.selection.run {
-            return Err(STALE);
+            return Err(STALE.into());
         }
         // Fresh desktop launches can already have an initial prompt. Existing
         // sessions start at the current end of their public Activity.
-        let cursor = if automatic {
+        let cursor = if let Some(l) = launch {
+            // Catalog membership can change while the provider and Activity
+            // are being read, even when both projects share a forum.
+            if id.launch.as_ref() != Some(&l.launch)
+                || self.host.project(&id).is_none_or(|(p, _)| p != l.project)
+                || Instant::now() >= l.expires
+            {
+                return Err(STALE.into());
+            }
             let mut cursor = Cursor::default();
             if enabled {
                 page.start_updates(&mut cursor);
@@ -425,7 +471,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 .iter()
                 .any(|l| l.chat.id == address)
         {
-            return Err(LINKED);
+            return Err(LINKED.into());
         }
         // Telegram assigns the topic's service message ID as the thread
         // root. No earlier input can belong to a newly-created thread.
@@ -438,6 +484,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             message: thread,
         };
         self.save_link(id, chat, thread, cursor, updates)
+            .map_err(Into::into)
     }
 }
 
@@ -525,16 +572,22 @@ impl<A: Messenger> Worker<A> {
         &mut self,
         s: &Selection,
         key: &str,
-        launch_project: Option<&str>,
+        launch: Option<&Launch>,
         updates: Option<bool>,
-    ) -> Result<()> {
-        let id = self.host.capture(s)?;
-        let (forum, title) = self.suggestion(s, launch_project)?;
+    ) -> TopicResult {
+        let id = self.host.capture(s).map_err(TopicError::inspect)?;
+        if let Some(l) = launch {
+            if id.launch.as_ref() != Some(&l.launch) || l.retry.as_ref().is_some_and(|r| r.id != id)
+            {
+                return Err(STALE.into());
+            }
+        }
+        let (forum, title) = self.suggestion(s, launch.map(|l| l.project.as_str()))?;
         if forum.key != key || title.name.trim().is_empty() {
-            return Err(STALE);
+            return Err(STALE.into());
         }
         let forum = forum.clone();
-        self.attach_topic(id, &forum, title, launch_project.is_some(), updates)?;
+        self.attach_topic(id, &forum, title, launch, updates)?;
         self.auto_error = None;
         Ok(())
     }
@@ -547,7 +600,31 @@ pub(super) struct Launch {
     pub launch: String,
     pub project: String,
     pub created: i64,
+    pub retry: Option<Box<Retry>>,
     pub expires: Instant,
+}
+
+#[derive(Clone)]
+pub(super) struct Retry {
+    id: Identity,
+    at: Instant,
+    delay: Duration,
+}
+
+impl Launch {
+    pub(super) fn defer(&mut self, id: Identity, floor: Duration, now: Instant) -> bool {
+        let delay = self
+            .retry
+            .as_ref()
+            .map_or(Duration::from_secs(2), |r| r.delay.saturating_mul(2))
+            .min(Duration::from_secs(30))
+            .max(floor);
+        let Some(at) = now.checked_add(delay).filter(|at| *at < self.expires) else {
+            return false;
+        };
+        self.retry = Some(Box::new(Retry { id, at, delay }));
+        true
+    }
 }
 
 impl<A: Messenger> Worker<A> {
@@ -558,8 +635,11 @@ impl<A: Messenger> Worker<A> {
             if self.launches.len() < LIMIT {
                 self.launches.push_back(launch);
             } else {
-                self.auto_error =
-                    Some("Automatic export is busy. Add the session to export manually.");
+                self.auto_error = Some((
+                    None,
+                    "Automatic export is busy. Add the session to export manually.",
+                ));
+                (launch.changed)();
             }
         }
     }
@@ -567,28 +647,38 @@ impl<A: Messenger> Worker<A> {
     // Only the native creation coordinator can enqueue a fresh launch. A
     // reconnect, a catalog refresh or an old run never triggers enrollment.
     pub(super) fn advance_launch(&mut self) {
-        let Some(launch) = self.launches.pop_front() else {
+        let Some(mut launch) = self.launches.pop_front() else {
             return;
         };
         if !self.store.automatic_for(&launch) {
             return;
         }
         if Instant::now() >= launch.expires {
-            self.auto_error = Some("Session setup timed out. Add the session to export manually.");
+            eprintln!("{}: automatic export expired before topic creation", A::ID);
+            let failed = launch.retry.map(|r| r.id.selection);
+            self.auto_error = Some((
+                failed,
+                "Session setup timed out. Add the session to export manually.",
+            ));
             (launch.changed)();
             return;
         }
-        let Some(s) = self.launched_session(&launch) else {
+        if launch.retry.as_ref().is_some_and(|r| Instant::now() < r.at) {
+            self.launches.push_back(launch);
+            return;
+        }
+        let Some(id) = self.launched_session(&launch) else {
             self.launches.push_back(launch);
             return;
         };
-        if self.index(&s).is_some()
+        let s = &id.selection;
+        if self.index(s).is_some()
             || self
                 .store
                 .inactive_topics
                 .iter()
                 .any(|old| old.id.launch.as_ref() == Some(&launch.launch))
-            || self.pending.as_ref().is_some_and(|p| p.matches(Some(&s)))
+            || self.pending.as_ref().is_some_and(|p| p.matches(Some(s)))
         {
             return;
         }
@@ -596,19 +686,29 @@ impl<A: Messenger> Worker<A> {
             return;
         };
         let key = forum.key.clone();
-        // Consume before any network call. An unknown createForumTopic
-        // result must never be retried by the worker.
-        if let Err(e) = self.export(&s, &key, Some(&launch.project), None) {
-            self.auto_error = Some(e);
+        if let Err(e) = self.export(s, &key, Some(&launch), None) {
+            if let TopicError::Retry(_, delay) = e {
+                if launch.defer(id.clone(), delay, Instant::now()) {
+                    eprintln!("{}: automatic export deferred after a read failure", A::ID);
+                    self.launches.push_back(launch);
+                    return;
+                }
+            }
+            let reason = e.message();
+            eprintln!("{}: automatic export stopped: {reason}", A::ID);
+            self.auto_error = Some((Some(id.selection), reason));
         }
         (launch.changed)();
     }
 
-    pub(super) fn launched_session(&self, l: &Launch) -> Option<Selection> {
+    pub(super) fn launched_session(&self, l: &Launch) -> Option<Identity> {
         let row = self.host.pump.row_for_launch(&l.computer, &l.launch)?;
         let run = row.run_id?;
-        let (project, _, _) = self.host.pump.topic_context(&l.computer, &run)?;
-        if row.launch_id.as_ref() != Some(&l.launch) || project != l.project {
+        let (project, _, title) = self.host.pump.topic_context(&l.computer, &run)?;
+        if row.launch_id.as_ref() != Some(&l.launch)
+            || project != l.project
+            || title.trim().is_empty()
+        {
             return None;
         }
         let selection = Selection {
@@ -617,7 +717,6 @@ impl<A: Messenger> Worker<A> {
             run,
             conversation: row.conversation_id?,
         };
-        self.host.capture(&selection).ok()?;
-        Some(selection)
+        self.host.capture(&selection).ok()
     }
 }
