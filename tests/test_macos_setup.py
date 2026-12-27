@@ -74,6 +74,9 @@ sys.path.insert(0, {str(ROOT / "tests")!r})
 from test_macos_desktop_service import Commands
 binary = Path(os.environ.get("HGS_EXECUTABLE", sys.argv[0]))
 command = Commands(Path(os.environ["HOME"]), binary)
+revoked = (Path(os.environ["HOME"]) / "revoked").exists()
+command.status["desktop_ownership"] = dict(command.grant, state="revoked" if revoked else "passive",
+                                            rearm_required=revoked, identity_current=False)
 if (Path(os.environ["HOME"]) / "stopped").exists():
     command.stopped = "\\tstate = not running\\n\\tlast exit code = 0\\n"
 if sys.argv[1:] == ["desktop", "fixture-launchctl-print"]:
@@ -142,6 +145,19 @@ print(result.stdout, end="")
             link = self.home / ".local/bin" / name
             self.assertTrue(link.is_symlink(), name)
             self.assertEqual(link.resolve(), (self.app / target).resolve())
+
+    @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are installed on macOS only")
+    def test_reinstall_explains_a_retained_revoke_without_rearming(self):
+        first = self.run_setup()
+        self.assertIn("Open Zerus to finish connecting", first.stdout)
+        self.assertNotIn("Resume background work", first.stdout)
+        (self.home / "revoked").touch()
+        self.run_setup("--remove")
+        for result in (self.run_setup(), self.run_setup()):
+            self.assertIn("Settings > Background service > Resume background work", result.stdout)
+            self.assertNotIn("finish connecting", result.stdout)
+            definition = plistlib.loads(self.agent("desktop").read_bytes())
+            self.assertNotIn("--background", definition["ProgramArguments"])
 
     @unittest.skipUnless(sys.platform == "darwin", "LaunchAgents are installed on macOS only")
     def test_default_setup_installs_session_bridge_and_aqua_desktop(self):

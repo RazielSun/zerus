@@ -27,8 +27,8 @@ class PublicCaskBoundaries(unittest.TestCase):
         tag = "nightly-39002487144" if channel == "nightly" else None
         if template != "current":
             directory = ROOT / "packaging/homebrew/previous"
-            if template == "inline":
-                directory /= "inline"
+            if template in ("inline", "ssh"):
+                directory /= template
             text = (directory / f"{upgrade.cask_for(channel)}.rb.in").read_text().replace(
                 "@VERSION@", version).replace("@SHA256@", "a" * 64).replace("@RELEASE_TAG@", tag or "")
         else:
@@ -293,7 +293,7 @@ class PublicCaskBoundaries(unittest.TestCase):
     def test_only_literal_current_or_retained_casks_are_accepted(self):
         for channel in ("stable", "nightly"):
             self.assertNotEqual(self.cask(channel), self.cask(channel, template="previous"))
-            for template in ("current", "inline", "previous", "legacy"):
+            for template in ("current", "ssh", "inline", "previous", "legacy"):
                 text = self.cask(channel, template=template)
                 self.assertEqual(upgrade.accepted_cask(text, channel)["channel"], channel)
                 for injected in [text + "system 'touch /tmp/unreviewed'\n",

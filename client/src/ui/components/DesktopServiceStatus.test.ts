@@ -43,11 +43,29 @@ describe("passive service", () => {
   ])("is not paused when %s", (_, state) => {
     expect(servicePaused(state)).toBeUndefined();
   });
-  it("replaces the skeletons, Connecting and the empty detail only while paused without computers", async () => {
+  it("offers Resume for a running background job blocked by revoked access", () => {
+    const state = passive({ code: "explicit_handoff_required" }, {
+      status: rearm.status, activation: { ...activation, active: true, needs_resume: false, code: "" },
+    });
+    expect(servicePaused(state)).toBe("resume");
+    expect(serviceStatus(state)).toMatchObject({ label: "Background access paused", retry: false, ownership: "rearm" });
+    expect(servicePaused({ ...state, connected: false })).toBeUndefined();
+    expect(servicePaused({ ...state, code: "background_unready" })).toBeUndefined();
+    expect(servicePaused(passive({ code: "explicit_handoff_required" }, {
+      status: rearm.status, activation: { ...activation, active: true, needs_resume: false, pending: true },
+    }))).toBeUndefined();
+  });
+  it("explains a retained revoke instead of suggesting another setup or retry", () => {
+    const state = passive({}, { status: rearm.status });
+    expect(serviceStatus(state)).toMatchObject({ ownership: "rearm", retry: false });
+    expect(serviceStatus(state)?.details).toContain("Background access was revoked.");
+  });
+  it("keeps the empty Resume action reachable even with a known computer", async () => {
     const fs = (await import(/* @vite-ignore */ ["node", "fs"].join(":"))) as { readFileSync(path: URL, encoding: "utf8"): string };
     const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
     const component = read("./DesktopServiceStatus.tsx");
-    expect(component).toContain("(!!servicePaused(desktopService.state()) || firstChoicePending(desktopService.state()) || repairOffered())\n  && !Object.keys(catalog.computers).length");
+    expect(component).toContain('return paused === "resume" ||');
+    expect(component).toContain("&& !Object.keys(catalog.computers).length");
     const detail = component.match(/export function PausedServiceDetail[\s\S]*?\n}\n/)?.[0] ?? "";
     expect(detail).toContain('tr("Background work is paused")');
     expect(detail).toContain('servicePaused(desktopService.state()) === "settings"');

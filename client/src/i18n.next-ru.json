@@ -741,6 +741,7 @@
   "Background access paused": "Фоновый доступ приостановлен",
   "Background access unavailable": "Фоновый доступ недоступен",
   "Background access unconfirmed": "Фоновый доступ не подтверждён",
+  "Background access was revoked. Resume background work to load sessions on this computer.": "Разрешение на фоновую работу отозвано. Возобновите фоновую работу, чтобы загрузить сеансы на этом компьютере.",
   "Background access was revoked. Resume it to let the service work while Zerus is closed.": "Разрешение на фоновую работу отозвано. Возобновите его явно, чтобы служба работала после закрытия Zerus.",
   "Background activation is unavailable. Update Zerus and its desktop service, then Resume to check again.": "Активация фонового сервиса недоступна. Обновите Zerus и его фоновый сервис, затем нажмите «Возобновить» для повторной проверки.",
   "Background activation is unconfirmed. Check the original result before making another change.": "Активация фонового сервиса не подтверждена. Проверьте исходный результат перед новым изменением.",

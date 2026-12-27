@@ -582,11 +582,37 @@ def registration_lock(home):
         os.close(fd)
 
 
+def ready_notice(status, record):
+    """Explain the verified readiness reply without granting or retrying any work."""
+    settings = "Settings > Background service"
+    if _activation.pending(record):
+        return f"Background activation is unconfirmed. In Zerus, open {settings} and choose Check result."
+    if _activation.automatic_blocked(record):
+        return f"Open {settings} in Zerus to review the interrupted mode change."
+    lifecycle = status["lifecycle"]
+    owner = status.get("desktop_ownership")
+    rearm = None
+    if (isinstance(owner, dict) and owner.get("abi") == "desktop-ownership-v1"
+            and owner.get("configuration") == record["configuration"]):
+        rearm = owner.get("rearm_required")
+    passive = lifecycle.get("mode") == record.get("selected_mode") == "passive"
+    if rearm is True or (passive and record.get("mode_selection") != "default"):
+        return ("Background work is paused. To load your sessions, open Zerus and choose "
+                f"{settings} > Resume background work. If Zerus was already open, quit and reopen it first.")
+    if passive and rearm is False:
+        return ("Desktop service registered. Open Zerus to finish connecting. "
+                "If Zerus was already open, quit and reopen it.")
+    if (rearm is False and lifecycle.get("effective_mode") == "background"
+            and lifecycle.get("mode") == record.get("selected_mode") == "background"):
+        return "The desktop service is running in background mode."
+    return f"The desktop service is reachable. Check background access in Zerus under {settings}."
+
+
 def install(binary, home, source, restart=False, check_only=False, remove=False,
             command=run, clock=time.monotonic, sleep=time.sleep, runner_hgs=None, refresh_runner=False,
             mode=None, status_only=False, cancel_rollback=None, hold_factory=None,
             activation_id=None, activation_status=False, default_only=False, review_activation=None, after_review=None,
-            repair_id=None):
+            repair_id=None, on_ready=None):
     require(repair_id is None or (re.fullmatch(r"[a-f0-9]{64}", repair_id)
             and mode is None and not (restart or check_only or remove or runner_hgs or refresh_runner
                 or status_only or cancel_rollback or activation_id or activation_status or default_only
@@ -613,7 +639,8 @@ def install(binary, home, source, restart=False, check_only=False, remove=False,
                 sleep=sleep, runner_hgs=runner_hgs, refresh_runner=refresh_runner, mode=mode, status_only=status_only,
                 cancel_rollback=cancel_rollback, hold_factory=hold_factory,
                 activation_id=activation_id, activation_status=activation_status, default_only=default_only,
-                review_activation=review_activation, after_review=after_review, repair_id=repair_id)
+                review_activation=review_activation, after_review=after_review, repair_id=repair_id,
+                on_ready=on_ready)
     if review_activation is not None:
         _install(binary, home, source, **dict(args, check_only=True))
         # This is the same lock that spans reservation, all manager effects,
@@ -639,7 +666,7 @@ def _install(binary, home, source, restart=False, check_only=False, remove=False
              command=run, clock=time.monotonic, sleep=time.sleep, runner_hgs=None, refresh_runner=False,
              mode=None, status_only=False, cancel_rollback=None, hold_factory=None,
              activation_id=None, activation_status=False, default_only=False, review_activation=None, after_review=None,
-             repair_id=None):
+             repair_id=None, on_ready=None):
     require(mode in (None, "passive", "background") and (mode is None or not (remove or refresh_runner or status_only or check_only)),
             "Explicit mode selection cannot be combined with remove/check/status/runner refresh.")
     require(home.is_absolute(), "Desktop service HOME must be absolute.")
@@ -668,7 +695,7 @@ def _install(binary, home, source, restart=False, check_only=False, remove=False
             if not unpaired_rollback(backend):
                 ordinary(backend)
                 return _install(backend, home, source,
-                               check_only=check_only, remove=remove, command=command, clock=clock,
+                               check_only=check_only, remove=remove, command=command, clock=clock, on_ready=on_ready,
                                sleep=sleep, runner_hgs=binary, status_only=status_only, hold_factory=hold_factory)
             # update-installed.py can restore an old Qt/unpaired app. Its
             # missing helper is deliberate, so restore the ordinary backend
@@ -861,6 +888,8 @@ def _install(binary, home, source, restart=False, check_only=False, remove=False
                         receipt.update(operation="install", ok=True, message="ready")
                         return receipt
                     transition.finish()
+                    if on_ready is not None:
+                        on_ready(ready_notice(status, transition.record))
                     return "ready"
             require(clock() < deadline, "Desktop IPC did not become ready; inspect hgs desktop status --json.")
             sleep(0.2)
@@ -910,13 +939,17 @@ def main():
             if path is not None:
                 require(path.is_absolute(), "Desktop configuration directories must be absolute.")
                 source[name] = str(path)
+        # Capture the checked reply while the registration is held, but
+        # release the lock before writing to a potentially slow terminal.
+        notices = []
         state = install(args.binary, Path.home(), source, args.restart, args.check_only, args.remove,
                         runner_hgs=args.runner_hgs, refresh_runner=args.refresh_runner,
                         mode=args.mode, status_only=args.status, cancel_rollback=args.request_id,
                         activation_id=None if args.review_activation else args.activation_id,
                         activation_status=args.activation_status, default_only=args.default_only,
                         review_activation=args.activation_id if args.review_activation else None,
-                        after_review=args.after_review, repair_id=args.repair_unavailable)
+                        after_review=args.after_review, repair_id=args.repair_unavailable,
+                        on_ready=None if args.json else notices.append)
         if isinstance(state, dict):
             print(json.dumps(state))
         elif args.json:
@@ -927,7 +960,7 @@ def main():
         elif state == "deferred":
             print("Desktop service registered for the next Aqua login; IPC readiness is unverified.")
         elif state == "ready":
-            print("Desktop service IPC is ready. Background workers remain controlled by the service.")
+            print(*notices)
         else:
             print(f"Desktop service registration: {state}.")
         return 0

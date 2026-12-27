@@ -700,6 +700,39 @@ class MacDesktopService(ReviewControls, unittest.TestCase):
         self.assertEqual(self.install(), "ready")
         self.assertEqual(self.command.mutations(), [])
 
+    def test_ready_notice_uses_the_verified_reply_and_persisted_mode(self):
+        self.command.status["desktop_ownership"] = self.command.grant
+        self.existing()
+        self.command.loaded = True
+        notices = []
+        self.assertEqual(self.install(on_ready=notices.append), "ready")
+        self.assertIn("Resume background work", notices.pop())  # retained passive
+        self.assertFalse(self.command.mutations())
+        self.assertEqual(self.install(mode="background")["message"], "ready")
+        self.command.status["lifecycle"]["effective_mode"] = "background"
+        self.install(on_ready=notices.append)
+        self.assertIn("running in background mode", notices.pop())
+        self.command.status["lifecycle"]["effective_mode"] = "passive"
+        self.command.grant.update(state="revoked", rearm_required=True)
+        self.command.calls.clear()
+        self.install(on_ready=notices.append)
+        self.assertIn("Resume background work", notices.pop())
+        self.assertFalse(self.command.mutations())
+        self.assertFalse(any(args[1:3] == ["desktop", "ownership-status"] for args, _ in self.command.calls))
+        self.command.grant["configuration"] = "b" * 64
+        self.install(on_ready=notices.append)
+        self.assertIn("Check background access", notices.pop())
+
+    def test_setup_notice_never_claims_an_unverified_or_deferred_registration(self):
+        notices = []
+        self.command.gui = False
+        self.assertEqual(self.install(on_ready=notices.append), "deferred")
+        self.command.gui = True
+        self.command.status["lifecycle"]["pid"] = 9999
+        with self.assertRaises(installer.Refusal):
+            self.install(on_ready=notices.append)
+        self.assertEqual(notices, [])
+
     def test_setup_recovers_a_stopped_job_after_same_path_replacement(self):
         self.install()
         original = self.command.destination.read_bytes()

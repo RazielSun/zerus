@@ -604,6 +604,7 @@ export function ownershipNotice(view: NotificationOwnership | undefined): string
   if (view.activation?.needs_resume) {
     if (HELPER_UNAVAILABLE.includes(view.activation.code))
       return tr("Background activation is unavailable. Update Zerus and its desktop service, then Resume to check again.");
+    if (view.status?.rearm_required) return tr("Background access was revoked. Resume background work to load sessions on this computer.");
     return tr("Background work is paused. Resume to activate the service explicitly.");
   }
   if (view.native_recovery) return tr("Background service is not ready. Some actions are unavailable.");
@@ -637,6 +638,10 @@ export function servicePaused(state: DesktopService | undefined): PausedAction |
     || !activation || ownership?.pending || activation.pending
     || activation.review || activation.automatic_blocked) return undefined;
   if (activation.needs_resume) return HELPER_UNAVAILABLE.includes(activation.code) ? undefined : "resume";
+  // A registered background job can still be passive after access was
+  // revoked. The job itself needs no mode change, but its owner needs Rearm.
+  if (activation.active && !activation.code && ownership.status?.rearm_required
+    && state.code === "explicit_handoff_required") return "resume";
   return activation.code === "activation_platform_manual" && !ownershipNotice(ownership) ? "settings" : undefined;
 }
 
@@ -676,6 +681,7 @@ export function serviceStatus(state: DesktopService | undefined) {
   }
   const manualRefresh = state.executable_upgrade?.state === "manual_refresh_required";
   const paused = servicePaused(state);
+  const resumeAccess = paused === "resume" && state.notification_ownership?.status?.rearm_required;
   let notice = "", componentHint = "", label = tr("Background service");
   if (serviceNeedsRestart(state)) {
     label = tr("Restart Zerus to reconnect");
@@ -690,7 +696,7 @@ export function serviceStatus(state: DesktopService | undefined) {
       : state.reconnecting
       ? tr("Background service unavailable. Reconnecting automatically; showing last known sessions.")
       : tr("Background service unavailable. Retry to reconnect.");
-  } else if (state.code === "explicit_handoff_required") {
+  } else if (state.code === "explicit_handoff_required" && !resumeAccess) {
     label = tr("Background handoff required");
     notice = tr("Background service is waiting for an explicit handoff.");
   } else if (paused) {
