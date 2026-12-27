@@ -12,6 +12,7 @@ import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
 import outcomes from "../../../../../crates/extension-contract/examples/tool-outcomes.json";
 import phaseProgress from "../../../../../crates/extension-contract/examples/phase-progress.json";
+import board from "../../../../../crates/extension-contract/examples/board.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -29,7 +30,8 @@ const counts = { manifest: activity as PackageManifest, digest: "e".repeat(64) }
 const grouped = { manifest: groups as PackageManifest, digest: "f".repeat(64) };
 const editedDigest = "9".repeat(64);
 const phase = { manifest: phaseProgress as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" };
-const examples = [cards, counts, grouped, phase];
+const boardPackage = { manifest: board as PackageManifest, digest: "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c" };
+const examples = [cards, counts, grouped, phase, boardPackage];
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -101,6 +103,43 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("distinguishes keeping board tasks on disable from permanently detaching them on removal", async () => {
+  const { mutations } = await mount([{ ...installed, ...boardPackage, enabled: true }]);
+  const card = host.querySelector<HTMLElement>(".pkg-installed")!;
+  expect(card.textContent).toContain("Local task board, Linked board tasks");
+  expect(card.textContent).toContain("Disabling the package keeps your board tasks.");
+  expect(card.textContent).toContain("Show a local task board");
+  expect(card.textContent).toContain("Show board tasks linked to this conversation");
+  expect(card.textContent).not.toContain("Unknown permission");
+  button("Disable").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  button("Remove…").click();
+  const dialog = host.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Matching the assignee alone is never enough.");
+  expect(dialog.textContent).toContain("The package cannot read them or your messages.");
+  expect(dialog.querySelector(".pkg-outcome")?.textContent).toContain("permanently disconnects its board");
+  button("Cancel").click();
+  expect(mutations.map(m => m.action)).toEqual(["disable"]);
+  expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
+});
+
+it("warns before removing a board kept in the rollback copy", async () => {
+  const manifest = { ...installed.manifest, id: board.id, version: "2.0.0" };
+  const { mutations } = await mount([{ ...installed, manifest, previous: boardPackage }]);
+  button("Remove…").click();
+  expect(host.querySelector(".pkg-outcome")?.textContent).toContain("Reinstalling starts a new board.");
+  button("Cancel").click();
+  expect(mutations).toEqual([]);
+});
+
+it("keeps the warning when both recent versions omit a previously attached board", async () => {
+  const { mutations } = await mount([{ ...installed, ...next, previous: first, boardAttached: true }]);
+  button("Remove…").click();
+  expect(host.querySelector(".pkg-outcome")?.textContent).toContain("permanently disconnects its board");
+  button("Cancel").click();
+  expect(mutations).toEqual([]);
 });
 
 it("keeps installed controls visible and exposes exact dependencies, permissions and fingerprint without more reads", async () => {

@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
-import { acceptsOffer, allOffers, offerState } from "./catalogStorefront";
+import { acceptsOffer, allOffers, offerState, storefrontFields } from "./catalogStorefront";
+import board from "../../../crates/extension-contract/examples/board.json";
+import { packageReference } from "./profilePackages";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
 import { MAX_INSTALLED_PACKAGES, type InstalledPackage } from "./packages";
 
@@ -9,6 +11,16 @@ const installed: InstalledPackage = {
   source: "local", manifest: entry.manifest, digest: entry.reference.digest, enabled: true, previous: null,
 };
 const snapshot = (changes: Partial<InstalledPackage>) => ({ packages: [{ ...installed, ...changes }], revision: 1 });
+
+it("finds a provider by either board surface and its render grants", () => {
+  const item = { manifest: board as InstalledPackage["manifest"], digest: "b".repeat(64) };
+  const offer = { text: JSON.stringify(board), reference: packageReference(item), item };
+  expect(storefrontFields(offer)).toEqual(expect.arrayContaining(["Workspace pages", "Session tabs",
+    "Show a local task board", "Show board tasks linked to this conversation"]));
+  for (const type of ["workspace.page/1", "session.tab/1"])
+    expect(acceptsOffer(offer, { ...allOffers, type }, undefined)).toBe(true);
+  expect(acceptsOffer(offer, { ...allOffers, type: "teams.phase/1" }, undefined)).toBe(false);
+});
 
 it("distinguishes a missing inventory from a package available to install", () => {
   expect(offerState(entry, undefined).availability).toBe("unknown");

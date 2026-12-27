@@ -7,7 +7,7 @@ messages or run code. Use fresh output paths.
   hgs extension dev starter.json
   hgs extension validate starter.json
 
-Starters include overview (default), background, inspector and teams. Dev shows synthetic data.
+Starters include overview (default), background, inspector, teams and board. Dev shows synthetic data.
 Validate returns JSON with permissions, slot APIs and digest.
 
   hgs extension describe
@@ -19,6 +19,16 @@ Offline counts sessions on computers without fresh status data. Background respe
 Sessions filters. Inspector cards use the selected session.
 Teams shows progress for a single selected phase with Agent Teams preview on.
 It uses only a complete live snapshot. It cannot change the team or read task text.
+
+Use hgs extension create ember.board board for a workspace page and a session tab.
+For the page alone compose a draft with just board.tasks/1. Add board.assigned/1
+for an exact machine + conversation UUID binding. No grants to native Tasks or agents.
+Read hgs extension board --describe for actions, examples, errors and recovery.
+Use hgs extension board --check FILE for offline syntax checks without a profile.
+Use hgs extension installed for packageRevision and enabled digest. Use list for
+board revision. Run hgs extension board - with one JSON request on stdin.
+Use a fresh requestId per decision. On an uncertain result read receipt and history.
+Never repeat an uncertain write. Resume events from next or the drained revision.
 
 For a portable phase draft, inspect hgs extension plan --describe and run
 hgs extension plan FILE --next-node N. This only previews. Read hgs guide

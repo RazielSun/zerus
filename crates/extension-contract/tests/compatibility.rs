@@ -15,6 +15,7 @@ const PLAN: &str = include_str!("../../../client/src/extensions/examples/inspect
 const COUNTS: &str = include_str!("../../../client/src/extensions/examples/activity.json");
 const GROUPS: &str = include_str!("../../../client/src/extensions/examples/activity-groups.json");
 const BACKGROUND: &str = include_str!("../../../client/src/extensions/examples/background.json");
+const BOARD: &str = include_str!("../examples/board.json");
 
 fn rows(text: &str) -> Vec<(&'static str, u16, u16)> {
     compatibility(text)
@@ -69,13 +70,71 @@ fn advertised_queries_match_host_admission_and_grants() {
             Preview::parse(&text).unwrap();
         }
     }
-    assert_eq!(seen.len(), 10);
+    assert_eq!(seen.len(), 12);
 }
 
 fn minimum(text: &str, value: Value) -> String {
     let mut manifest: Value = serde_json::from_str(text).unwrap();
     manifest["requires"]["minimum"] = value;
     manifest.to_string()
+}
+
+#[test]
+fn board_slots_have_independent_versions_and_exact_render_grants() {
+    let page = "workspace.page/1";
+    let tab = "session.tab/1";
+    assert_eq!(rows(BOARD), [(page, 0, 0), (tab, 0, 0)]);
+    let current = Preview::parse(BOARD).unwrap();
+    assert_eq!(current.digest, Preview::for_catalog(BOARD).unwrap().digest);
+    for (slot, expected) in [
+        (page, [(page, 1, 0), (tab, 0, 0)]),
+        (tab, [(page, 0, 0), (tab, 1, 0)]),
+    ] {
+        let newer = minimum(BOARD, json!([{"slot":slot,"minor":1}]));
+        assert_eq!(rows(&newer), expected);
+        assert_eq!(Preview::parse(&newer).unwrap_err(), Error::Incompatible);
+    }
+
+    let board: Value = serde_json::from_str(BOARD).unwrap();
+    for grants in [
+        json!(["board.tasks.render/1"]),
+        json!(["board.assigned.render/1", "board.tasks.render/1"]),
+        json!([
+            "board.tasks.render/1",
+            "board.assigned.render/1",
+            "tasks.read/1"
+        ]),
+        json!([
+            "board.tasks.render/1",
+            "board.assigned.render/1",
+            "board.tasks.write/1"
+        ]),
+    ] {
+        let mut changed = board.clone();
+        changed["permissions"] = grants;
+        assert_eq!(
+            Preview::for_catalog(&changed.to_string()).unwrap_err(),
+            Error::Permissions
+        );
+    }
+    for (field, value) in [
+        ("slot", json!(page)),
+        ("scope", json!("all")),
+        ("machine", json!("chosen-by-package")),
+        ("conversation", json!("chosen-by-package")),
+        ("command", json!("send")),
+        (
+            "rules",
+            json!({"display":"counts","groups":[{"id":"requests","kinds":["UserPromptSubmit"]}]}),
+        ),
+    ] {
+        let mut changed = board.clone();
+        changed["contributes"][1][field] = value;
+        assert!(
+            Preview::for_catalog(&changed.to_string()).is_err(),
+            "{field}"
+        );
+    }
 }
 
 #[test]

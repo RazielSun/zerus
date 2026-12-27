@@ -12,7 +12,7 @@ import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
 import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
-import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
+import { PackageCompatibility, mismatchLabel, packageFeature } from "./PackageCompatibility";
 import { PackageDiagnostics } from "./PackageDiagnostics";
 import { ImpactDetails, PackagePreviewPanel, PackageSource } from "./PackageImpact";
 import { permissionLabel } from "./ProfilePackages";
@@ -24,7 +24,7 @@ import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import {
-  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
+  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -73,14 +73,15 @@ function updateDraft(manifest: PackageManifest): PackageManifest {
 }
 
 function contributionSummary(manifest: PackageManifest) {
-  return manifest.contributes.map(c => {
-    switch (c.slot) {
-      case "overview.metric/1": return metricLabel(c.query);
-      case "sessions.view/1": return tr("Background sessions");
-      case "teams.phase/1": return tr("Phase progress");
-      case "session.inspector/1": return inspectorLabel(c.query);
-    }
-  }).join(", ");
+  return manifest.contributes.map(c => packageFeature(c.slot, c.query)).join(", ");
+}
+
+function hasBoard(item: PackagePreview | null) {
+  return item?.manifest.contributes.some(c => isBoardSlot(c.slot));
+}
+
+function retainsBoard(item: InstalledPackage) {
+  return item.boardAttached || hasBoard(item) || hasBoard(item.previous);
 }
 
 function Capabilities(props: { item: PackagePreview }) {
@@ -99,6 +100,15 @@ function Capabilities(props: { item: PackagePreview }) {
     </Show>
     <Show when={manifest().contributes.some(c => c.slot === "teams.phase/1")}>
       <p>{tr("In Agent Teams preview, Zerus counts accepted, remaining and cancelled tasks in the selected phase. The package receives no task text.")}</p>
+    </Show>
+    <Show when={manifest().contributes.some(c => c.slot === "workspace.page/1")}>
+      <p>{tr("Create and review tasks on a separate local board.")}</p>
+    </Show>
+    <Show when={manifest().contributes.some(c => c.slot === "session.tab/1")}>
+      <p>{tr("The Board tab shows only tasks linked to this computer and conversation. Matching the assignee alone is never enough.")}</p>
+    </Show>
+    <Show when={hasBoard(props.item)}>
+      <p>{tr("Zerus keeps these records separate from Tasks. The package cannot read them or your messages.")}</p>
     </Show>
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
@@ -451,6 +461,9 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
                 : tr("This enables the installed package on this device.")) :
               tr("Starts disabled. Enable it separately in My extensions. This package cannot run code or read messages.")}
               <Show when={intent.action === "remove"}>
+                <Show when={intent.action === "remove" && retainsBoard(intent.item)}>
+                  {" "}<strong>{tr("Removing this package permanently disconnects its board. Reinstalling starts a new board. To keep your tasks, disable the package instead.")}</strong>
+                </Show>
                 {" "}{tr("Saved profiles and Activity snapshots stay on this computer. Reinstalling requires a new review.")}
               </Show>
               <Show when={intent.action === "rollback"}>
@@ -765,6 +778,7 @@ export function LocalPackages(props: {
           title={entry ? catalogText(entry, "title") : item.manifest.id}
           summary={<>
             {entry ? catalogText(entry, "description") : contributionSummary(item.manifest)}
+            <Show when={retainsBoard(item)}> {tr("Disabling the package keeps your board tasks.")}</Show>
             <Show when={impact().profiles.length}> <span class="chip">{tr("Profiles (%1)", impact().profiles.length)}</span></Show>
             <Show when={impact().shared.length}> <span class="chip">{tr("Shared views (%1)", impact().shared.length)}</span></Show>
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>

@@ -12,6 +12,8 @@ export function permissionSource(permission: string) {
     case "activity.breakdown.render/1": return trNoop("Show Activity breakdown");
     case "activity.groups.render/1": return trNoop("Show Activity groups");
     case "teams.progress.render/1": return trNoop("Show progress for the selected team phase");
+    case "board.tasks.render/1": return trNoop("Show a local task board");
+    case "board.assigned.render/1": return trNoop("Show board tasks linked to this conversation");
     default: return trNoop("Unknown permission");
   }
 }

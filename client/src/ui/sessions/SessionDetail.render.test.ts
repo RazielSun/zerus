@@ -76,6 +76,7 @@ import { receive, activity, processesTarget } from "../../store/session";
 import { processes, processViewKey } from "../../store/processes";
 import { setExtensionEnabled } from "../../extensions/registry";
 import * as packages from "../../extensions/packages";
+import * as boards from "../../extensions/boards";
 import * as activityCounts from "../../extensions/activityBreakdown";
 import activityExample from "../../extensions/examples/activity.json";
 import groupsExample from "../../extensions/examples/activity-groups.json";
@@ -2635,6 +2636,31 @@ describe("the header's keep-warm mark (zerus-yacns)", () => {
   });
 });
 
+
+it("offers an independent board only for the selected machine and conversation, returning to Activity on disable", async () => {
+  const [enabled, toggle] = createSignal(true);
+  const machine = uuid(333), conversation = uuid(444);
+  const sources = vi.spyOn(boards, "boardProviders").mockImplementation(scope =>
+    scope === "tab" && enabled() ? [{ id: "fixture.shift", digest: "6".repeat(64), packageRevision: 7 }] : []);
+  const read = vi.spyOn(boards, "readBoard").mockResolvedValue({ revision: 0, tasks: [] });
+  onTestFinished(() => { read.mockRestore(); sources.mockRestore(); });
+  receive({ ...emptyBatch(), machines: [{ computer: "", machine: machineMeta("fixture", {}, { machine_id: machine }) }] });
+  const button = () => host.querySelector<HTMLButtonElement>('[data-tab="board"]');
+  await open(fixtureRow());
+  expect(button()).toBeNull();
+  await open({ ...fixtureRow(), conversation_id: conversation });
+  expect(read).not.toHaveBeenCalled();
+  button()!.click();
+  await vi.dynamicImportSettled(); await flush();
+  expect(read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "fixture.shift" }), { machine, conversation }, undefined);
+  expect(host.querySelector(".xb")?.textContent).toContain("No tasks linked to this session.");
+  expect(host.querySelector(".xb")?.textContent).not.toContain("Open full board");
+  toggle(false);
+  await flush();
+  expect(button()).toBeNull();
+  expect(detailTab()).toBe("activity");
+  expect(host.querySelector(".xb")).toBeNull();
+});
 
 it("shows the bound Team tab's unread count from the producer's list while Activity is selected", async () => {
   const { teams } = await import("../../store/teams");

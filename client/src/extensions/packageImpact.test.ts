@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import batch from "./examples/catalogs/kiln.json";
+import board from "../../../crates/extension-contract/examples/board.json";
 import studio from "./examples/profiles/studio.json";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
 import { matchesExample, offerOrigin, packageImpact, reviewListing } from "./packageImpact";
@@ -11,6 +12,13 @@ function installed(id: string): InstalledPackage {
   const entry = extensionCatalog.find((p): p is CatalogPackage => p.id === id && p.kind === "package")!;
   return { manifest: entry.manifest, digest: entry.reference.digest, source: "local", enabled: true, previous: null };
 }
+
+it("keeps boards separate when two packages contribute the same page and tab", () => {
+  const item = { manifest: board as PackagePreview["manifest"], digest: "a".repeat(64) };
+  const other: InstalledPackage = { manifest: { ...item.manifest, id: "another.board" },
+    digest: "b".repeat(64), source: "local", enabled: true, previous: null };
+  expect(packageImpact(item, "install", { revision: 1, packages: [other] }).shared).toEqual([]);
+});
 
 it("keeps example credits separate from a file, an unsigned listing and the signing key", () => {
   const item = batch.packages[0] as PackagePreview;

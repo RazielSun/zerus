@@ -16,6 +16,7 @@ independent task engines.
 | Task surfaces | [Access](../client/src/extensions/agentTeamAccess.ts) and [contributions](../client/src/extensions/agentTeamTasks.ts) resolve membership, routing and actions | Host checks machine, session and task bindings. An old open page does not grant access. |
 | CLI and background service | [TeamsServiceV1](../src/desktop/team_extension.rs) selects dispatch, write classification, custody and a worker together | Host enforces caller and transport rules, accepts fleet events, and waits for physical drain before replacement. |
 | Author tools | [Plans and decisions](extension-workflows.md) expose independent `teams.plan/1` and `teams.proposal/1` previews | The caller supplies reference evidence. Review and execution are separate native operations. |
+| Independent tasks | [Package boards](extension-boards.md) add a host page and a session tab, with attempts, history, receipts and ordered events | Local labels and conversation links confer no member authority. No native Tasks writes. |
 | Computation | [Local metric](executable-extensions.md) with an explicit input grant | One calculation on two counts. No task, session, event, tool or network handle reaches the guest. |
 
 The workspace API and the service interface evolve separately. A version
@@ -43,7 +44,12 @@ example, returning a stage to an author may create a new attempt in one
 provider and a fresh project assignment in another. Showing the prior
 report must never authorize a decision on its replacement.
 
-## Proposed sequence for an external provider
+## Remaining work for an external provider
+
+The board starter exercises local registration, independent records and
+paged recovery today. The following steps extend that foundation to
+authenticated roles, native links, remote execution and provider-owned
+workflows.
 
 1. **Read-only board.** Register independent pages, sidebar actions,
    participant or lead tabs, session workflows and settings through

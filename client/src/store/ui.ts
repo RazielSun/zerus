@@ -25,7 +25,7 @@ export type MenuEntry =
   | { separator: true }
   | { heading: string };
 
-export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
+export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "account-priority" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "boards" | "settings";
 export type NativeStateFilter = "all" | "attention" | "active" | "paused" | "archived";
 export type StateFilter = NativeStateFilter | "background";
 // Package views live in this window. Startup and the native priority hint
@@ -98,7 +98,7 @@ export const accountFilterSet = createMemo(() => new Set(accountFilter()));
 export const [folderFilter, setFolderFilter] = createSignal<FolderScope>();
 export const [multi, setMulti] = createStore<Partial<Record<string, boolean>>>({});
 export const [peek, setPeek] = createSignal(false);
-export type DetailTab = "activity" | "terminal" | "native" | "processes" | "taskview" | "team";
+export type DetailTab = "activity" | "terminal" | "native" | "processes" | "taskview" | "team" | "board";
 export const [detailTab, setDetailTab] = createSignal<DetailTab>("activity");
 const [latestRequests, setLatestRequests] = createSignal(0);
 /**

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 mod activity;
+pub mod board;
 mod catalog;
 mod contracts;
 mod edition;

@@ -19,7 +19,7 @@ default = ["live"]
 # Streams from `hgs watch` through zerus-client-core. Without it the app builds
 # with no data source and the frontend uses its built-in replay.
 # On Linux it talks to Konsole over D-Bus (libdbus) for terminal tabs.
-live = ["zerus-client-core/voice-notes", "dep:qrcodegen", "dep:image", "dep:keyring", "dep:ring", "dep:pulldown-cmark", "dep:zerus-client-core", "dep:zerus-extension-contract", "dep:zerus-extension-repository", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
+live = ["zerus-client-core/voice-notes", "dep:qrcodegen", "dep:image", "dep:keyring", "dep:ring", "dep:pulldown-cmark", "dep:zerus-client-core", "dep:zerus-extension-contract", "dep:zerus-extension-repository", "dep:rusqlite", "zerus-client-core/konsole", "zerus-client-core/macos-native-peer"]
 # Voice messages: microphone capture through client/media (cpal). Linux
 # builds need the ALSA development package; nothing else does.
 media = ["live", "dep:zerus-client-media", "dep:ashpd", "dep:futures-util", "dep:tauri-plugin-global-shortcut"]
@@ -40,6 +40,7 @@ qrcodegen = { version = "1.8", optional = true }
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 # Already in the desktop lock. Only used for negotiated bulk display frames.
 flate2 = "1"
 # The clipboard is written from Rust only (copy_text): the webview loses the user activation navigator.clipboard needs while hgs runs.

@@ -144,6 +144,7 @@ Pass a starter after the ID or omit it for `overview`.
 | `background` | A Background filter in Sessions |
 | `inspector` | Tool outcomes grouped by event kind and plan progress in the side panel |
 | `teams` | Accepted, remaining and cancelled counts in the selected team phase |
+| `board` | A [local task board and a session tab](extension-boards.md) |
 
 `dev` runs one preview on synthetic data. Changing a group changes which
 sample events it counts. `validate` checks the manifest, prints the preview,

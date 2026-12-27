@@ -243,6 +243,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         if (c.slot === "overview.metric/1") return [c.id, metricLabel(c.query)];
         if (c.slot === "sessions.view/1") return [c.id, names(trNoop("Background sessions on connected computers"))];
         if (c.slot === "teams.phase/1") return [c.id, names(trNoop("Team phases")), names(trNoop("Phase progress"))];
+        if (c.slot === "workspace.page/1") return [c.id, names(trNoop("Workspace pages")), names(trNoop("Local task board"))];
+        if (c.slot === "session.tab/1") return [c.id, names(trNoop("Session tabs")), names(trNoop("Linked board tasks"))];
         const fields = [c.id, inspectorLabel(c.query)];
         if (c.query === "activity.groups/1") {
           fields.push(names(activityDisplayNames[c.rules.display]), c.rules.display,

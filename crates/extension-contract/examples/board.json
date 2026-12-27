@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "ember.board",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["workspace.page/1", "session.tab/1", "board.tasks/1", "board.assigned/1"]
+  },
+  "contributes": [
+    {
+      "id": "tasks",
+      "slot": "workspace.page/1",
+      "query": "board.tasks/1",
+      "scope": "selection"
+    },
+    {
+      "id": "assigned",
+      "slot": "session.tab/1",
+      "query": "board.assigned/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": ["board.tasks.render/1", "board.assigned.render/1"]
+}

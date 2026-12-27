@@ -65,7 +65,7 @@ pub fn manifest(draft: bool) -> Value {
             "extensions":{"const":1},
             "features":{"type":"array","uniqueItems":true,"minItems":2,
                 "items":{"enum":features},"description":"Slots and queries in first-use order."},
-            "minimum":{"type":"array","minItems":1,"maxItems":slot_names.len(),
+            "minimum":{"type":"array","minItems":1,"maxItems":slot_names.len().min(MAX_CONTRIBUTIONS),
                 "items":object(json!({
                     "slot":{"enum":slot_names},
                     "minor":{"type":"integer","minimum":1,"maximum":65535}

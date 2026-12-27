@@ -60,6 +60,16 @@ pub fn slot_contracts() -> &'static [SlotContract] {
             minor: 0,
             queries: &[query("teams.progress/1", 0, "teams.progress.render/1")],
         },
+        SlotContract {
+            slot: "workspace.page/1",
+            minor: 0,
+            queries: &[query("board.tasks/1", 0, "board.tasks.render/1")],
+        },
+        SlotContract {
+            slot: "session.tab/1",
+            minor: 0,
+            queries: &[query("board.assigned/1", 0, "board.assigned.render/1")],
+        },
     ];
     SLOTS
 }

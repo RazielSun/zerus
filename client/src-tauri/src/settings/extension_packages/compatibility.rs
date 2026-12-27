@@ -97,6 +97,8 @@ struct InstalledView {
     #[serde(flatten)]
     item: Installed,
     #[serde(skip_serializing_if = "Option::is_none")]
+    board_attached: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     incompatible: Option<Paused>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rollback_incompatible: Option<SlotRequirement>,
@@ -123,6 +125,9 @@ impl Snapshot {
     pub(super) fn project(self) -> Result<PackageView> {
         let mut packages = Vec::with_capacity(self.packages.len());
         for mut item in self.packages {
+            // A board survives updates that drop both views. The removal
+            // dialog needs that fact, never the private storage identifier.
+            let board_attached = item.board_key.take().map(|_| true);
             let incompatible = mismatch(&item.manifest)?.map(|reason| Paused {
                 reason,
                 was_enabled: std::mem::take(&mut item.enabled),
@@ -133,6 +138,7 @@ impl Snapshot {
             };
             packages.push(InstalledView {
                 item,
+                board_attached,
                 incompatible,
                 rollback_incompatible,
             });

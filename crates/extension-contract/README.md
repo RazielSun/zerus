@@ -89,6 +89,8 @@ must turn on Agent Teams preview separately.
 | `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
 | `session.inspector/1` | `activity.breakdown/1` | `activity.breakdown.render/1` |
 | `session.inspector/1` | `activity.groups/1` | `activity.groups.render/1` |
+| `workspace.page/1` | `board.tasks/1` | `board.tasks.render/1` |
+| `session.tab/1` | `board.assigned/1` | `board.assigned.render/1` |
 
 1. In `requires.features`, list distinct slots in order of first use. Append
    all queries in contribution order.
@@ -114,6 +116,27 @@ shows progress and subagent counts. To show progress alone, remove the
 `subagents` contribution, `session.subagents/1` from the features and
 `session.subagents.render/1` from the permissions. Keep `session.inspector/1`
 first in the feature list. All slots share the same four-contribution limit.
+
+The [board starter](examples/board.json) adds two host-rendered views.
+The workspace page shows this provider's local board. The session tab
+shows only its tasks explicitly linked to **both** the selected machine
+and conversation. The board is separate from native Tasks. Neither grant
+passes task records, conversation identifiers or messages to the package.
+The manifest cannot choose a target or invoke a native action.
+
+```sh
+hgs extension create ember.board board > board.json
+hgs extension dev board.json
+hgs extension validate board.json
+```
+
+The synthetic preview shows four local tasks with two matching the selected
+conversation. Each surface can also be requested independently. Use the
+`examples.board` draft from `hgs extension describe`, keep the desired
+contribution and run `hgs extension compose DRAFT` to derive its grant.
+The separate local command `hgs extension board FILE` can change board data.
+Inspect `hgs extension board --describe` before using it. Never pass a
+manifest or an author preview as a board request.
 
 The [Activity example](../../client/src/extensions/examples/activity.json)
 shows counts from up to 256 currently loaded Activity entries. Zerus excludes
@@ -144,8 +167,9 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 
 `--contracts` prints a JSON array with each `slot`, its supported `minor`
 and its `queries`. Each query lists the first minor that supports it
-(`since`) and its exact `permission`. Overview metrics and the Background
-view currently support 1.0. The inspector supports 1.3. Progress and
+(`since`) and its exact `permission`. Overview metrics, the Background view,
+phase progress, workspace pages and session tabs currently support 1.0.
+The inspector supports 1.3. Progress and
 subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
 The grouped tool failure percentage requires inspector 1.3.
 
@@ -268,6 +292,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224 \
   crates/extension-contract/examples/phase-progress.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c \
+  crates/extension-contract/examples/board.json
 ```
 
 ## Share an offline catalog

@@ -1815,6 +1815,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         native_ui::runtime::native_ui_retire,
         native_ui::runtime::native_ui_visible,
         native_ui::runtime::native_ui_bounds,
+        settings::extension_packages::board::extension_board,
         settings::extension_packages::extension_packages_list,
         settings::wasm_metrics::extension_wasm,
         settings::extension_packages::extension_package_contracts,

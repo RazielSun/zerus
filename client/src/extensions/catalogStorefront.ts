@@ -2,7 +2,7 @@ import { safetyBlock } from "./incidentDecisions";
 import { tr, trNoop } from "../i18n";
 import { catalogBlockReason, type CatalogFileEntry, type UnavailablePackage } from "./catalogFile";
 import type { CatalogEntry } from "./extensionCatalog";
-import { MAX_INSTALLED_PACKAGES, type PackageSnapshot } from "./packages";
+import { MAX_INSTALLED_PACKAGES, type PackageContribution, type PackageSnapshot } from "./packages";
 import { permissionSource } from "./permissionLabels";
 import { comparePackage } from "./profilePackages";
 
@@ -20,7 +20,9 @@ const slots = {
   "sessions.view/1": trNoop("Session views"),
   "session.inspector/1": trNoop("Session side panel"),
   "teams.phase/1": trNoop("Team phases"),
-};
+  "workspace.page/1": trNoop("Workspace pages"),
+  "session.tab/1": trNoop("Session tabs"),
+} satisfies Record<PackageContribution["slot"], string>;
 
 export const typeLabels = {
   package: trNoop("Packages"),

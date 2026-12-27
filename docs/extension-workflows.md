@@ -121,7 +121,7 @@ lead and a future external orchestrator.
 | Propose templates, phase structure and acceptance criteria | Resolve live team routes, identity and member limits | Portable phase preview and native submission |
 | Display phase progress and calculate a ratio | Select a bounded snapshot and enforce the grant | Installed data card and a separate offline calculation |
 | Suggest acceptance, rework or reassignment | Check current authority and revision, store receipts and enforce approval | Offline decision preview and separate native commands |
-| Show a dedicated timeline and board | Supply paged events, gaps and reconnection cursors | Built-in UI only |
+| Show a dedicated timeline and board | Supply paged events and resume cursors | [Local package board](extension-boards.md) with ordered events and a linked session tab |
 | Request a build or a validation stage | Own native tools, isolation, credentials, worktrees and cleanup | Built-in controls only |
 
 The preview operates on caller-supplied data. A future live interface

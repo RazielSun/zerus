@@ -10,11 +10,13 @@ import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import "../../styles/package-compatibility.css";
 
-function name(slot: string) {
+export function packageSlotName(slot: string) {
   switch (slot) {
     case "overview.metric/1": return tr("Overview metrics");
     case "sessions.view/1": return tr("Session views");
     case "teams.phase/1": return tr("Team phases");
+    case "workspace.page/1": return tr("Workspace pages");
+    case "session.tab/1": return tr("Session tabs");
     case "session.inspector/1": return tr("Session side panel");
     default: return slot;
   }
@@ -23,7 +25,7 @@ function name(slot: string) {
 const version = (slot: string, minor: number) => slot.split("/")[1] + "." + minor;
 
 export function mismatchLabel(row: SlotMismatch) {
-  return tr("%1 requires API %2. This computer supports %3.", name(row.slot),
+  return tr("%1 requires API %2. This computer supports %3.", packageSlotName(row.slot),
     version(row.slot, row.required), version(row.slot, row.supported));
 }
 
@@ -32,15 +34,19 @@ function purpose(slot: string) {
     case "overview.metric/1": return tr("Count sessions across all computers in this window.");
     case "sessions.view/1": return tr("Find sessions with background work.");
     case "teams.phase/1": return tr("Follow the selected phase in Agent Teams preview.");
+    case "workspace.page/1": return tr("Create and review tasks on a separate local board.");
+    case "session.tab/1": return tr("See board tasks linked to the selected computer and conversation.");
     case "session.inspector/1": return tr("Follow the plan and the work of agents.");
   }
 }
 
-function feature(slot: string, query: string) {
+export function packageFeature(slot: string, query: string) {
   switch (slot) {
     case "overview.metric/1": return metricLabel(query as MetricQuery);
     case "sessions.view/1": return tr("Background sessions");
     case "teams.phase/1": return tr("Phase progress");
+    case "workspace.page/1": return tr("Local task board");
+    case "session.tab/1": return tr("Linked board tasks");
     case "session.inspector/1": return inspectorLabel(query as InspectorQuery);
   }
 }
@@ -50,12 +56,13 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
   return <>
     <div class="pc-slots">
       <For each={props.rows}>{row =>
-        <section class="pc-slot" aria-label={name(row.slot)}>
+        <section class="pc-slot" aria-label={packageSlotName(row.slot)}>
           <div class="pc-about">
             <div class="pc-heading">
               <Icon size={16} name={row.slot === "overview.metric/1" ? "layout-dashboard" :
-                row.slot === "sessions.view/1" ? "list-tree" : row.slot === "teams.phase/1" ? "users" : "panel-right"} />
-              <strong>{name(row.slot)}</strong>
+                row.slot === "sessions.view/1" ? "list-tree" : row.slot === "teams.phase/1" ? "users" :
+                row.slot === "workspace.page/1" ? "layers" : row.slot === "session.tab/1" ? "link" : "panel-right"} />
+              <strong>{packageSlotName(row.slot)}</strong>
               <span class="pc-version" title={tr("Available here %1", version(row.slot, row.minor))}>
                 <span class="sr-only">{tr("Available here %1", version(row.slot, row.minor))}</span>
                 <span aria-hidden="true">{version(row.slot, row.minor)}</span>
@@ -64,7 +71,7 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
             <p>{purpose(row.slot)}</p>
           </div>
           <ul class="pc-features"><For each={row.queries}>{item => <>
-            <li><span>{feature(row.slot, item.query)}</span>
+            <li><span>{packageFeature(row.slot, item.query)}</span>
               <span>{tr("since %1", version(row.slot, item.since))}</span>
             </li>
             <Show when={item.query === "activity.groups/1" && row.minor >= TOOL_FAILURE_RATE_MINOR}>
@@ -80,9 +87,9 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
       <summary><Icon name="chevron-right" />{tr("Technical identifiers")}</summary>
       <Show when={technical()}>
         <For each={props.rows}>{row => <dl>
-          <div><dt>{name(row.slot)}</dt><dd><code dir="ltr">{row.slot}</code></dd></div>
+          <div><dt>{packageSlotName(row.slot)}</dt><dd><code dir="ltr">{row.slot}</code></dd></div>
           <For each={row.queries}>{item => <div>
-            <dt>{feature(row.slot, item.query)}</dt><dd><code dir="ltr">{item.query}</code></dd>
+            <dt>{packageFeature(row.slot, item.query)}</dt><dd><code dir="ltr">{item.query}</code></dd>
           </div>}</For>
         </dl>}</For>
       </Show>
@@ -143,7 +150,7 @@ function PackageVersions(props: { manifest: PackageManifest; rows: SlotContract[
         : tr("Update Zerus to use this package.")}
     </div>
     <VersionTable label={tr("Package compatibility")} rows={used().map(row => ({
-      label: name(row.slot), required: version(row.slot, row.required),
+      label: packageSlotName(row.slot), required: version(row.slot, row.required),
       available: version(row.slot, row.minor), supported: row.required <= row.minor,
     }))} />
   </>;

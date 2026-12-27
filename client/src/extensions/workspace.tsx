@@ -54,12 +54,12 @@ type WorkspacePage = { id: Page; screen: Component; visible?: () => boolean };
 
 // Trusted modules can own several pages and shell contributions. Version
 // admission is shared. Each module owns discovery and its live visibility.
-export const workspaces = [modelServerWorkspace, ...tabWorkspaces].filter(item => featureSupported(item.id));
+export const workspaces = [...[modelServerWorkspace].filter(item => featureSupported(item.id)), ...tabWorkspaces];
 export const workspacePages = workspaces.flatMap<WorkspacePage>(item => item.pages);
 export const workspaceRail = workspaces.flatMap<RailEntry & { visible: () => boolean }>(item => item.rail);
 export const workspaceDialogs = workspaces.flatMap(item => "dialog" in item ? [item.dialog] : []);
 export const workspaceWidths = workspaces.flatMap(item => "widths" in item ? item.widths : []);
-export const workspaceSettings = workspaces.map(item => item.settings).reverse();
+export const workspaceSettings = workspaces.flatMap(item => "settings" in item ? [item.settings] : []).reverse();
 
 export function workspaceSettingsOpened() {
   for (const item of workspaces) if ("settingsOpened" in item) item.settingsOpened();

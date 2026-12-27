@@ -127,6 +127,54 @@ fn team_phase_starter_supports_review_and_rejects_a_broader_grant() {
 }
 
 #[test]
+fn board_starter_previews_local_and_linked_tasks_and_submits_only_render_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let api = run(dir, &["describe"], 0);
+    let sdk = &api["sdk"];
+    assert!(sdk["starters"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("board")));
+    assert_eq!(
+        sdk["board"]["describe"],
+        json!(["hgs", "extension", "board", "--describe"])
+    );
+    assert_eq!(
+        sdk["board"]["args"],
+        json!(["hgs", "extension", "board", "FILE"])
+    );
+    assert_eq!(sdk["board"]["stdin"], "-");
+    assert_eq!(sdk["board"]["writes"], true);
+    assert_eq!(sdk["board"]["offline"], false);
+    let sample = include_str!("../crates/extension-contract/examples/board.json");
+    let package = run(dir, &["create", "ember.board", "board"], 0);
+    assert_eq!(package, serde_json::from_str::<Value>(sample).unwrap());
+    fs::write(dir.join("board"), sample).unwrap();
+    assert_eq!(run(dir, &["draft", "board"], 0), api["examples"]["board"]);
+    let preview = run(dir, &["dev", "board"], 0);
+    assert_eq!(preview["synthetic"], true);
+    assert_eq!(preview["contributions"][0]["example"], json!({"tasks":4}));
+    assert_eq!(
+        preview["contributions"][1]["example"],
+        json!({"matching":2})
+    );
+    let review = run(dir, &["validate", "board"], 0);
+    assert_eq!(review["preview"], preview);
+    assert_eq!(
+        review["handoff"]["grants"],
+        json!([
+            {"id":"tasks","query":"board.tasks/1","permission":"board.tasks.render/1"},
+            {"id":"assigned","query":"board.assigned/1","permission":"board.assigned.render/1"}
+        ])
+    );
+    let submission = run(dir, &["submit", "board"], 0);
+    assert_eq!(submission["manifest"], package);
+    assert_eq!(submission["review"], review);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
 fn sdk_rejects_invalid_submissions_and_emits_only_a_review_for_newer_apis() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -365,6 +413,10 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     assert_eq!(api["index"]["repository"], "ufna/zerus");
     let schema = run(dir, &["schema", "--draft"], 0);
     assert_eq!(schema["required"], json!(["id", "version", "contributes"]));
+    assert_eq!(
+        schema["properties"]["minimum"]["maxItems"],
+        api["limits"]["contributions"]
+    );
     let variants = schema["properties"]["contributes"]["items"]["oneOf"]
         .as_array()
         .unwrap();
@@ -391,6 +443,11 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
                 "sessions.view/1" => assert_eq!(rule["coverage"], "filteredSessions"),
                 "session.inspector/1" => assert_eq!(rule["coverage"], "selectedSession"),
                 "teams.phase/1" => assert_eq!(rule["coverage"], "selectedTeamPhase"),
+                "workspace.page/1" => assert_eq!(rule["coverage"], "localProviderBoard"),
+                "session.tab/1" => {
+                    assert_eq!(rule["coverage"], "linkedConversation");
+                    assert!(data_use.contains("machine and conversation"));
+                }
                 other => panic!("missing scope check for {other}"),
             }
             let option = &variants[count];
@@ -402,7 +459,7 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     }
     assert_eq!(count, variants.len());
     assert_eq!(count, api["queries"].as_array().unwrap().len());
-    for name in ["first", "update"] {
+    for name in ["first", "update", "board"] {
         let example = &api["examples"][name];
         fs::write(dir.join("draft.json"), example.to_string()).unwrap();
         let package = run(dir, &["compose", "draft.json"], 0);

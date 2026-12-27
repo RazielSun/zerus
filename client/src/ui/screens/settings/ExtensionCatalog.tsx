@@ -36,6 +36,8 @@ function icon(manifest: CatalogPackage["manifest"]) {
     case "activity.breakdown/1": return "activity";
     case "session.progress/1": return "list-todo";
     case "teams.progress/1": return "users";
+    case "board.tasks/1": return "layers";
+    case "board.assigned/1": return "link";
     default: return manifest.contributes.some(c => c.slot === "sessions.view/1") ? "terminal" : "layout-dashboard";
   }
 }

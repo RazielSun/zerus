@@ -23,6 +23,9 @@ fn key<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Option<String
 #[serde(tag = "action", deny_unknown_fields, rename_all = "lowercase")]
 enum Request {
     List {},
+    Board {
+        text: String,
+    },
     IncidentStatus {},
     Incidents {
         apply: bool,
@@ -70,7 +73,9 @@ fn pin(s: &str) -> bool {
 fn change(request: Request) -> Result<Option<Change>> {
     let (revision, id, action, digest, current, input) = match request {
         Request::List {} => return Ok(None),
-        Request::IncidentStatus {} | Request::Incidents { .. } => return Err(Error::Invalid),
+        Request::Board { .. } | Request::IncidentStatus {} | Request::Incidents { .. } => {
+            return Err(Error::Invalid)
+        }
         Request::Install {
             revision,
             id,
@@ -267,6 +272,8 @@ pub(super) fn execute(input: impl Read, dir: &Path) -> Result<Value> {
         }
     };
     let change = match request {
+        Request::Board { .. } if absent => return Err(Error::Permissions),
+        Request::Board { text } => return store.board(&text),
         Request::IncidentStatus {} => return incident_reply(read()?, "status"),
         Request::Incidents {
             apply,

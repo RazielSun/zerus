@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use zerus_extension_contract::Manifest;
 
 const HELP: &str =
-    "hgs extension create ID [overview|background|inspector|teams]   manifest (default overview)
+    "hgs extension create ID [overview|background|inspector|teams|board]   manifest (default overview)
 hgs extension dev FILE                                   synthetic preview
 hgs extension validate FILE                              API, digest and grant review
 hgs extension submit FILE [--previous FILE]              local JSON proposal for a catalog PR

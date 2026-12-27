@@ -12,7 +12,13 @@ export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 // Local schema 1 offers only display slots. The native validator owns
 // parsing, compatibility and the exact mapping from features to permissions.
 export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overview.all/1" | "overview.offline/1";
+export type BoardProjection =
+  | { slot: "workspace.page/1"; query: "board.tasks/1" }
+  | { slot: "session.tab/1"; query: "board.assigned/1" };
+export const isBoardSlot = (value: unknown): value is BoardProjection["slot"] =>
+  value === "workspace.page/1" || value === "session.tab/1";
 export type PackageContribution = { id: string; scope: "selection" } & (
+  | BoardProjection
   | { slot: "overview.metric/1"; query: MetricQuery }
   | { slot: "sessions.view/1"; query: "sessions.background/1" }
   | { slot: "teams.phase/1"; query: "teams.progress/1" }
@@ -33,6 +39,7 @@ export interface InstalledPackage extends PackagePreview {
   source: "local";
   enabled: boolean;
   previous: PackagePreview | null;
+  boardAttached?: true;
   publisherKey?: string;
   publisherSequence?: number;
   advisories?: { digest: string; sequence: number }[];
@@ -99,7 +106,8 @@ const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &
 export const validMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff;
 export const validPackageSlot = (value: unknown): value is PackageContribution["slot"] =>
-  value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1" || value === "teams.phase/1";
+  value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1" ||
+  value === "teams.phase/1" || isBoardSlot(value);
 export function isSlotMismatch(value: unknown): value is SlotMismatch {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3 ||
       !["slot", "required", "supported"].every(key => Object.hasOwn(value, key))) return false;
@@ -119,6 +127,8 @@ export function projectionPermission(slot: string, query: string): string | unde
   if (slot === "overview.metric/1" && metricLabel(query as MetricQuery)) return query.replace("/1", ".read/1");
   if (slot === "session.inspector/1" && inspectorLabel(query as InspectorQuery)) return query.replace("/1", ".render/1");
   if (slot === "teams.phase/1" && query === "teams.progress/1") return "teams.progress.render/1";
+  if (slot === "workspace.page/1" && query === "board.tasks/1") return "board.tasks.render/1";
+  if (slot === "session.tab/1" && query === "board.assigned/1") return "board.assigned.render/1";
   if (slot === "sessions.view/1" && query === "sessions.background/1") return "sessions.view.render/1";
 }
 
@@ -146,6 +156,8 @@ function validRequirements({ requires, contributes }: PackageManifest) {
 
 function validProjection(c: PackageContribution, manifest: PackageManifest) {
   if (c?.scope !== "selection") return false;
+  // Only the host chooses a board binding. Reject extra target or action fields.
+  if (isBoardSlot(c.slot) && (Object.keys(c).length !== 4 || typeof c.id !== "string" || !c.id)) return false;
   if (c.query === "activity.groups/1") {
     return c.slot === "session.inspector/1" && validActivityRules(c.rules) &&
       manifest.permissions.includes("activity.groups.render/1") &&
@@ -188,6 +200,7 @@ function checkSnapshot(value: PackageSnapshot) {
   for (const item of value.packages) {
     const { id } = checkPreview(item).manifest;
     if (item.source !== "local" || typeof item.enabled !== "boolean" || seen.has(id) || "proof" in item ||
+        "board_key" in item || "boardKey" in item || ("boardAttached" in item && item.boardAttached !== true) ||
         ("publisherKey" in item && !validPublisherKey(item.publisherKey)) ||
         ("publisherSequence" in item && (!item.publisherKey || !validPublisherSequence(item.publisherSequence))))
       throw "storage";
@@ -201,6 +214,7 @@ function checkSnapshot(value: PackageSnapshot) {
     const previous = item.previous;
     if (previous !== null && (checkPreview(previous).manifest.id !== id ||
         "proof" in previous || "publisherKey" in previous || "publisherSequence" in previous ||
+        "boardAttached" in previous || "board_key" in previous || "boardKey" in previous ||
         "incompatible" in previous || "rollbackIncompatible" in previous || "advisories" in previous)) throw "storage";
     if ("advisories" in item) {
       const notices = item.advisories;
