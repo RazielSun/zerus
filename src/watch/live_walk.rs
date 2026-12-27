@@ -72,9 +72,15 @@ fn same_run(key: &str, old: &Value, row: &Value) -> bool {
 }
 
 impl Watch<'_> {
-    pub(super) fn sample_targets(&self) -> Option<&[usize]> {
+    pub(super) fn small_targets(&self) -> Option<&[usize]> {
         let live = self.live_subset.as_ref()?.indices();
-        (1..=LIVE_REFRESH_LIMIT).contains(&live.len()).then_some(live)
+        (1..=LIVE_SAMPLE_LIMIT).contains(&live.len()).then_some(live)
+    }
+
+    // Both paths retain the previous cut. A larger read requires full
+    // coverage of the saved rows and never grants a publication retry.
+    pub(super) fn live_read_targets(&self) -> Option<&[usize]> {
+        self.small_targets().or_else(|| self.covered_live_subset())
     }
 
     fn walk_rows_ready(&self) -> bool {
@@ -99,7 +105,7 @@ impl Watch<'_> {
             return;
         }
         let (Some(live), Some(shape), Some(walk)) =
-            (self.sample_targets(), self.structure, self.listed_at)
+            (self.live_read_targets(), self.structure, self.listed_at)
         else {
             return;
         };
@@ -113,17 +119,10 @@ impl Watch<'_> {
         {
             return;
         }
-        let mut names = BTreeSet::new();
-        for &i in live {
-            let (key, row) = &self.rows[i];
-            let Some(name) = row["name"].as_str() else {
-                return;
-            };
-            if !key.starts_with("run:") || !names.insert(name.to_owned()) {
-                return;
-            }
-        }
-        if !small_live_batch(&names, &self.by_name, &self.rows) {
+        let Some(names) = self.live_names(live) else {
+            return;
+        };
+        if live.iter().any(|&i| !self.rows[i].0.starts_with("run:")) {
             return;
         }
         let sender = self.git_results.clone();
@@ -166,7 +165,7 @@ impl Watch<'_> {
     }
 
     fn publish_walk_rows(&mut self, rows: Vec<Value>, requests: &source::deferred::Requests) {
-        let Some(live) = self.sample_targets() else {
+        let Some(live) = self.live_read_targets() else {
             return;
         };
         if rows.len() != live.len() {

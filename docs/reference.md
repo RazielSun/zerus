@@ -12775,10 +12775,14 @@ change reaches its children at once (zerus-sa9qn.16). Any other change lists
 all rows again. Watch normally debounces changes for 150 ms and leaves at
 least 500 ms between starts of the same kind. A single uniquely tracked
 live row can refresh on the current pulse. With a verified indexed terminal
-subset, up to 20 such rows can refresh together on that pulse. Pending
-scans, terminal probes, ambiguous identities and mixed batches keep the
-ordinary schedule. A pending publication retry can still refresh a small
-verified live batch. Even at the faster 250 ms cadence, row refreshes stay at least
+subset, up to 20 such rows can refresh together on that pulse. For 21–128
+rows each name must also resolve to exactly one member of the indexed
+live set. This requires a delivered snapshot, no pending delta, resync,
+backpressure or listing, and no untracked terminals. See the
+[burst measurements](benchmarks/2026-12-27-watch-batches.md).
+Pending scans, terminal probes, ambiguous identities and mixed batches keep
+the ordinary schedule. A pending publication retry can still refresh a
+small verified live batch. Even at the faster 250 ms cadence, row refreshes stay at least
 four times the previous cost apart. On Linux and macOS, if a successful
 live refresh blocked on another state writer, Watch shifts the pacing
 origin by that wait and multiplies only the remaining work. The minimum
@@ -12808,12 +12812,14 @@ publication race can use one early full
 retry. The next early retry requires a start after two normal intervals.
 Periodic checks and partial refreshes keep their regular spacing.
 
-On tmux a refresh of 2–20 rows can read plain screens for display together
-after releasing the session lock. Each screen must match its pane ID,
+On tmux a refresh can read plain screens for display in groups of up to
+20 rows after releasing the session lock. Each group starts when Watch
+reaches its first row. The terminal snapshot, process sample and listing
+budgets apply across groups. Each screen must match its pane ID,
 live flag, run marker and exact row count. Each request has a 4 MiB output
 limit and its screens expire 100 ms after the request starts. If a valid
 group expires during row processing, Watch can request the remaining
-screens together once more when at least two are left. A timeout,
+screens in that group once more when at least two are left. A timeout,
 malformed response or second expiry falls back to individual observations.
 Approval reconciliation, Kimi completion and terminal input keep their
 own reads. No screen survives the refresh.
@@ -12853,7 +12859,9 @@ Rows with parent links stay expanded so their parent state can change.
 
 An indexed replacement can overlap one additional display read at a time
 after a complete snapshot. Watch first sends any pending delta. During
-the walk it can sample 1–20 uniquely tracked live terminals together.
+the walk it can sample up to 128 uniquely tracked live terminals together.
+Catalogs with untracked terminals retain the smaller limit of 20 tracked
+rows. Each sample covers the entire eligible live set.
 The first sample covers activity seen before dispatch. Later samples
 require a journal version change. Reads keep the usual pulse and cost
 limits. A sample never moves the journal or index cursor, settles a
@@ -12874,13 +12882,16 @@ While an indexed publication settles, Watch retries the same revision
 interval for up to 750 ms, retaining at most 128 journal names of at most
 512 bytes each. Known journal activity gets one extra check after 100 ms.
 This check leaves the Activity and Git cursors on the normal pulse.
-If publication is still behind and the verified live subset contains
-1–20 terminals, known journal activity can extend this window to five
-seconds from the first failure on macOS. Elsewhere the extension is
-limited to the previous walk duration, capped at five seconds. A current page with
-unmatched stamps gets only the original window. Watch can probe that
-small subset after 250 ms on macOS or 500 ms elsewhere, and again on new
-activity during recovery. The normal terminal, identity and cost checks
+If publication is still behind, known journal activity can extend this
+window to five seconds from the first failure for a verified set of
+21–128 live terminals. For 1–20 terminals macOS uses the same ceiling.
+Elsewhere the smaller set requires full saved-row coverage for an
+extension and gets up to the previous walk duration, capped at five
+seconds. A current page with unmatched stamps gets only the original
+window. Watch can probe live terminals after 250 ms on macOS or 500 ms
+elsewhere, and again on new activity during recovery. Above 20 terminals,
+both the probe and the extension require a delayed index and the same
+settled catalog as the 21–128 row refresh. The normal terminal, identity and cost checks
 apply. The probe neither advances the revision cursor nor cancels a
 required listing.
 
@@ -12895,7 +12906,7 @@ an unresolved stamp, a retention gap, a tombstone or an unknown journal
 range requires a full listing.
 
 After a retention gap, new journal activity can still trigger a verified
-read of the small live subset. Only a full listing can recover the missing
+read of the same live subset. Only a full listing can recover the missing
 interval. When an indexed replacement fails publication and no other
 request is queued, new activity in a catalog with 1–20 live terminals
 can leave three quiet pulses before the next attempt. This delay stops

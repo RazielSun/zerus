@@ -264,6 +264,8 @@ impl LiveSubset {
     }
 }
 
+pub(super) const INDEXED_LIVE_LIMIT: usize = 128;
+
 pub(super) fn live_subset(
     rows: &[(String, Value)],
     slots: &BTreeMap<String, Slot>,
@@ -299,7 +301,7 @@ pub(super) fn live_subset(
             mixed = true;
             continue;
         }
-        if live.len() >= 128 || !refreshable(row) || super::source::native(name) {
+        if live.len() >= INDEXED_LIVE_LIMIT || !refreshable(row) || super::source::native(name) {
             return None;
         }
         live.push(index);
@@ -308,7 +310,7 @@ pub(super) fn live_subset(
         return (!mixed && checks.complete()).then(|| LiveSubset::Checked(live, checks.into()));
     }
     if mixed {
-        (1..=super::LIVE_REFRESH_LIMIT).contains(&live.len()).then_some(LiveSubset::Mixed(live))
+        (1..=super::LIVE_SAMPLE_LIMIT).contains(&live.len()).then_some(LiveSubset::Mixed(live))
     } else {
         Some(LiveSubset::Complete(live))
     }
@@ -522,7 +524,7 @@ mod tests {
         assert_eq!(selection(2, plain.clone(), true), Some(LiveSubset::Mixed(vec![1, 2])));
         assert!(selection(0, plain.clone(), true).is_none());
         assert!(selection(1, plain.clone(), false).is_none());
-        assert!(selection(super::super::LIVE_REFRESH_LIMIT + 1, plain.clone(), true).is_none());
+        assert!(selection(super::super::LIVE_SAMPLE_LIMIT + 1, plain.clone(), true).is_none());
         for (field, value) in [("run_id", "foreign"), ("state", "paused"), ("cwd_source", "saved"),
                                ("name", "codex/p/live-0")] {
             let mut changed = plain.clone();

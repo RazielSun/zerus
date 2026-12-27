@@ -2,6 +2,7 @@
 """Measure a fake agent's real hooks through the local desktop service and WebKit."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import json
@@ -569,12 +570,36 @@ def walk_observation(before, after, start_ms, delivery_ms):
                 finish_ms=finish - start_ms, overlap_ms=finish - max(start_ms, start))
 
 
+def count_tmux_clients(fixture, env):
+    """Instrument only Watch's private tmux shim. Never record arguments or output."""
+    calls = fixture.root / "watch-clients"
+    calls.touch(mode=0o600)
+    # Keep the harness's explicit socket and exec, without another process.
+    shim = fixture.bin / "tmux-counted"
+    original = (fixture.bin / "tmux").read_text()
+    header, body = original.split("\n", 1)
+    shim.write_text(header + "\n" + """if [ -n "$ZERUS_BENCH_WATCH_CLIENTS" ]; then
+case "$1" in
+    display-message) if [ "$7" = capture-pane ]; then kind=b; else kind=o; fi ;;
+    capture-pane) kind=s ;;
+    *) kind=o ;;
+esac
+printf %s "$kind" >> "$ZERUS_BENCH_WATCH_CLIENTS"
+fi
+""" + body)
+    shim.chmod(0o700)
+    shim.replace(fixture.bin / "tmux")
+    env["ZERUS_BENCH_WATCH_CLIENTS"] = str(calls)
+    return calls
+
+
 def watch_only(args, fixture, runs, accounting=None, worker=None):
     """Isolate catalog rebuilds from the extra stages of a desktop run."""
     watch_type = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))["Watch"]
     run = runs[next(reversed(runs))]["run_id"]
     focus_key = "run:" + run
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
+    calls = count_tmux_clients(fixture, env) if args.count_tmux else None
     if args.stages:
         env["ZERUS_WATCH_PROFILE_RUN"] = run
     watch = watch_type(args.hgs, env, fixture.root, 120, private_log=True, max_frames=16)
@@ -613,6 +638,10 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         samples = []
         baseline = index_position(fixture, runs, "idle", accounting)
         before = previous = watch.listing_counters(1)
+        if calls is not None:
+            if not calls.stat().st_size:
+                raise RuntimeError("Watch did not use the counting tmux shim")
+            calls.write_bytes(b"")
         if args.stages and "last_refresh" not in before:
             raise RuntimeError("This Watch build does not report refresh stages")
         if (args.during_walk or args.start_during_walk) and "walk" not in before:
@@ -693,8 +722,6 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             if args.verbose:
                 print(i, status, round(samples[-1], 1), elapsed_ms(report, previous),
                       report["counts"]["full_walks"] - previous["counts"]["full_walks"], flush=True)
-            if args.revision_gap and not i:
-                raise_revision_floor(fixture, runs, baseline)
             if args.during_walk:
                 # The early delta is useful only if a successful replacement
                 # cannot roll it back. Keep checking late frames through the
@@ -711,11 +738,16 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         noise = contextlib.nullcontext()
         if args.unrelated_write_ms:
             noise = unrelated_writes(fixture.root / "state/bench-noise", args.unrelated_write_ms)
-        with trace as publishers, noise as writes:
+        injector = ThreadPoolExecutor(max_workers=1) if args.revision_gap else contextlib.nullcontext()
+        with trace as publishers, noise as writes, injector as gap:
             times = {}
             callback = after_group if args.verbose or args.stages or args.tool_exits else None
             gate = wait_for_walk if args.during_walk or args.start_during_walk else None
             for i, activity, status, start in transitions(args, fixture, runs, times, callback, gate):
+                # Large rosters can deliver their first delta only after the
+                # walk, when the old cursor is already gone. Raise the floor
+                # as soon as the first group publishes, off the delivery path.
+                floor = gap.submit(raise_revision_floor, fixture, runs, baseline) if gap and not i else None
                 pending = keys.copy()
                 deadline = time.monotonic() + 30
                 while pending:
@@ -737,6 +769,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                         elif key not in pending:
                             raise RuntimeError("Activity regressed within a burst")
                 samples.append(now() - start)
+                if floor is not None:
+                    floor.result()
         if stages:
             times.update({k: distribution([sample[k] for sample in stages]) for k in stages[0]})
         times.update({k: distribution(values) for k, values in deliveries.items()})
@@ -745,6 +779,13 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             cpu["active_seconds"] = round(process_cpu(watch.process) - active, 3)
             if worker:
                 worker_cpu["active_seconds"] = round(process_cpu(worker) - worker_active, 3)
+        if calls is not None:
+            with calls.open("rb") as stream:
+                clients = stream.read((1 << 20) + 1)
+            if len(clients) > 1 << 20 or clients.strip(b"bso"):
+                raise RuntimeError("Invalid tmux client counters")
+            cpu["tmux_clients"] = dict(grouped=clients.count(b"b"), single=clients.count(b"s"),
+                                       other=clients.count(b"o"))
         index = advances(fixture, runs, activity, baseline, accounting)
         report = watch.listing_counters(2, check_catalog=count_late if args.journal else None)
         counters = report["counts"]
@@ -1031,12 +1072,13 @@ def main():
     walks.add_argument("--start-during-walk", action="store_true",
                        help="Start a burst during one replacement and check recovery after idle.")
     parser.add_argument("--revision-gap", action="store_true",
-                        help="Raise the private revision floor after the first group during a replacement.")
+                        help="Raise the private revision floor when the first group publishes during a replacement.")
     parser.add_argument("--select", action="store_true", help="Open the timed session before measuring the GUI.")
     parser.add_argument("--tool-events", action="store_true", help="Alternate tool start and completion.")
     parser.add_argument("--tool-exits", action="store_true", help="Measure the actual completion of both tool hooks.")
     parser.add_argument("--hook-locks", action="store_true", help="Time foreground hook state lock waits and holds.")
     parser.add_argument("--count-clones", action="store_true", help="Count copied rows and available clone and census reasons between certified cuts.")
+    parser.add_argument("--count-tmux", action="store_true", help="Count Watch tmux clients during the active interval.")
     parser.add_argument("--unrelated-write-ms", type=int, default=0,
                         help="Rewrite an unrelated fixture file during Watch updates every 1–1000 ms.")
     parser.add_argument("--trace-publishers", action="store_true", help="Count publisher retries and gaps.")
@@ -1051,6 +1093,8 @@ def main():
     args = parser.parse_args()
     if args.events < 1 or args.saved < 0:
         parser.error("Expected positive events and nonnegative saved sessions")
+    if args.count_tmux and not args.watch_only:
+        parser.error("--count-tmux requires --watch-only")
     if args.unrelated_write_ms and (not args.watch_only or not 1 <= args.unrelated_write_ms <= 1000):
         parser.error("--unrelated-write-ms requires --watch-only and 1–1000 ms")
     if not 0 <= args.canonical_saved <= args.saved:
