@@ -255,20 +255,21 @@ impl Store {
             .ok_or_else(mismatch)
     }
 
-    pub(super) fn snapshot(&self) -> String {
+    pub(super) fn snapshot(&self) -> Result<String> {
+        let policy = super::catalog::embedded()?;
         let packages = self
             .inventory
             .packages
             .iter()
-            .map(Entry::summary)
+            .map(|entry| entry.summary(policy))
             .collect::<Vec<_>>();
-        json!({"apiVersion":1,"revision":self.revision(),"packages":packages}).to_string()
+        Ok(json!({"apiVersion":1,"revision":self.revision(),"packages":packages}).to_string())
     }
 
     pub(super) fn commit(mut self) -> Result<String> {
         self.inventory.revision += 1;
         self.inventory.verify()?;
-        let reply = self.snapshot();
+        let reply = self.snapshot()?;
         self.directory.ok_or_else(error)?.write(self.inventory)?;
         Ok(reply)
     }

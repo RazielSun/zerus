@@ -30,6 +30,7 @@ const DYNAMIC_FILES: Record<string, string> = {
   "./ui/screens/MachineConnectionDialog.tsx": "its own option tables",
   "./ui/screens/Settings.tsx": "the section table",
   "./ui/screens/ExtensionBoard.tsx": "closed task statuses, event types and local errors registered with trNoop",
+  "./ui/screens/ExtensionBoardJobs.tsx": "closed build states registered with trNoop",
   "./extensions/catalogStorefront.ts": "closed source, type, slot and permission labels registered with trNoop",
   "./extensions/permissionLabels.ts": "the closed permissionSource table registered with trNoop",
   "./ui/screens/settings/CatalogStorefront.tsx": "bundled titles and descriptions and closed type and availability labels",

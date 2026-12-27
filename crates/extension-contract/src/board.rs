@@ -1,5 +1,6 @@
 //! One strict request grammar for the native board and the offline agent linter.
 //! Diagnostics use fixed paths and hints and never echo input values.
+pub mod jobs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -50,6 +51,48 @@ pub enum Action {
     Return,
     Reassign,
     Accept,
+    Link,
+    Unlink,
+    Protect,
+    Grant,
+    Revoke,
+    Members,
+    Sync,
+    Job,
+    Jobs,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskLink {
+    pub machine: String,
+    pub project: String,
+    pub task: String,
+}
+
+// Job fields are a flat host protocol. Never normalize duplicate keys or
+// accept nested payloads, job file paths or commands before validation.
+fn job_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    struct Fields;
+    impl<'de> serde::de::Visitor<'de> for Fields {
+        type Value = Option<Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("one job")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                if !(value.is_string() || value.is_u64()) || fields.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("invalid job field"));
+                }
+            }
+            Ok(Some(Value::Object(fields)))
+        }
+    }
+    d.deserialize_map(Fields)
 }
 
 #[derive(Deserialize)]
@@ -69,6 +112,16 @@ pub struct Request {
     pub title: Option<String>,
     pub assignee: Option<String>,
     pub note: Option<String>,
+    pub stages: Option<Vec<String>>,
+    pub stage: Option<u64>,
+    pub attempt: Option<u64>,
+    pub link: Option<TaskLink>,
+    pub token: Option<String>,
+    pub member_id: Option<String>,
+    pub role: Option<String>,
+    pub epoch: Option<String>,
+    #[serde(default, deserialize_with = "job_fields")]
+    pub job: Option<Value>,
 }
 
 fn valid_text(value: &str, limit: usize, multiline: bool) -> bool {
@@ -147,7 +200,8 @@ impl Request {
                 "Choose a read or write from hgs extension board --describe.",
             ));
         }
-        if obj.values().any(Value::is_null) {
+        if obj.values().any(Value::is_null) || obj.get("link").is_some_and(|link| !link.is_object())
+        {
             return Err(bad());
         }
         // Deserialize the original text so duplicate fields never collapse.
@@ -159,7 +213,12 @@ impl Request {
     fn validate(&self) -> Result<(), Invalid> {
         use Action::*;
         let a = self.action;
-        let write = matches!(a, Create | Start | Submit | Return | Reassign | Accept);
+        let modify = matches!(
+            a,
+            Start | Submit | Return | Reassign | Accept | Link | Unlink
+        );
+        let manage = matches!(a, Protect | Grant | Revoke);
+        let write = modify || manage || matches!(a, Create | Job);
         if self.id.len() > crate::MAX_ID_BYTES
             || !self.id.contains('.')
             || !self.id.split('.').all(crate::label)
@@ -181,14 +240,20 @@ impl Request {
             ));
         }
         for (field, has, needed) in [
-            ("$.task", self.task.is_some(), write || a == History),
+            (
+                "$.task",
+                self.task.is_some(),
+                modify || matches!(a, Create | History | Job | Jobs),
+            ),
             (
                 "$.requestId",
                 self.request_id.is_some(),
                 write || a == Receipt,
             ),
             ("$.revision", self.revision.is_some(), write || a == Watch),
-            ("$.after", self.after.is_some(), a == Events),
+            ("$.after", self.after.is_some(), matches!(a, Events | Sync)),
+            ("$.role", self.role.is_some(), a == Grant),
+            ("$.job", self.job.is_some(), matches!(a, Job | Jobs)),
             ("$.title", self.title.is_some(), a == Create),
             (
                 "$.assignee",
@@ -207,6 +272,94 @@ impl Request {
                     },
                 ));
             }
+        }
+        let hex = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
+        if self
+            .token
+            .as_deref()
+            .is_some_and(|s| !hex(s) || a == Protect)
+        {
+            return Err(invalid(
+                "$.token",
+                "Use a board credential only after protection.",
+            ));
+        }
+        if self.epoch.as_deref().is_some_and(|s| !hex(s))
+            || (a == Sync && self.after != Some(0) && self.epoch.is_none())
+        {
+            return Err(invalid(
+                "$.epoch",
+                "Pin the last synchronization epoch. Start at zero for a fresh read.",
+            ));
+        }
+        if (manage || a == Members) && self.binding.is_some() {
+            return Err(invalid(
+                "$.api",
+                "Manage board membership from the workspace.",
+            ));
+        }
+        if self
+            .role
+            .as_deref()
+            .is_some_and(|r| !matches!(r, "lead" | "member"))
+        {
+            return Err(invalid("$.role", "Choose lead or member."));
+        }
+        if self
+            .member_id
+            .as_deref()
+            .is_some_and(|s| !uuid(s) || !matches!(a, Create | Reassign | Revoke))
+            || (a == Revoke && self.member_id.is_none())
+        {
+            return Err(invalid(
+                "$.memberId",
+                "Use a current board member UUID with create, reassign or revoke.",
+            ));
+        }
+        if self.stage.is_some() != self.attempt.is_some()
+            || self
+                .stage
+                .is_some_and(|i| !(1..=12).contains(&i) || !(modify || matches!(a, Job | Jobs)))
+            || self.attempt.is_some_and(|i| i > MAX_REVISION)
+            || (a == Job && self.attempt.is_none())
+        {
+            return Err(invalid(
+                "$.stage",
+                "Supply stage (1–12) and attempt together on an existing task decision.",
+            ));
+        }
+        if self.stages.as_ref().is_some_and(|list| {
+            a != Create
+                || !(1..=12).contains(&list.len())
+                || list.iter().any(|label| !valid_text(label, 60, false))
+                || list
+                    .iter()
+                    .map(|label| label.to_lowercase())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != list.len()
+        }) {
+            return Err(invalid(
+                "$.stages",
+                "Create accepts 1–12 distinct stage names of at most 60 characters.",
+            ));
+        }
+        if (a == Link && self.link.is_none())
+            || self.link.as_ref().is_some_and(|l| {
+                !matches!(a, Link | Create)
+                    || !uuid(&l.machine)
+                    || !uuid(&l.task)
+                    || !valid_text(&l.project, 160, false)
+            })
+        {
+            return Err(invalid(
+                "$.link",
+                "Use a machine UUID, project key and task UUID for create or link.",
+            ));
         }
         if self
             .cursor
@@ -246,6 +399,9 @@ impl Request {
                     "Use trimmed text within the field limit. Only notes may contain line feeds.",
                 ));
             }
+        }
+        if matches!(a, Job | Jobs) {
+            jobs::command(self)?;
         }
         Ok(())
     }

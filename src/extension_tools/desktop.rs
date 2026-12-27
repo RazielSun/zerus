@@ -23,7 +23,7 @@ fn missing() -> Value {
 
 fn unknown(request: &Value) -> Value {
     if request["action"] == "board" {
-        return issue("unknown","The desktop did not confirm the board result. Never replay a write. Read receipt by requestId and compare task history.");
+        return super::board::recovery("unknown", request);
     }
     issue(
         "unknown",
@@ -267,7 +267,14 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
         timeout: Duration::from_secs(15),
         request_id: None,
     };
-    let (code, stdout) = match run_isolated_limited(&program, &call, &env, 64 * 1024) {
+    // A synchronization page can contain 20 events and 20 projections,
+    // including 12 stage labels in each. All other protocols keep their cap.
+    let cap = if value["action"] == "board" {
+        256 * 1024
+    } else {
+        64 * 1024
+    };
+    let (code, stdout) = match run_isolated_limited(&program, &call, &env, cap) {
         Ok(Exit::Code { code, stdout, .. }) => (code, stdout),
         Ok(Exit::StartFailed(_)) => return Err(missing()),
         _ => return Err(unknown(&value)),
@@ -282,8 +289,8 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
             let hint = match error {
                 "busy" if value["action"] == "board" => "The package store is busy. This request did not reach the board. Read list again and review both revisions before a new decision.",
                 "stale" if value["action"] == "board" => "Re-read installed and board list. Review both revisions and the active digest.",
-                "conflict" if value["action"] == "board" => "Check request receipt, task ID, current status and exact session binding.",
-                "permissions" if value["action"] == "board" => "Check the enabled package and its current board and tab grants.",
+                "conflict" if value["action"] == "board" => "Check task status, open builds and exact session binding. Inspect jobs by build ID or task receipts by requestId.",
+                "permissions" if value["action"] == "board" => "Check the package, contribution, board credential and current role. Reviewers cannot approve their own reports.",
                 "invalid" if value["action"] == "board" => "Check action, pins and required fields with hgs extension board --describe.",
                 "stale" => "Run installed and review the current revision, version and digest.",
                 "publisher" => "Check the trusted publisher key and signed edition. Never replace a different publisher.",
@@ -291,7 +298,8 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
                 "withdrawn" => "This copy was withdrawn. Choose a safe update or review the notice in Zerus.",
                 "sequence" | "version" => "Use a newer package version and, for signed updates, a newer edition.",
                 "expired" => "Request a current signed edition.",
-                "storage" if value["action"]=="board"=>"Check the local board store. Never retry an uncertain write. Look up receipt by requestId.",
+                "storage" if value["action"]=="board"=>return Err(super::board::recovery(error,&value)),
+                "limit" if value["action"]=="board"=>"Check board capacity and current job limits before creating new work.",
                 "storage" => "Read installed again. Check profile storage before any retry.",
                 "invalid" | "incompatible" | "limit" | "permissions" => "Review the selected manifest, digest and APIs with this desktop.",
                 _ => return Err(unknown(&value)),
@@ -305,6 +313,37 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_board_outcomes_select_recovery_without_returning_secrets() {
+        let id = "64a16552-2381-47af-b4aa-7fc274150045";
+        let mut req = json!({"api":"board.tasks/1","id":"ember.board","packageRevision":2,
+            "digest":"b".repeat(64),"action":"protect","requestId":id,"revision":0});
+        let hint = |r: &Value| unknown(&json!({"action":"board","text":r.to_string()}));
+        assert!(hint(&req)["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Board access"));
+        req["action"] = json!("grant");
+        req["role"] = json!("member");
+        req["token"] = json!("d".repeat(64));
+        let grant = hint(&req);
+        assert!(grant["hint"].as_str().unwrap().contains("revoke"));
+        assert!(!grant.to_string().contains(&"d".repeat(64)));
+        req.as_object_mut().unwrap().remove("role");
+        req["action"] = json!("job");
+        req["task"] = json!("release");
+        req["attempt"] = json!(1);
+        req["stage"] = json!(1);
+        req["job"] = json!({"op":"enqueue","recipe":"manifest/1","sha256":"c".repeat(64)});
+        assert_eq!(hint(&req)["jobId"], id);
+        req["job"] = json!({"op":"admit","revision":2,"id":"c4721c71-f000-4a43-8136-1715e51d1491"});
+        let job = hint(&req);
+        assert_eq!(job["jobId"], req["job"]["id"]);
+        assert_eq!(job["requestId"], id);
+        assert!(job["hint"].as_str().unwrap().contains("jobs"));
+        assert!(!job.to_string().contains(&"d".repeat(64)));
+    }
 
     #[test]
     fn only_a_matching_committed_package_confirms_a_write() {

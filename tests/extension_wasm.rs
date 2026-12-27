@@ -474,3 +474,203 @@ fn private_store_rejects_substitution_contention_and_corruption() {
     fs::set_permissions(&store, Permissions::from_mode(0o755)).unwrap();
     reject(dir, RUN, "", "storage");
 }
+
+#[test]
+fn catalog_install_is_pinned_before_storage_and_preserves_a_disabled_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let catalog = ok(dir, &["catalog"], "");
+    let spec = ok(dir, &["catalog", "--describe"], "");
+    assert_eq!(spec, ok(dir, &["--describe"], "")["catalog"]);
+    let pin = catalog["catalogSha256"].as_str().unwrap();
+    assert_eq!(
+        pin,
+        format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("../examples/extensions/wasm-catalog.json"))
+        )
+    );
+    assert_eq!(
+        catalog["releases"][0]["link"],
+        format!("zerus://extension/wasm?id={ID}&digest={DIGEST}")
+    );
+    assert!(catalog["releases"][0].get("wasm").is_none());
+    reject(
+        dir,
+        &["catalog", "check", "-"],
+        include_str!("../examples/extensions/wasm-catalog.json").trim_end(),
+        "catalog",
+    );
+    let mut install = [
+        "--catalog-pin",
+        MODULE,
+        "catalog",
+        "install",
+        ID,
+        "--digest",
+        DIGEST,
+        "--revision",
+        "0",
+    ];
+    reject(dir, &install, "", "catalog-pin");
+    install[1] = pin;
+    install[6] = MODULE;
+    reject(dir, &install, "", "digest");
+    assert!(!dir.join("data").exists());
+    install[6] = DIGEST;
+    let first = ok(dir, &install, "");
+    assert_eq!(first["packages"][0]["enabled"], false);
+    assert_eq!(first["catalog"], catalog);
+    reject(dir, &install, "", "stale");
+    reject(dir, RUN, "", "disabled");
+    ok(dir, ENABLE, "");
+    assert_eq!(ok(dir, RUN, "")["basisPoints"], 6000);
+    let next = ok(
+        dir,
+        &["disable", ID, "--digest", DIGEST, "--revision", "2"],
+        "",
+    );
+    assert_eq!(next["packages"], first["packages"]);
+    assert_eq!(ok(dir, &["catalog", "list"], ""), catalog);
+}
+
+#[test]
+fn catalog_update_matches_both_pins_and_requires_reactivation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let old = EXAMPLE.replace("1.0.0", "0.9.0");
+    let previous = format!("{:x}", Sha256::digest(old.trim().as_bytes()));
+    let mut install = INSTALL.to_vec();
+    install[4] = &previous;
+    ok(dir, &install, &old);
+    let mut enable = ENABLE.to_vec();
+    enable[3] = &previous;
+    ok(dir, &enable, "");
+    let mut update = [
+        "catalog",
+        "update",
+        ID,
+        "--digest",
+        DIGEST,
+        "--revision",
+        "2",
+        "--current",
+        MODULE,
+    ];
+    reject(dir, &update, "", "digest");
+    update[8] = &previous;
+    let result = ok(dir, &update, "");
+    assert_eq!(result["packages"][0]["digest"], DIGEST);
+    assert_eq!(result["packages"][0]["enabled"], false);
+    reject(dir, RUN, "", "disabled");
+    update[6] = "3";
+    update[8] = DIGEST;
+    reject(dir, &update, "", "version");
+}
+
+#[test]
+fn catalog_tool_metric_matches_its_source_and_counts_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bytes = wat::parse_str(include_str!(
+        "../crates/extension-wasm-lab/examples/batch-watch.wat"
+    ))
+    .unwrap();
+    let catalog = ok(dir, &["catalog"], "");
+    let tool = &catalog["releases"][1];
+    let id = tool["id"].as_str().unwrap();
+    let digest = tool["digest"].as_str().unwrap();
+    assert_eq!(tool["sha256"], format!("{:x}", Sha256::digest(bytes)));
+    ok(
+        dir,
+        &[
+            "catalog",
+            "install",
+            id,
+            "--digest",
+            digest,
+            "--revision",
+            "0",
+        ],
+        "",
+    );
+    ok(
+        dir,
+        &["enable", id, "--digest", digest, "--revision", "1"],
+        "",
+    );
+    let run = [
+        "run",
+        id,
+        "--digest",
+        digest,
+        "--grant",
+        TOOLS,
+        "--finished",
+        "7",
+        "--failed",
+        "1",
+    ];
+    assert_eq!(ok(dir, &run, "")["basisPoints"], 1250);
+}
+
+#[test]
+fn catalog_candidates_are_offline_and_do_not_rebind_a_running_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let catalog = ok(dir, &["catalog"], "");
+    let new = EXAMPLE.replace("1.0.0", "1.1.0");
+    let digest = format!("{:x}", Sha256::digest(new.trim().as_bytes()));
+    let mut command = [
+        "catalog",
+        "publish",
+        "-",
+        "--digest",
+        &digest,
+        "--sha256",
+        DIGEST,
+        "--title",
+        "Phase completion",
+    ];
+    reject(dir, &command, &new, "digest");
+    command[6] = MODULE;
+    let inspect = |args: &[&str], input: &str| {
+        let reply = call(dir, args, input);
+        assert!(reply.status.success(), "{reply:?}");
+        fs::write(dir.join("candidate.json"), reply.stdout).unwrap();
+        ok(dir, &["catalog", "check", "candidate.json"], "")
+    };
+    let next = inspect(&command, &new);
+    assert_eq!(next["releases"][0]["state"], "older");
+    assert!(next["releases"][0].get("link").is_none());
+    assert_eq!(next["releases"][2]["digest"], digest);
+    reject(
+        dir,
+        &[
+            "catalog",
+            "install",
+            ID,
+            "--digest",
+            &digest,
+            "--revision",
+            "0",
+        ],
+        "",
+        "digest",
+    );
+    let withdrawn = inspect(&["catalog", "withdraw", ID, "--digest", DIGEST], "");
+    assert_eq!(withdrawn["releases"][0]["state"], "withdrawn");
+    assert!(withdrawn["releases"][0].get("link").is_none());
+    let revoked = inspect(&["catalog", "revoke", "--sha256", MODULE], "");
+    assert_eq!(revoked["releases"][0]["state"], "revoked");
+    assert!(revoked["releases"][0].get("link").is_none());
+    assert_eq!(ok(dir, &["catalog"], ""), catalog);
+    assert!(!dir.join("data").exists());
+    fs::write(
+        dir.join("candidate.json"),
+        include_str!("../examples/extensions/wasm-catalog.json")
+            .replace("Phase completion", "Another title"),
+    )
+    .unwrap();
+    reject(dir, &["catalog", "check", "candidate.json"], "", "catalog");
+}

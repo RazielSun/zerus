@@ -87,14 +87,16 @@ module. A launcher that ignores SIGCHLD prevents safe worker supervision.
 ## Use the desktop manager
 
 Open **Settings → Extensions → More → Executable metrics** on a supported
-computer. The same view is reachable from **Local packages**. The first
-read lists this computer's installed metric packages only. It never starts
-a module. **Refresh** reads changes made in a terminal.
+computer. The same view is reachable from **Local packages**. Opening it
+lists installed metrics and this build's offers without starting a module.
+**Refresh** reads changes made in a terminal.
 
-1. Choose **Review a module file** and open the
-   [example JSON](../examples/extensions/wasm-phase-progress.json).
-   Compare the grant and the module and package fingerprints against
-   a trusted copy supplied by the author. A local ID does not prove authorship.
+1. In **Included with Zerus** choose **Review installation** on **Phase
+   completion**. Check the version, inputs and both fingerprints. You can
+   also choose **Review a module file** to inspect a local
+   [example JSON](../examples/extensions/wasm-phase-progress.json). Compare a
+   file's fingerprints against a trusted copy supplied by the author.
+   A local ID does not prove authorship.
 2. Choose **Install**, then separately review **Enable**. No guest function
    runs in either step. An update shows the previous version and any
    previous input grant and leaves the new version disabled.
@@ -105,12 +107,99 @@ a module. **Refresh** reads changes made in a terminal.
    deletion. After an unconfirmed change refresh the list before continuing.
 
 The desktop sends only fixed CLI commands to the local executable.
-Checks and installation read bounded package text from stdin. Only the
-chosen metric receives the two counts. Calls use a background thread,
+File imports pass bounded package text on stdin. The native app and CLI
+must agree on the catalog hash before listing, changing or running a metric.
+For a catalog install the CLI resolves the bytes from its own build. Only
+the chosen metric receives the two counts. Calls use a background thread,
 a single operation at a time and bounded output. The manager never accepts
 a path or execution request from a catalog link. Replay and development
 identities cannot operate on this store. The CLI remains independently
 available to local authors and their agents.
+
+## Install from the bundled catalog
+
+`hgs extension wasm catalog` lists the distinct, offline
+[metric catalog](../examples/extensions/wasm-catalog.json). A release binds
+its title, package digest, module SHA-256, version, ID and input grant.
+The two samples have reproducible sources in [team-progress.wat](../examples/extensions/team-progress.wat)
+and [batch-watch.wat](../crates/extension-wasm-lab/examples/batch-watch.wat).
+The test suite compiles both and checks the module hashes. These samples
+make no claim to a verified third-party publisher identity.
+
+Only the latest available release of an ID carries a review link. The
+desktop accepts an exact ID and lowercase package digest, for example
+`zerus://extension/wasm?id=ember.phase-progress&digest=025eaf98a225ceeb4d1884eee7ed538b03e3995067dd902ae97bc13be11eb48c`.
+This opens review on supported desktops. A changed, older or blocked pin
+cannot select a replacement. A link cannot specify a source, executable,
+privilege, enable action or run. The data catalog remains separate.
+
+For an authorized CLI install, read `wasm list` and compare the selected
+release with the expected fingerprints. The following example assumes an
+empty disposable store. It leaves the metric disabled.
+
+```sh
+hgs extension wasm catalog
+hgs extension wasm list
+hgs extension wasm catalog install ember.phase-progress \
+  --digest 025eaf98a225ceeb4d1884eee7ed538b03e3995067dd902ae97bc13be11eb48c --revision 0
+```
+
+A later catalog update requires both package pins and a higher version.
+Choose **Review update** in the manager or use the following command after
+comparing the old and new inputs.
+
+```sh
+hgs extension wasm catalog update "$ID" --digest "$NEW" --revision "$REVISION" --current "$OLD"
+```
+
+### Curate the next offline build
+
+The catalog is source data embedded at build time. An author provides the
+source, reproducible build recipe, exact package JSON, hashes, expected
+outputs and edge cases. A maintainer can prepare a local candidate with
+the trusted CLI from the **previous** build. Review the source and verify
+both pins independently before including the release. Use fresh output
+paths. Never redirect output over the source catalog.
+
+```sh
+hgs extension wasm check progress.json
+hgs extension wasm catalog publish progress.json --digest "$NEW" \
+  --sha256 "$REVIEWED_SHA256" --title "Phase completion" > candidate.json
+hgs extension wasm catalog check candidate.json
+```
+
+Each change command writes a complete proposed snapshot to standard output.
+No command here signs, approves, uploads or activates the candidate.
+`check` compares the candidate with the embedded source, verifies that
+history and denials are append-only and validates new interfaces in isolated
+workers without calling their exports. Titles accept up to 64 ASCII letters,
+digits, spaces or hyphens. Versions must increase per ID. The generated JSON
+uses a fixed field order, two-space indentation and a final newline. The
+snapshot is bounded to 256 KiB with at most 32 releases, 32 package
+withdrawals and 32 module revocations. Inspect the diff, add source-based
+hash and behavior tests, replace `examples/extensions/wasm-catalog.json`
+through the reviewed source change and rebuild the CLI and desktop together.
+Enforcement begins with that build. Older binaries have their own policy.
+
+To retire a version, use its exact package digest. For unsafe code, revoke
+the module hash instead. Each example starts from the same embedded source.
+
+```sh
+hgs extension wasm catalog withdraw "$ID" --digest "$OLD" > withdrawal.json
+hgs extension wasm catalog check withdrawal.json
+hgs extension wasm catalog revoke --sha256 "$MODULE" > revocation.json
+hgs extension wasm catalog check revocation.json
+```
+
+Withdrawing a package blocks install, enable and run of that exact package,
+including imports from a file. It leaves the module usable in other packages
+and via raw runs. Revoking a module denies those bytes under any version,
+ID or grant, including raw runs. Blocking the latest release never brings
+back an older offer. **Release history** retains all records after disable
+or removal. A blocked local copy remains listed with its saved `enabled`
+flag and a `blocked` reason, which always takes precedence. It can still be
+disabled, explicitly removed or replaced with a higher allowed version.
+No catalog operation rewrites local state in the background.
 
 ## Install a reviewed metric
 
@@ -189,8 +278,8 @@ No command accepts a URL or downloads code. The local store holds up to
 32 metrics in `$XDG_DATA_HOME/hgs/wasm-metrics-v1`, falling back to
 `$HOME/.local/share/hgs/wasm-metrics-v1` on both supported systems. It uses
 a private directory, a nonblocking lock and a bounded atomic snapshot.
-A missing store is empty. Deleting a package also removes its version
-history. This local store neither authenticates a publisher nor detects
+A missing store is empty. Removing a local copy clears its local version
+constraint. This store neither authenticates a publisher nor detects
 complete deletion, replacement by the same OS user or restoration of an
 old snapshot. Keep approval pins separately.
 

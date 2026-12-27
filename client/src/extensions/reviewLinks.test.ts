@@ -52,3 +52,19 @@ it("drops a late reply on teardown", async () => {
   stop(); resolve(first); await tick();
   expect(open).not.toHaveBeenCalled();
 });
+
+it("uses a separate anchor for exact metric reviews and rejects extra actions", async () => {
+  const anchor = "wasm-ember.phase-progress@" + "5".repeat(64);
+  const values = [anchor, anchor + "&run=1"];
+  let wake!: () => void;
+  const open = vi.fn(async (_: string) => {});
+  const stop = watchReviewLinks({
+    subscribe: async handler => { wake = handler; return () => {}; },
+    take: async () => values.shift() ?? null, open,
+  });
+  await tick();
+  wake();
+  await tick();
+  expect(open.mock.calls).toEqual([[anchor]]);
+  stop();
+});

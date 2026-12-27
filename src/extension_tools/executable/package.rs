@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 
+mod catalog;
 mod store;
 use store::Store;
 
 // The compact serialization in this field order defines the package digest.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Package {
     schema: u8,
@@ -97,6 +98,7 @@ impl Package {
     }
 
     fn validate(&self) -> Result<()> {
+        catalog::embedded()?.admit(&sha(&self.canonical()?), &self.sha256)?;
         host::validate(&self.grant, &self.sha256, self.bytes()?)
     }
 
@@ -127,9 +129,12 @@ impl Package {
 }
 
 impl Entry {
-    fn summary(&self) -> Value {
+    fn summary(&self, policy: &catalog::Catalog) -> Value {
         let mut row = self.package.summary(&self.digest);
         row["enabled"] = json!(self.enabled);
+        if let Some(reason) = policy.blocked(&self.digest, &self.package.sha256) {
+            row["blocked"] = json!(reason);
+        }
         row
     }
 }
@@ -168,8 +173,7 @@ impl<'a> Change<'a> {
         Ok(store)
     }
 
-    fn install(self, path: &OsStr, current: Option<&str>) -> Result<String> {
-        let package = Package::read(path)?;
+    fn install(self, package: Package, current: Option<&str>) -> Result<String> {
         if package.id != self.id || sha(&package.canonical()?) != self.digest {
             return Err(mismatch());
         }
@@ -246,6 +250,7 @@ fn run(id: &str, digest: &str, grant: &str, args: &[OsString]) -> Result<String>
     })?;
     let mut store = Store::open(false)?;
     let entry = store.find(id, digest)?;
+    catalog::embedded()?.admit(digest, &entry.package.sha256)?;
     if !entry.enabled {
         return Err(issue(
             "disabled",
@@ -266,11 +271,32 @@ fn run(id: &str, digest: &str, grant: &str, args: &[OsString]) -> Result<String>
     Ok(result.to_string())
 }
 
+pub(super) fn admit_module(module: &str) -> Result<()> {
+    catalog::embedded()?.admit("", module)
+}
+
 pub(super) fn dispatch(args: &[OsString]) -> Result<String> {
     if args.iter().any(|arg| arg.len() > 4096) {
         return Err(usage());
     }
+    if let [flag, expected, rest @ ..] = args {
+        if flag == "--catalog-pin" {
+            catalog::verify_pin(pin(expected)?)?;
+            let reply = dispatch_inner(rest)?;
+            let mut value: Value = serde_json::from_str(&reply).map_err(|_| invalid())?;
+            if value.get("packages").is_some() {
+                value["catalog"] = catalog::embedded()?.report()?;
+                return Ok(value.to_string());
+            }
+            return Ok(reply);
+        }
+    }
+    dispatch_inner(args)
+}
+
+fn dispatch_inner(args: &[OsString]) -> Result<String> {
     match args {
+        [cmd, rest @ ..] if cmd == "catalog" => catalog::dispatch(rest),
         [cmd, id, v, file, s, hash, g, grant]
             if cmd == "pack" && s == "--sha256" && g == "--grant" =>
         {
@@ -295,10 +321,14 @@ pub(super) fn dispatch(args: &[OsString]) -> Result<String> {
             report["apiVersion"] = json!(1);
             Ok(report.to_string())
         }
-        [cmd] if cmd == "list" => Ok(Store::open(false)?.snapshot()),
-        [cmd, path, rest @ ..] if cmd == "install" => Change::parse(rest)?.install(path, None),
+        [cmd] if cmd == "list" => Store::open(false)?.snapshot(),
+        [cmd, path, rest @ ..] if cmd == "install" => {
+            Change::parse(rest)?.install(Package::read(path)?, None)
+        }
         [cmd, path, rest @ .., c, old] if cmd == "update" && c == "--current" => {
-            Change::parse(rest)?.install(path, Some(pin(old)?))
+            let change = Change::parse(rest)?;
+            let previous = pin(old)?;
+            change.install(Package::read(path)?, Some(previous))
         }
         [cmd, rest @ ..] if matches!(cmd.to_str(), Some("enable" | "disable" | "remove")) => {
             Change::parse(rest)?.apply(string(cmd)?)

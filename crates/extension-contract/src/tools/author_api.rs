@@ -17,6 +17,9 @@ fn sdk() -> Value {
         "starters":["overview","background","inspector","teams","board"],"defaultStarter":"overview",
         "board":{
             "describe":["hgs","extension","board","--describe"],
+            "workflowVersion":1,"runner":["hgs","extension","runner","--describe"],
+            "sync":["hgs","extension","board","--remote","ALIAS","--replica","NAME","-"],
+            "offline":["hgs","extension","board","--offline","NAME"],
             "check":["hgs","extension","board","--check","FILE"],
             "args":["hgs","extension","board","FILE"],"stdin":"-",
             "offline":false,"writes":true,

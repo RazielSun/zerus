@@ -183,6 +183,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [returnTo, setReturnTo] = createSignal<Filter>("all");
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
+  const [metricLink, setMetricLink] = createSignal<{ anchor: string }>();
   const [linked, setLinked] = createSignal<{ entry?: CatalogPackage }>();
   // Only the most recently requested review may open after a native check.
   let latest = 0;
@@ -316,6 +317,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   function select(key: Filter) {
     batch(() => {
       setLinked(undefined);
+      setMetricLink(undefined);
       setDeveloper(false);
       setReplaceFile(false);
       setPackageTools(false);
@@ -346,8 +348,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
     const install = destination.anchor?.startsWith("install-");
+    const metric = destination.anchor?.startsWith("wasm-");
     // A website cannot replace an open confirmation or supersede a write.
-    if (install && (document.querySelector("dialog[open]") || packages.saving() || repository()?.pending === "write")) return;
+    if ((install || metric) && (document.querySelector("dialog[open]") || packages.saving() || repository()?.pending === "write")) return;
     claimReview();
     reset();
     setPublisherQuery("");
@@ -369,6 +372,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-wasm" && platform !== "windows") setFilter("wasm");
+    if (metric && destination.anchor) {
+      setMetricLink({ anchor: destination.anchor });
+      setFilter("wasm");
+    }
     if (destination.anchor === "extension-sources") setFilter("sources");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setDeveloper(destination.anchor === "catalog-versions" || destination.anchor === "catalog-import" ||
@@ -404,6 +411,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   function auxiliary(key: "updates" | "publishers" | "sources" | "wasm") {
     claimReview();
     setLinked(undefined);
+    setMetricLink(undefined);
     const current = filter();
     if (current !== "updates" && current !== "publishers" && current !== "sources" && current !== "wasm") setReturnTo(current);
     setFilter(key);
@@ -524,7 +532,12 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={publishing()}>
         <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
       </Show>
-      <Show when={metrics()}><WasmMetrics /></Show>
+      <Show when={metrics()}>
+        <Show when={platform !== "windows" && packages.supported()}
+          fallback={<p role="alert">{tr("Executable metrics require a compatible local Zerus CLI on Linux or macOS.")}</p>}>
+          <WasmMetrics request={metricLink()} />
+        </Show>
+      </Show>
       <Show when={sources()}>
         <ExtensionSources source={source} browse={browse} />
       </Show>

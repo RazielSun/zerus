@@ -557,3 +557,206 @@ fn contention_is_a_known_refusal_before_any_board_operation() {
     assert_eq!(home.list(&pin)["revision"], 0);
     assert_eq!(home.list(&pin)["tasks"], json!([]));
 }
+
+fn access(revision: u64, action: &str) -> Value {
+    json!({"revision":revision,"action":action,"requestId":Uuid::new_v4().to_string()})
+}
+fn decision(revision: u64, action: &str, stage: u64, attempt: u64) -> Value {
+    let mut value = write(revision, "release", action);
+    value["stage"] = json!(stage);
+    value["attempt"] = json!(attempt);
+    value
+}
+fn path(home: &Home) -> std::path::PathBuf {
+    let name = key(home.store().read().unwrap());
+    home.0
+        .path()
+        .join("extension-boards-v1")
+        .join(format!("{name}.sqlite"))
+}
+
+#[test]
+fn legacy_review_upgrades_without_losing_history_or_invalidating_pending_reports() {
+    let home = Home::new();
+    let pin = home.enabled();
+    let file = path(&home);
+    let name = key(home.store().read().unwrap());
+    std::fs::remove_file(&file).unwrap();
+    {
+        let db = rusqlite::Connection::open(&file).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        db.execute_batch(super::database::SCHEMA).unwrap();
+        db.execute("INSERT INTO owner VALUES(1,?)", [name]).unwrap();
+        db.execute(
+            "INSERT INTO tasks VALUES('release','Draft','Writer','review',1,1,NULL,NULL)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO events VALUES(3,?,'release',1,'submit','Writer','Done',NULL,NULL)",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    }
+    let old = home.list(&pin);
+    assert_eq!(old["revision"], 3);
+    assert_eq!(old["tasks"][0]["submittedBy"], "local");
+    let mut lead = pin.clone();
+    lead["token"] = home.board(&pin, access(3, "protect")).unwrap()["credential"]["token"].clone();
+    home.board(&lead, decision(4, "accept", 1, 1)).unwrap();
+    let log = home
+        .board(&lead, json!({"action":"history","task":"release"}))
+        .unwrap();
+    assert_eq!(log["events"][1]["note"], "Done");
+    assert_eq!(log["events"][1]["actor"], "local");
+    assert_eq!(home.list(&lead)["tasks"][0]["status"], "accepted");
+}
+
+#[test]
+fn roles_are_installation_bound_revocable_and_do_not_leak_into_the_journal() {
+    let home = Home::new();
+    let pin = home.enabled();
+    let protect = access(0, "protect");
+    let first = home.board(&pin, protect.clone()).unwrap();
+    let mut lead = pin.clone();
+    lead["token"] = first["credential"]["token"].clone();
+    assert_eq!(
+        home.board(&pin, json!({"action":"list"})),
+        Err(Error::Permissions)
+    );
+    assert_eq!(
+        home.board(&pin, json!({"action":"list","role":"owner"})),
+        Err(Error::Invalid)
+    );
+    let mut window = pin.clone();
+    window["action"] = json!("list");
+    let owner = home
+        .store()
+        .board_request(&window.to_string(), true)
+        .unwrap();
+    assert_eq!(owner["role"], "owner");
+    let mut grant = access(1, "grant");
+    grant["role"] = json!("member");
+    let new = home.board(&lead, grant.clone()).unwrap();
+    let member_id = new["credential"]["memberId"].clone();
+    let mut member = pin.clone();
+    member["token"] = new["credential"]["token"].clone();
+    let receipt = home
+        .board(
+            &lead,
+            json!({"action":"receipt","requestId":grant["requestId"]}),
+        )
+        .unwrap();
+    assert_eq!(receipt["receipt"], new["receipt"]);
+    assert!(receipt.get("credential").is_none());
+    assert_eq!(
+        home.board(&member, json!({"action":"members"})),
+        Err(Error::Permissions)
+    );
+    assert_eq!(
+        home.board(&member, write(2, "release", "create")),
+        Err(Error::Permissions)
+    );
+    let mut create = write(2, "release", "create");
+    create["stages"] = json!(["Prepare", "Publish"]);
+    create["memberId"] = member_id.clone();
+    let mut reused = create.clone();
+    reused["requestId"] = protect["requestId"].clone();
+    assert_eq!(home.board(&lead, reused), Err(Error::Conflict));
+    home.board(&lead, create).unwrap();
+    assert_eq!(
+        home.board(&lead, decision(3, "start", 1, 0)),
+        Err(Error::Permissions)
+    );
+    assert_eq!(
+        home.board(&member, decision(3, "start", 2, 0)),
+        Err(Error::Stale)
+    );
+    home.board(&member, decision(3, "start", 1, 0)).unwrap();
+    let sent = home.board(&member, decision(4, "submit", 1, 1)).unwrap();
+    assert_eq!(sent["receipt"]["actor"], member_id);
+    assert_eq!(
+        home.board(&member, decision(5, "accept", 1, 1)),
+        Err(Error::Permissions)
+    );
+    let accepted = home.board(&lead, decision(5, "accept", 1, 1)).unwrap();
+    assert_eq!(accepted["receipt"]["stageName"], "Prepare");
+    let page = home
+        .board(&member, json!({"action":"sync","after":0}))
+        .unwrap();
+    assert_eq!(page["resume"]["after"], 6);
+    assert_eq!(page["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(page["tasks"][0]["stage"], 2);
+    assert_eq!(
+        home.board(
+            &lead,
+            json!({"action":"sync","after":6,"epoch":page["epoch"]})
+        ),
+        Err(Error::Stale)
+    );
+    home.board(&member, decision(6, "start", 2, 1)).unwrap();
+    let mut revoke = access(7, "revoke");
+    revoke["memberId"] = member_id;
+    home.board(&lead, revoke).unwrap();
+    assert_eq!(
+        home.board(&member, decision(8, "submit", 2, 2)),
+        Err(Error::Permissions)
+    );
+    home.board(&lead, decision(8, "reassign", 2, 2)).unwrap();
+    home.board(&lead, decision(9, "start", 2, 2)).unwrap();
+    home.board(&lead, decision(10, "submit", 2, 3)).unwrap();
+    assert_eq!(
+        home.board(&lead, decision(11, "accept", 2, 3)),
+        Err(Error::Permissions)
+    );
+    let mut approve = decision(11, "accept", 2, 3);
+    approve
+        .as_object_mut()
+        .unwrap()
+        .extend(pin.as_object().unwrap().clone());
+    home.store()
+        .board_request(&approve.to_string(), true)
+        .unwrap();
+    assert_eq!(home.list(&lead)["tasks"][0]["status"], "accepted");
+    let bytes = std::fs::read(path(&home)).unwrap();
+    for token in [&member["token"], &lead["token"]] {
+        let token = token.as_str().unwrap();
+        assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
+        assert!(!page.to_string().contains(token));
+    }
+}
+
+#[test]
+fn linked_work_cannot_move_or_disappear_while_a_build_is_outstanding() {
+    let home = Home::new();
+    let pin = home.enabled();
+    home.board(&pin, write(0, "release", "create")).unwrap();
+    let mut link = decision(1, "link", 1, 0);
+    link["link"] = json!({"machine":Uuid::new_v4().to_string(),"project":"sample","task":Uuid::new_v4().to_string()});
+    home.board(&pin, link.clone()).unwrap();
+    assert_eq!(home.list(&pin)["tasks"][0]["link"], link["link"]);
+    home.board(&pin, decision(2, "start", 1, 0)).unwrap();
+    let mut enqueue = decision(3, "job", 1, 1);
+    enqueue["job"] = json!({"op":"enqueue","recipe":"manifest/1","sha256":"f".repeat(64)});
+    let pending = home.board(&pin, enqueue).unwrap();
+    assert_eq!(
+        home.board(&pin, decision(3, "unlink", 1, 1)),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        home.board(&pin, decision(3, "submit", 1, 1)),
+        Err(Error::Conflict)
+    );
+    let disable = json!({"action":"disable","id":ID,"revision":pin["packageRevision"],"digest":pin["digest"]});
+    assert_eq!(home.send(disable), Err(Error::Conflict));
+    let mut cancel = decision(3, "job", 1, 1);
+    cancel["job"] = json!({"op":"cancel","id":pending["job"]["id"],"revision":1});
+    home.board(&pin, cancel).unwrap();
+    home.board(&pin, decision(3, "unlink", 1, 1)).unwrap();
+    assert!(home.list(&pin)["tasks"][0].get("link").is_none());
+    home.change(ID, "disable");
+}

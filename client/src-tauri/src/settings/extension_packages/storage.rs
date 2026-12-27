@@ -469,6 +469,10 @@ impl Packages {
     // Keep the installation locked through admission and the one SQLite
     // transaction, including reads. A disable/remove cannot race the request.
     pub(super) fn board(&self, text: &str) -> Result<serde_json::Value> {
+        self.board_request(text, false)
+    }
+
+    pub(super) fn board_request(&self, text: &str, window: bool) -> Result<serde_json::Value> {
         let request =
             zerus_extension_contract::board::Request::parse(text).map_err(|_| Error::Invalid)?;
         if self.path.file_name() != Some(std::ffi::OsStr::new("extension-packages-v1.json")) {
@@ -480,6 +484,7 @@ impl Packages {
             &request,
             self.path.parent().ok_or(Error::Storage)?,
             &snapshot,
+            window,
         )
     }
 
@@ -495,7 +500,45 @@ impl Packages {
         })?;
         // Never hold the package mutex during network I/O.
         self.commit(
-            |snapshot| snapshot.apply(change, publisher),
+            |snapshot| {
+                // Publication is serialized with board leases. Never orphan
+                // a queued or admitted build by replacing the installation.
+                if matches!(
+                    change.action,
+                    super::Action::Disable
+                        | super::Action::Update
+                        | super::Action::Remove
+                        | super::Action::Rollback
+                ) {
+                    if let Some(key) = snapshot
+                        .packages
+                        .iter()
+                        .find(|p| p.manifest.id() == change.id && p.enabled)
+                        // A missing workspace or incident policy freezes the
+                        // queue already. Keep containment and removal available.
+                        .filter(|p| {
+                            p.manifest
+                                .contributions()
+                                .iter()
+                                .any(|c| c.query == zerus_extension_contract::board::WORKSPACE)
+                        })
+                        .filter(|p| !snapshot.blocked(&p.manifest, &p.digest))
+                        .and_then(|p| p.board_key.as_deref())
+                    {
+                        match super::board::ensure_removable(
+                            self.path.parent().ok_or(Error::Storage)?,
+                            key,
+                        ) {
+                            // An unreadable database must not prevent disabling
+                            // an extension. Never repair it or infer job success.
+                            Err(Error::Storage)
+                                if matches!(change.action, super::Action::Disable) => {}
+                            other => other?,
+                        }
+                    }
+                }
+                snapshot.apply(change, publisher)
+            },
             |_| {
                 if let Some(review) = &review {
                     review.authorize_commit().map_err(|_| Error::Repository)?;

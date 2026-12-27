@@ -130,6 +130,7 @@ fn invoke(
     inputs: Option<Counts>,
 ) -> Result<Vec<u8>> {
     check_digest(&bytes, digest)?;
+    super::package::admit_module(digest)?;
     // This single-use process runs no other services. Require ownership of
     // the child wait before using the bounded helper's PID-based cleanup.
     // SAFETY: sigaction with a null action reads the current disposition.

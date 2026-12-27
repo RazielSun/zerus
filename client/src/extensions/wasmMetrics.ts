@@ -3,9 +3,11 @@ import { validPackageId } from "./packages";
 
 type Grant = "teams.progress/1" | "activity.tool-outcomes/1";
 export type Metric = { id: string; version: string; grant: Grant; sha256: string; digest: string };
-export type InstalledMetric = Metric & { enabled: boolean };
-export type Inventory = { revision: number; packages: InstalledMetric[] };
-export type Change = { action: "install" | "update" | "enable" | "disable" | "remove"; metric: Metric; text?: string };
+type Block = "revoked" | "withdrawn";
+export type InstalledMetric = Metric & { enabled: boolean; blocked?: Block };
+export type Release = Metric & { title: string; state: "available" | "older" | Block; link?: string };
+export type Inventory = { revision: number; packages: InstalledMetric[]; releases: Release[] };
+export type Change = { action: "install" | "update" | "enable" | "disable" | "remove"; metric: Metric; text?: string; offer?: Release };
 type Reply = Record<string, unknown>;
 const hash = (v: unknown) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 function metric(v: unknown): v is Metric {
@@ -18,13 +20,28 @@ async function call(request: Reply) {
   if (reply?.apiVersion !== 1) throw Error();
   return reply;
 }
+function release(value: unknown): value is Release {
+  const r = value as Release;
+  if (!metric(r) || typeof r.title !== "string" || !/^[a-zA-Z0-9 -]{1,64}$/.test(r.title)) return false;
+  return r.state === "available"
+    ? r.link === `zerus://extension/wasm?id=${r.id}&digest=${r.digest}`
+    : r.link === undefined && (r.state === "older" || r.state === "revoked" || r.state === "withdrawn");
+}
 function inventory(reply: Reply): Inventory {
   const { revision, packages } = reply;
+  const catalog = reply.catalog as Reply | undefined;
+  const releases = catalog?.releases;
+  if (catalog?.apiVersion !== 1 || catalog.kind !== "zerus-wasm-catalog" || !hash(catalog.catalogSha256) ||
+    !Array.isArray(releases) || releases.length > 32 || !releases.every(release) ||
+    releases.length !== new Set(releases.map(r => r.digest)).size) throw Error();
+  const active = releases.filter(r => r.state === "available");
+  if (active.length !== new Set(active.map(r => r.id)).size) throw Error();
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
     !Array.isArray(packages) || packages.length > 32 ||
-    !packages.every(p => metric(p) && "enabled" in p && typeof p.enabled === "boolean") ||
+    !packages.every(p => metric(p) && "enabled" in p && typeof p.enabled === "boolean" &&
+      (!("blocked" in p) || p.blocked === "withdrawn" || p.blocked === "revoked")) ||
     packages.length !== new Set(packages.map(p => p.id)).size) throw Error();
-  return { revision, packages };
+  return { revision, packages, releases };
 }
 
 export const wasmMetrics = {
@@ -39,10 +56,17 @@ export const wasmMetrics = {
     const current = before.packages.find(p => p.id === id);
     const request: Reply = { action, id, digest, revision: before.revision };
     if (action === "update" || action === "install") {
-      if (!text || (action === "update") !== !!current) throw Error();
-      request.text = text;
+      if ((action === "update") !== !!current) throw Error();
+      if (change.offer) {
+        if (text !== undefined || change.offer !== change.metric || change.offer.state !== "available" ||
+          !before.releases.includes(change.offer)) throw Error();
+        request.action = "catalog" + action;
+      } else {
+        if (!text) throw Error();
+        request.text = text;
+      }
       if (current) request.current = current.digest;
-    } else if (current?.digest !== digest) throw Error();
+    } else if (current?.digest !== digest || (action === "enable" && current.blocked)) throw Error();
     const after = inventory(await call(request));
     const item = after.packages.find(p => p.id === id);
     if (after.revision !== before.revision + 1 ||
@@ -50,7 +74,7 @@ export const wasmMetrics = {
     return after;
   },
   async run(item: InstalledMetric, first: number, second: number) {
-    if (!item.enabled || ![first, second].every(n => Number.isInteger(n) && n >= 0) || first + second > 65535) throw Error();
+    if (!item.enabled || item.blocked || ![first, second].every(n => Number.isInteger(n) && n >= 0) || first + second > 65535) throw Error();
     const { id, digest, grant } = item;
     const reply = await call({ action: "run", id, digest, grant, first, second });
     const v = reply.basisPoints;

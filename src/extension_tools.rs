@@ -14,6 +14,7 @@ mod index;
 mod plan;
 mod propose;
 mod publish;
+mod runner;
 
 #[path = "../crates/extension-contract/src/tools/author.rs"]
 mod author;
@@ -30,6 +31,9 @@ const HELP: &str = "hgs guide extension                                  author 
 hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams, board)
 hgs extension board --describe                       local task board operations, event pages and receipts
 hgs extension board [--check] FILE                  validate offline or send a local board request
+hgs extension board [--remote ALIAS] [--replica NAME] -   use a board on stdin or save a sync page
+hgs extension board --offline NAME [BEFORE]          read cached tasks without contacting a peer
+hgs extension runner --describe                        build a reviewed manifest in an isolated workspace
 hgs extension plan FILE --next-node N                preview a portable Teams phase draft
 hgs extension propose --describe                     preview a Teams decision against pinned evidence
 hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
@@ -100,6 +104,9 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     if cmd == "fleet" {
         return fleet::run(rest);
     }
+    if cmd == "runner" {
+        return runner::run(rest);
+    }
     if cmd == "board" {
         return board::run(rest);
     }
@@ -140,6 +147,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Some(
             "digest"
                 | "board"
+                | "runner"
                 | "plan"
                 | "propose"
                 | "run"
