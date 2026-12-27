@@ -2202,8 +2202,15 @@ fn inspect_record(name: &str, record: &Value, agent_id: Option<&str>, include_pr
     child_summaries(&record, &mut result, &listed, &inspected["generation"]);
     let mut events = native_events(&inspected["page"]["records"]);
     let process_snapshot=if include_processes { processes::dsh_snapshot(&record,&inspected) } else { Value::Null };
+    let mut source_budget = 64;
     for event in &mut events {
         if agent_id.is_none() && event["dsh_request_id"].is_string() {
+            if source_budget > 0 && event["type"] == "UserPromptSubmit" {
+                source_budget -= 1;
+                if let Some(receipt) = attachments::message_receipt(&record, string(event, "dsh_request_id")) {
+                    messenger::project(event, &receipt, &record);
+                }
+            }
             event["conversation_id"] = record["conversation_id"].clone();
             event["run_id"] = record["run_id"].clone();
         }

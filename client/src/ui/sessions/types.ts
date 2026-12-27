@@ -311,6 +311,7 @@ export interface RouteLine {
 }
 
 export interface ActivityItem {
+  messagingProvider?: string;
   /** Semantic role before localization. Delivery only affects its own stamp. */
   tone?: "peer" | "quiet" | "review" | "error";
   mentionsInHeader?: boolean;

@@ -56,7 +56,6 @@ impl Messenger for Telegram {
         }
     }
 
-    const ID: &'static str = "messaging.telegram";
     // Preserve the original pairing store and credential names across upgrades.
     const FILE: &'static str = "external-chat-v1.json";
     const KEYRING: &'static str = "dev.zerus.telegram";
@@ -534,6 +533,7 @@ fn prefix(text: &str, limit: usize) -> &str {
 }
 
 impl Adapter for Telegram {
+    const ID: &'static str = zerus_client_core::messaging::TELEGRAM;
     // Update IDs can reset after a week. Expire the offset after retention
     // (up to 24h from creation) but well before the sequence can restart.
     const OFFSET_TTL: Option<i64> = Some(2 * 86400);

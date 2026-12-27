@@ -29,6 +29,7 @@ mod claude_subagents;
 mod attachments;
 pub(crate) use attachments::{advisor_request_delivery, advisor_result};
 mod delivery;
+pub(crate) mod messenger;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use delivery::scoped_claude_outbox_status;
 mod receipt_index;

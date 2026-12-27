@@ -353,6 +353,24 @@ pub(super) fn decorate(db: &Connection, record: &Value, output: &mut Value) {
         matches.collect::<rusqlite::Result<Vec<_>>>()
     })();
     if let Ok(matches) = rows {
+        // A unique native append can complete after the hook. Carry the
+        // original's badge in both bounded views of that same journal row.
+        let sources: std::collections::HashMap<_, _> = matches.iter().filter_map(|matched| {
+            let seq = matched["native_seq"].as_i64()?;
+            let receipt = attachments::message_receipt(record, string(matched, "request_id"))?;
+            Some((seq, messenger::provider(&receipt, record)?))
+        }).collect();
+        if !sources.is_empty() {
+            for field in ["events", "message_events"] {
+                for event in output[field].as_array_mut().into_iter().flatten() {
+                    if event["type"] == "UserPromptSubmit" && event["run_id"] == record["run_id"] {
+                        if let Some(provider) = event["seq"].as_i64().and_then(|seq| sources.get(&seq)) {
+                            event["messaging_provider"] = json!(provider);
+                        }
+                    }
+                }
+            }
+        }
         output["codex_busy_activity_matches"] = json!(matches);
     }
 }

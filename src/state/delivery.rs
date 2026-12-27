@@ -172,6 +172,7 @@ mod tests {
 
 pub(super) fn bind(receipt: &mut Value, record: &Value, target: &Value) {
     if let Some(binding) = receipt_index::delivery_binding(record, target) {
+        messenger::stamp(receipt, record, string(&binding, "machine_id"));
         receipt["delivery_binding"] = binding;
     }
 }

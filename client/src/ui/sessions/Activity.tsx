@@ -56,6 +56,7 @@ import { inspectionRouteActivity, refreshRouteActivity, routeActivityOf, routeSe
 import { markdownReady } from "./markdown";
 import { ActivitySession, Body, HighlightQuery } from "./MarkdownBody";
 import { MediaStrip, MediaViewerDialog } from "./MediaViewer";
+import { messageSource } from "../../extensions/messaging";
 import { processActivityReply } from "../../extensions/activity";
 import { createToolHistory } from "../../extensions/activityHistory";
 import { onMediaNotice, type MediaScope } from "../../store/media";
@@ -813,7 +814,12 @@ function Item(props: {
     <header class="act-message-head">
       <b><Show when={it.kind === "system" && it.tone === "error"}><Icon name="circle-alert" size={12} class="act-refusal" /></Show>
         <MentionText text={it.label ?? (ownMessage() ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}
-          links={it.mentionsInHeader ? it.mentions : undefined} /></b>
+          links={it.mentionsInHeader ? it.mentions : undefined} />
+        <Show when={messageSource(it.messagingProvider)}>{adapter => {
+          const label = () => tr("Sent via %1", tr(adapter().settings.label));
+          return <span class="act-messenger" role="img" aria-label={label()} title={label()}>{adapter().badge()}</span>;
+        }}</Show>
+      </b>
       {ownMessage() ? <DeliveryHeader item={it} /> : timestamp()}
       <Show when={ownMessage() && !it.inherited && !it.excerpt}><ActivityTaskLink body={it.body} /></Show>
       <span class="grow" />

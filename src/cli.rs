@@ -963,6 +963,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         error
     })?;
+    let _messaging = state::messenger::prepare(&config, &mut args);
     // An encrypted gateway binds every local native call to the physical
     // machine it advertised. This check also works on Windows, without a
     // shell, stdin rewriting or a second native process.
@@ -1264,6 +1265,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             println!("Mobile listing ABI: guarded-snapshot-v1");
             println!("Desktop creation ABI: guarded-create-v1");
+            println!("{}", zerus_client_core::messaging::SOURCE_MARKER);
             println!("Account transfer ABI: revision-copy-v1");
             #[cfg(windows)]
             print!("{}\nMobile gateway ABI: windows-local-v1\nMobile Windows reads ABI: local-files-v1\n", crate::host::admin::HELP);

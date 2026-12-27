@@ -33,6 +33,7 @@ struct FakeAdapter {
     download_failed: Cell<bool>,
 }
 impl Adapter for FakeAdapter {
+    const ID: &'static str = "fixture";
     const OFFSET_TTL: Option<i64> = Telegram::OFFSET_TTL;
 
     fn inbox_key(&self, link: &Binding) -> Result<inbox::Key> {
@@ -258,6 +259,7 @@ impl Sessions for FakeHost {
     }
     fn deliver(
         &self,
+        _: &'static str,
         id: &Identity,
         run: &str,
         text: &str,

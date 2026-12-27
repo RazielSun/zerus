@@ -115,6 +115,7 @@ trait Sessions {
     ) -> Result<Attachment>;
     fn deliver(
         &self,
+        provider: &'static str,
         id: &Identity,
         run: &str,
         text: &str,
@@ -126,7 +127,6 @@ trait Sessions {
 /// Trusted built-in bot integrations own their native entry points and local identities.
 /// The host handles session selection, durable delivery and credential storage.
 trait Messenger: Adapter + Clone + Send + 'static {
-    const ID: &'static str;
     const FILE: &'static str;
     const KEYRING: &'static str;
     const MISSING: &'static str;
@@ -166,6 +166,7 @@ impl<'a> From<&'a str> for Part<'a> {
 }
 
 trait Adapter {
+    const ID: &'static str;
     const OFFSET_TTL: Option<i64> = None;
     fn inbox_key(&self, link: &Binding) -> Result<inbox::Key>;
     fn poll(&self, offset: i64) -> Result<Vec<Incoming>>;
@@ -1126,6 +1127,7 @@ impl<A: Messenger> Worker<A> {
                     .iter()
                     .find(|f| f.key == key && s.is_none() && account.is_some())
                     .ok_or(STALE)?;
+                self.activation.check()?;
                 A::open_forum(forum.group)?;
             }
             Command::RemoveForum { key } if s.is_none() => {

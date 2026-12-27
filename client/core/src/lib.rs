@@ -51,6 +51,7 @@ pub mod macos_notify;
 pub mod maintenance;
 pub mod marks;
 pub mod menubar;
+pub mod messaging;
 pub mod migration;
 pub mod mobile;
 pub mod model_servers;

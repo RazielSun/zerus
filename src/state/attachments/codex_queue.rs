@@ -35,10 +35,13 @@ fn queue_identity(record: &Value, agent: &str, receipt: &Value) -> Option<Value>
 }
 
 fn codex_queue_receipt(record: &Value, agent: &str, receipt: &Value) -> Option<Value> {
-    if receipt["codex_outbox"] != true {
+    // External sends have no local composer row. The same canonical queue
+    // receipt follows them through consumption without granting outbox actions.
+    if receipt["codex_outbox"] != true && messenger::provider(receipt, record).is_none() {
         return None;
     }
     let mut row = queue_identity(record, agent, receipt)?;
+    messenger::project(&mut row, receipt, record);
     row["type"] = json!("CodexQueueReceipt");
     row["source"] = json!("hgs_delivery");
     row["transport"] = json!("codex_queue");
@@ -241,6 +244,38 @@ fn mark_native_consumed(rows: &mut [Value], bodies: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_queue_receipt_does_not_need_a_local_composer_row() {
+        let session = uuid::Uuid::new_v4().to_string();
+        let thread = uuid::Uuid::new_v4().to_string();
+        let record =
+            json!({"agent":"codex","session_id":session,"conversation_id":thread,"run_id":"run"});
+        let mut receipt = json!({"status":"submitted","transport":"codex_queue","submitted_at":2.0,
+            "request_id":uuid::Uuid::new_v4().to_string(),"native_queued_message_id":uuid::Uuid::new_v4().to_string(),
+            "codex_client_id":uuid::Uuid::new_v4().to_string(),
+            "delivery_binding":{"schema":1,"namespace":format!("account:{}", "a".repeat(64)),"provider":"codex","session_id":session,"machine_id":uuid::Uuid::new_v4().to_string()},
+            "conversation_id":thread,"run_id":"run","text":"repeat","attachments":[]});
+        assert!(codex_queue_receipt(&record, "", &receipt).is_none());
+        receipt["messaging_provider"] = json!("messaging.telegram");
+        let row = codex_queue_receipt(&record, "", &receipt).unwrap();
+        assert_eq!(row["messaging_provider"], "messaging.telegram");
+        assert_eq!(row["detail"], "repeat");
+        assert_eq!(row["codex_client_id"], receipt["codex_client_id"]);
+        assert!(row.get("delivery_binding").is_none());
+        assert!(codex_queue_receipt(&record, "child", &receipt).is_none());
+        for key in [
+            "status",
+            "messaging_provider",
+            "native_queued_message_id",
+            "conversation_id",
+            "run_id",
+        ] {
+            let mut other = receipt.clone();
+            other[key] = json!("unknown");
+            assert!(codex_queue_receipt(&record, "", &other).is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn task_queue_state_requires_native_identity_and_does_not_publish_an_outbox_copy() {
         let thread = uuid::Uuid::new_v4().to_string();
