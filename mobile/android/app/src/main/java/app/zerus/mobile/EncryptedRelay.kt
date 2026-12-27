@@ -163,19 +163,36 @@ private suspend fun RelayApi.snapshotBase(connection: Connection, machine: Strin
     }
 }
 
-internal suspend fun RelayApi.encryptedComputers(connection:Connection):JSONObject=withContext(Dispatchers.Default) {
+internal suspend fun RelayApi.encryptedComputers(connection:Connection, view:String = "sessions", allowPartial:Boolean = false):JSONObject=withContext(Dispatchers.Default) {
     val state=synchronizeWorkspace(connection);val membership=state.requireActive();val journal=journal()
+    require(view in setOf("sessions", "projects", "accounts", "machines", "tasks", "all"))
+    val scope = CatalogWireCache.Scope(connection.id, connection.url, state.identity.device.deviceId, membership.head)
+    val offered = catalogWire.offer(scope)
+    val path = "/v2/computers?limit=100&view=$view" + if (offered.isEmpty()) "" else "&known=" + offered.keys.joinToString(",")
+    var waiting = false
     var repairAvailable = true
     val candidates=mutableListOf<WorkspaceCatalogCandidate>();val unavailable=mutableSetOf<String>();val seen=mutableSetOf<String>();var after="";var pages=0;var privateBytes=0L
     while(true) {
         check(++pages<=41) { "The workspace computer catalog exceeds its safety limit." }
-        val page=call(connection.url,connection.token,"/v2/computers?limit=100"+(if(after.isEmpty()) "" else "&after="+java.net.URLEncoder.encode(after,"UTF-8")))
+        val page=call(connection.url,connection.token,path+(if(after.isEmpty()) "" else "&after="+java.net.URLEncoder.encode(after,"UTF-8")))
+        waiting = waiting || page.optBoolean("pending")
+        check(allowPartial || !waiting) { "Waiting for a fresh computer report." }
         val raw=page.getJSONArray("computers");require(raw.length()<=100)
         for(index in 0 until raw.length()) {
             currentCoroutineContext().ensureActive()
             val row=raw.getJSONObject(index)
-            if(row.isNull("envelope")) continue
-            val envelope=WorkspaceEnvelope.parse(row.getJSONObject("envelope"));val h=envelope.header
+            if (row.optBoolean("pending")) {
+                // A slow peer cannot hide a responsive one. Only the old
+                // authenticated binding can identify its cached display row.
+                val id = row.string("computer_id")
+                val prior = state.routes[id]
+                if (prior != null && prior.gatewayId == row.string("gateway_id") && prior.routeId == row.string("route_id")
+                    && membership.members[prior.gatewayId]?.role == "computer") unavailable += id
+                check(unavailable.size <= 4096)
+                continue
+            }
+            val sealedRow = catalogWire.resolve(row, offered) ?: continue
+            val envelope=WorkspaceEnvelope.parse(sealedRow);val h=envelope.header
             val computer=WorkspaceProtocol.string(row,"computer_id");val gateway=WorkspaceProtocol.string(row,"gateway_id")
             require(h.kind=="snapshot" && h.operationClass=="read" && h.workspaceId==membership.workspaceId && h.gatewayId==gateway && h.senderDeviceId==gateway && h.routeId==row.string("route_id") &&
                 h.recipientDeviceId==state.identity.device.deviceId) { "Computer snapshot has a different route or identity." }
@@ -223,6 +240,7 @@ internal suspend fun RelayApi.encryptedComputers(connection:Connection):JSONObje
                 continue
             }
             privateRow.put("online",row.optBoolean("online",false))
+            if (!row.optBoolean("unchanged")) catalogWire.remember(scope, row.string("revision"), sealedRow)
             candidates+=WorkspaceCatalogCandidate(computer,privateRow,route,h.expiresAt)
             check(candidates.size<=4100) { "The workspace computer catalog exceeds its safety limit." }
         }
@@ -244,6 +262,7 @@ internal suspend fun RelayApi.encryptedComputers(connection:Connection):JSONObje
                 routes[computer]=candidate.route;rows[computer]=candidate.row
             }
         }
+        check(!waiting || rows.isNotEmpty()) { "Waiting for a fresh computer report." }
         journal.update(connection,latest,latest.withRoutes(routes))
         JSONObject().put("computers",JSONArray(rows.values.toList())).put("unavailable_computers",JSONArray((unavailable-rows.keys).sorted()))
     } }
@@ -255,20 +274,26 @@ internal object WorkspaceCatalogCache {
         if(connection.protocolVersion!=2) return fresh
         val raw=response.getJSONArray("unavailable_computers");require(raw.length()<=4096)
         val unavailable=(0 until raw.length()).map { raw.getString(it).also(WorkspaceProtocol::identifier) }.toSet()-fresh.machines.map { it.id }.toSet()
+        val parts = response.optJSONArray("computers")?.objects().orEmpty().associate {
+            it.string("id") to (it.optJSONObject("snapshot")?.optInt("catalog_sections_v1", 15) ?: 15)
+        }
+        fun missing(id: String, section: Int) = (parts[id] ?: 15) and section == 0
         fun stale(id:String)=id in unavailable
-        val oldSessions=sessions.filter { it.target.connectionId==connection.id && stale(it.target.computerId) }
+        fun retainProject(id: String) = stale(id) || missing(id, 1) || missing(id, 2)
+        val oldSessions=sessions.filter { it.target.connectionId==connection.id && (stale(it.target.computerId) || missing(it.target.computerId, 1)) }
             .map { it.copy(raw=JSONObject(it.raw.toString()).put("last_known",true)) }
         val oldMachines=machines.filter { it.connectionId==connection.id && stale(it.id) }.map { it.copy(online=false,lastKnown=true) }
-        val oldAccounts=accounts.filter { it.key.connectionId==connection.id && stale(it.key.computerId) }.map { it.copy(available=false,online=false,stale=true) }
+        val oldAccounts=accounts.filter { it.key.connectionId==connection.id && (stale(it.key.computerId) || missing(it.key.computerId, 4)) }.map { it.copy(available=false,online=false,stale=true) }
         val merged=fresh.projects.projects.associateBy { it.key }.toMutableMap()
         for(project in projects.filter { it.key.connectionId==connection.id }) {
-            val folders=project.folders.filter { stale(it.computerId) };val computers=project.computers.filterKeys(::stale)
+            val folders=project.folders.filter { retainProject(it.computerId) }
+            val computers=project.computers.filterKeys(::retainProject)
             if(folders.isEmpty() && computers.isEmpty()) continue
             val current=merged[project.key]
             merged[project.key]=if(current==null) project.copy(folders=folders,computers=computers,stale=true)
                 else current.copy(folders=(current.folders+folders).distinctBy { it.computerId to it.id.ifBlank { it.path } },computers=computers+current.computers,stale=true)
         }
-        return fresh.copy(machines=fresh.machines+oldMachines,accounts=fresh.accounts+oldAccounts,
+        return fresh.copy(machines=fresh.machines+oldMachines,accounts=fresh.accounts.filterNot { missing(it.key.computerId, 4) }+oldAccounts,
             projects=fresh.projects.copy(sessions=fresh.projects.sessions+oldSessions,projects=merged.values.toList()))
     }
 }
@@ -287,7 +312,7 @@ internal suspend fun RelayApi.encryptedEvents(connection:Connection,after:Long,w
     require(after>=0 && wait in 0..25)
     val page=call(connection.url,connection.token,"/v2/events?after=$after&wait=$wait")
     val raw=page.getJSONArray("events");require(raw.length()<=100)
-    val records=if(raw.length()>0) encryptedComputers(connection).getJSONArray("computers").objects() else emptyList()
+    val records=if(raw.objects().any { it.string("kind") == "alert" }) encryptedComputers(connection).getJSONArray("computers").objects() else emptyList()
     return WorkspaceNotifications.events(connection,records,page,after,System.currentTimeMillis()/1000.0)
 }
 

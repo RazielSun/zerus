@@ -476,6 +476,10 @@ final class AppModel {
         }
     }
 
+    var catalogView = "sessions" {
+        didSet { if catalogView != oldValue { refresh() } }
+    }
+
     func refresh(explicit: Bool = false) {
         guard !demo, storageReady else { return }
         if explicit { showCatalogProgress() }
@@ -509,13 +513,14 @@ final class AppModel {
     }
 
     private func loadCatalog(_ original: [Connection], explicit: Bool, generation: Int) async {
+        let requestedView = catalogView
         defer {
             if generation == catalogGeneration {
                 catalogBusy = false
                 catalogProgress = false
                 progressTask?.cancel()
                 refreshTask = nil
-                if connections != original { refresh() }
+                if connections != original || requestedView != catalogView { refresh() }
             }
         }
         var nextSessions: [Session] = []
@@ -535,7 +540,7 @@ final class AppModel {
                 ? try? await client.capabilities(connection) : nil
             let started = Clock.milliseconds()
             do {
-                let computers = try await client.computers(connection)
+                let computers = try await client.computers(connection, view: requestedView, allowPartial: true)
                 let retained = previous.filter { $0.target.connectionId == connection.id }
                 let fresh = SessionCatalogParser.parse(connection, computers.objects("computers"), retained: retained, actions: actions)
                 let result = WorkspaceCatalogCache.preserve(connection, response: computers, fresh: fresh, sessions: retained,
@@ -612,8 +617,12 @@ final class AppModel {
         machineFeatures = features
         projects = nextProjects
         projectWarnings = warnings
-        taskDigests = digests
-        taskDigestsAt = Date()
+        // Preserve the digest clock on partial reads so the task loop
+        // still requests current project digests on the other tabs.
+        if !["accounts", "machines"].contains(requestedView) || !original.contains(where: { $0.protocolVersion == 2 }) {
+            taskDigests = digests
+            taskDigestsAt = Date()
+        }
         if let scope = sessionProjectScope { sessionProjectScope = projects.first { $0.key == scope.key } ?? scope }
         let freshMachines = Set(nextMachines.filter { $0.online && !$0.lastKnown }.map(\.key))
         let identity = SessionIdentityRebind(catalog: nextSessions.filter { freshMachines.contains($0.target.machineKey) },

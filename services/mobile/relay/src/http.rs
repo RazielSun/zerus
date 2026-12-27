@@ -40,6 +40,7 @@ struct ConnectionSlot(Arc<OwnedSemaphorePermit>);
 
 #[derive(Clone)]
 pub struct App {
+    pub traffic: Arc<crate::traffic::Traffic>,
     pub store: Store,
     pub push: Arc<Push>,
     pub cfg: Arc<Config>,
@@ -218,6 +219,7 @@ impl App {
         let sem = |n| Arc::new(Semaphore::new(n));
         let stop = store.db.stop.clone();
         Ok(Self {
+            traffic: Default::default(),
             store,
             push,
             anonymous: sem(cfg.max_anonymous_requests),
@@ -535,11 +537,12 @@ impl App {
         &self,
         rx: &mut tokio::sync::broadcast::Receiver<String>,
         topic: &str,
+        catalog: Option<&str>,
         deadline: Instant,
     ) -> Result<()> {
         let timeout = deadline.min(Instant::now() + Duration::from_secs(5));
         loop {
-            tokio::select! {biased;_=self.stop.cancelled()=>return Err(Error::UNAVAILABLE),_=tokio::time::sleep_until(timeout.into())=>return Ok(()),r=rx.recv()=>match r{Ok(s) if !s.is_empty()&&s!=topic=>continue,_=>return Ok(())}}
+            tokio::select! {biased;_=self.stop.cancelled()=>return Err(Error::UNAVAILABLE),_=tokio::time::sleep_until(timeout.into())=>return Ok(()),r=rx.recv()=>match r{Ok(s) if !s.is_empty()&&s!=topic&&catalog!=Some(s.as_str())=>continue,_=>return Ok(())}}
         }
     }
     /// `unread` keeps the request until `App::body` takes it, so `dispatch`
@@ -712,6 +715,50 @@ impl App {
             }
         }
         let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+        if path == "/v2/computers" && method == Method::GET {
+            let limit = params
+                .get("limit")
+                .map_or(Ok(100), |v| v.parse::<usize>().map_err(|_| Error::BAD))?;
+            if !(1..=100).contains(&limit) {
+                return Err(Error::BAD);
+            }
+            let after = params.get("after").map_or("", String::as_str);
+            let view = params.get("view").map(String::as_str);
+            let known = params.get("known").map_or("", String::as_str);
+            let mut rx = self.store.db.wake.subscribe();
+            let topic = format!("workspace:{}", c.workspace);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut permit = Some(admission);
+            let mut _poll = None;
+            let mut database = pre_database;
+            // A cold read may observe several simultaneous route updates.
+            // Reuse the initial lease and bound rematerialization per GET.
+            let mut lease = None;
+            let mut retries = 0;
+            loop {
+                let lane = self.admit(&self.responses, 1, budget.class()).await?;
+                let page = self
+                    .store
+                    .catalog_page(&c, after, limit, view, known, &mut lease)
+                    .await?;
+                if page["pending"] != true || Instant::now() >= deadline || retries >= 12 {
+                    if let Some(admission) = permit {
+                        budget.keep(admission);
+                    }
+                    budget.keep(lane);
+                    return self.response(page, StatusCode::OK, budget, 3 * MIB).await;
+                }
+                // During cold start, let the existing outbound node poll wake
+                // the producer. No DB or response capacity is held waiting.
+                retries += 1;
+                drop((page, lane, database));
+                if let Some(first) = permit.take() {
+                    _poll = self.poll(&c, 8., first).await?;
+                }
+                self.wait(&mut rx, &topic, None, deadline).await?;
+                database = self.admit(&self.database, 1, budget.class()).await?;
+            }
+        }
         if path == "/v2/stream" && method == Method::GET {
             if !params.is_empty() {
                 return Err(Error::BAD);
@@ -737,6 +784,8 @@ impl App {
             } else {
                 format!("workspace:{}", c.workspace)
             };
+            let catalog = (role == Role::Node && params.contains_key("catalog"))
+                .then(|| format!("catalog:{}", c.workspace));
             let mut rx = self.store.db.wake.subscribe();
             loop {
                 let database = self.admit(&self.database, 1, budget.class()).await?;
@@ -768,6 +817,19 @@ impl App {
                         .map_err(|_| Error::UNAVAILABLE)??;
                         return Ok(spooled_response(file, size, StatusCode::OK, budget));
                     }
+                    if catalog.is_some()
+                        && self.store.catalog_pending(&c, &params["catalog"]).await?
+                    {
+                        budget.keep(self.admit(&self.responses, 1, budget.class()).await?);
+                        return self
+                            .response(
+                                json!({"requests":[],"catalog":true}),
+                                StatusCode::OK,
+                                budget,
+                                MIB,
+                            )
+                            .await;
+                    }
                     if Instant::now() >= deadline {
                         return self
                             .response(json!({"requests":[]}), StatusCode::OK, budget, MIB)
@@ -783,7 +845,8 @@ impl App {
                     }
                 }
                 drop(database);
-                self.wait(&mut rx, &topic, deadline).await?;
+                self.wait(&mut rx, &topic, catalog.as_deref(), deadline)
+                    .await?;
             }
         }
         if (path == "/v1/events" || path == "/v1/node/requests") && method == Method::GET {
@@ -845,7 +908,7 @@ impl App {
                     }
                 }
                 drop(database);
-                self.wait(&mut rx, &topic, deadline).await?;
+                self.wait(&mut rx, &topic, None, deadline).await?;
             }
         }
         budget.keep(admission);
@@ -862,13 +925,6 @@ impl App {
             }
             let after = params.get("after").map(String::as_str).unwrap_or("");
             let (status, value, maximum) = match (method.as_str(), parts.as_slice()) {
-                ("GET", ["v2", "computers"]) => (
-                    StatusCode::OK,
-                    self.store
-                        .encrypted_computers(&c, after, page_limit)
-                        .await?,
-                    3 * MIB,
-                ),
                 ("POST", ["v2", "requests"]) => {
                     let body = self
                         .body(unread, budget.clone(), ENCRYPTED_REQUEST_MAX)
@@ -1159,6 +1215,16 @@ async fn dispatch(State(app): State<App>, req: Request) -> Response {
     } else {
         40
     };
+    let v2 = req.uri().path().starts_with("/v2/");
+    let path = req.uri().clone();
+    let size = |headers: &axum::http::HeaderMap| {
+        headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or_default()
+    };
+    let request_bytes = size(req.headers());
     let mut unread = Some(req);
     let outcome =
         tokio::time::timeout(Duration::from_secs(deadline), app.handle(&mut unread)).await;
@@ -1167,6 +1233,10 @@ async fn dispatch(State(app): State<App>, req: Request) -> Response {
         Ok(Err(e)) => refuse(e, unread).await,
         Err(_) => refuse(Error::TIMEOUT, unread).await,
     };
+    if v2 && response.status().is_success() {
+        app.traffic
+            .record(path.path(), request_bytes, size(response.headers()));
+    }
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());

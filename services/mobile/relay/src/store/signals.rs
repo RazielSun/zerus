@@ -14,7 +14,7 @@ impl Store {
         protocol::fields(
             body,
             &["presence", "delivery", "signals"],
-            &["complete_route"],
+            &["complete_route", "local_computer_id", "presence_only"],
         )?;
         let complete = body
             .get("complete_route")
@@ -36,6 +36,13 @@ impl Store {
             .as_array()
             .filter(|v| v.len() <= 1000)
             .ok_or(Error::BAD)?;
+        let presence_only = body
+            .get("presence_only")
+            .map_or(Some(false), Value::as_bool)
+            .ok_or(Error::BAD)?;
+        if presence_only && (complete.is_none() || !signals.is_empty()) {
+            return Err(Error::BAD);
+        }
         let mut seen = std::collections::BTreeSet::new();
         for signal in signals {
             protocol::fields(
@@ -81,6 +88,45 @@ impl Store {
             return Err(Error::UNAUTHORIZED);
         }
         self.db.payload_usage(&mut t, &c.workspace).await?;
+        let mut wake = false;
+        if let Some(local) = body.get("local_computer_id") {
+            if complete != Some(c.id.as_str()) {
+                return Err(Error::BAD);
+            }
+            let computer = protocol::uuid(local, false)?;
+            // The local route must exist before a first alert, even when
+            // there is no phone waiting for a private snapshot.
+            super::encrypted::bind_route(self, &mut t, c, &c.id, computer).await?;
+            let at = now();
+            let inserted=t.exec("INSERT INTO encrypted_routes(node_id,route_id,computer_id,workspace_id,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(node_id,route_id) DO NOTHING",args![&c.id,&c.id,computer,&c.workspace,at]).await?;
+            if inserted == 0 {
+                let prior = t
+                    .one(
+                        "SELECT computer_id FROM encrypted_routes WHERE node_id=? AND route_id=?",
+                        args![&c.id, &c.id],
+                    )
+                    .await?
+                    .ok_or(Error::CONFLICT)?;
+                if prior["computer_id"] != computer {
+                    return Err(Error::CONFLICT);
+                }
+            } else {
+                let count = t
+                    .one(
+                        "SELECT count(*) AS n FROM encrypted_routes WHERE node_id=?",
+                        args![&c.id],
+                    )
+                    .await?
+                    .ok_or(Error::BAD)?;
+                if i(&count, "n") > 256 {
+                    return Err(Error::BUSY);
+                }
+                self.append_event(&mut t, &c.workspace, &c.id, "", "routes", None)
+                    .await?;
+                wake = true;
+            }
+            t.exec("INSERT INTO encrypted_catalog_publishers(node_id,updated) VALUES(?,?) ON CONFLICT(node_id) DO UPDATE SET updated=excluded.updated",args![&c.id,at]).await?;
+        }
         if complete.is_none_or(|route| route == c.id) {
             if let Some(presence) = presence {
                 t.exec("UPDATE nodes SET last_seen=?,presence_at=?,presence_until=?,mobile_delivery=? WHERE id=?",args![now(),presence.received,presence.away_since,delivery.name(),&c.id]).await?;
@@ -103,9 +149,18 @@ impl Store {
             .await?;
         }
         if let Some(route) = complete {
-            let previous=t.all("SELECT scope_id,kind FROM opaque_signals WHERE workspace_id=? AND node_id=? AND route_id=? AND active=1 LIMIT 1000",args![&c.workspace,&c.id,route]).await?;
+            t.exec(
+                "UPDATE encrypted_routes SET last_seen=? WHERE node_id=? AND route_id=?",
+                args![now(), &c.id, route],
+            )
+            .await?;
+        }
+        let mut cleared = false;
+        if let Some(route) = complete.filter(|_| !presence_only) {
+            let previous=t.all("SELECT scope_id,kind,delivered FROM opaque_signals WHERE workspace_id=? AND node_id=? AND route_id=? AND active=1 LIMIT 1000",args![&c.workspace,&c.id,route]).await?;
             for row in previous {
                 if !seen.contains(&(s(&row, "scope_id"), s(&row, "kind"))) {
+                    cleared |= i(&row, "delivered") != 0;
                     t.exec("UPDATE opaque_signals SET active=0 WHERE workspace_id=? AND node_id=? AND scope_id=? AND kind=?",args![&c.workspace,&c.id,&row["scope_id"],&row["kind"]]).await?;
                 }
             }
@@ -136,7 +191,12 @@ impl Store {
             if computer == c.id && route != c.id {
                 return Err(Error::NOT_FOUND);
             }
-            let old=t.one("SELECT change_id,active FROM opaque_signals WHERE workspace_id=? AND node_id=? AND scope_id=? AND kind=?",args![&c.workspace,&c.id,&signal["scope_id"],&signal["kind"]]).await?;
+            let old=t.one("SELECT change_id,active,delivered FROM opaque_signals WHERE workspace_id=? AND node_id=? AND scope_id=? AND kind=?",args![&c.workspace,&c.id,&signal["scope_id"],&signal["kind"]]).await?;
+            cleared |= old.as_ref().is_some_and(|r| {
+                i(r, "active") != 0
+                    && i(r, "delivered") != 0
+                    && (signal["active"] == false || r["change_id"] != signal["change_id"])
+            });
             if old.is_none() {
                 if count >= 1000 {
                     let removed=t.all("DELETE FROM opaque_signals WHERE (workspace_id,node_id,scope_id,kind) IN (SELECT workspace_id,node_id,scope_id,kind FROM opaque_signals WHERE workspace_id=? AND (active=0 OR created<?) ORDER BY created,node_id,scope_id,kind LIMIT 1) RETURNING metadata_bytes",args![&c.workspace,now()-86400.0]).await?;
@@ -162,7 +222,21 @@ impl Store {
                 t.exec("UPDATE opaque_signals SET active=? WHERE workspace_id=? AND node_id=? AND scope_id=? AND kind=?",args![&signal["active"],&c.workspace,&c.id,&signal["scope_id"],&signal["kind"]]).await?;
             }
         }
+        // A withdrawal must reconcile existing phone notifications even
+        // if no foreground catalog is subscribed.
+        if cleared {
+            self.append_event(&mut t, &c.workspace, &c.id, "", "alert_clear", None)
+                .await?;
+            wake = true;
+        }
+        let topic = format!("workspace:{}", c.workspace);
+        if wake {
+            t.notify(&topic).await?;
+        }
         t.commit().await?;
+        if wake {
+            self.db.signal(topic);
+        }
         self.evaluate_opaque_signals(&c.workspace).await
     }
     pub(super) async fn delete_opaque_signals(

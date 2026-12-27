@@ -8,6 +8,17 @@ import org.junit.Test
 class WorkspaceNotificationsTest {
     private val computer="22222222-2222-4222-8222-222222222222"
     private val connection=Connection("protected","Fixture","https://relay.example","synthetic",2)
+    @Test fun passivePublicationAdvancesCursorWithoutTriggeringAnotherCatalog() {
+        fun events(kind:String)=JSONObject().put("events",JSONArray().put(JSONObject().put("id",1)
+            .put("computer_id",computer).put("kind",kind).put("created_at",1000)))
+        fun ingest(kind:String)=NotificationPolicy.ingest(NotificationState(bootstrap=false),
+            NotificationCatalogParser.events(WorkspaceNotifications.events(connection,emptyList(),events(kind),0,1000.0))).state
+        assertEquals(1L,ingest("snapshot").cursor)
+        assertTrue(ingest("snapshot").pending.isEmpty())
+        assertTrue(ingest("request_result").pending.isEmpty())
+        assertEquals("refresh",ingest("alert_clear").pending.single().kind)
+    }
+
     private fun session()=JSONObject().put("name","provider/fixture/session").put("run_id","run").put("conversation_id","conversation")
         .put("state","running").put("process_state","running").put("activity","idle").put("phase","input")
         .put("relay_scope_id","opaque-scope").put("attention_signature","a".repeat(64))

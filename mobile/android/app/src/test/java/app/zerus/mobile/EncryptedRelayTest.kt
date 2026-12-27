@@ -167,7 +167,7 @@ class EncryptedRelayTest {
                 if(r.path!!.startsWith("/v2/computers")) {
                     val index=r.requestUrl!!.queryParameter("after")?.removePrefix("page-")?.toInt() ?: 0
                     onPage(index)
-                    return MockResponse().setBody(JSONObject().put("computers",JSONArray(pages[index])).put("next_after",if(index+1<pages.size) "page-${index+1}" else JSONObject.NULL).toString())
+                    return MockResponse().setBody(JSONObject().put("computers",JSONArray(pages[index])).put("pending",pages[index].any { it.optBoolean("pending") }).put("next_after",if(index+1<pages.size) "page-${index+1}" else JSONObject.NULL).toString())
                 }
                 if(r.method=="POST" && r.path=="/v2/requests") {
                     val envelope=WorkspaceEnvelope.parse(JSONObject(r.body.readUtf8()).getJSONObject("envelope"));onPost(envelope)
@@ -177,6 +177,24 @@ class EncryptedRelayTest {
             }
         }
         server.start()
+    }
+
+    @Test fun partialCatalogOnlyDisplaysReadyRoutesAndCannotSettleNotifications()=runBlocking {
+        val old="22222222-2222-4222-8222-222222222222"; val fresh="33333333-3333-4333-8333-333333333333"
+        val now=2_000_000_000L
+        val pending=snapshotRow(old,now+300).put("pending",true).put("envelope",JSONObject.NULL)
+        MockWebServer().use { server ->
+            serveCatalog(server,listOf(listOf(pending,snapshotRow(fresh,now+300))))
+            val connection=Connection("partial","Fixture",server.url("/").toString().trimEnd('/'),"fixture-token",2)
+            val store=MemoryWorkspaceJournal()
+            store.create(connection,state().withRoutes(mapOf(old to WorkspaceRoute(old,gateway.device.deviceId,"route-$old",old))))
+            val api=RelayApi(workspace=store,catalogNowSeconds={ now })
+            assertTrue(runCatching { api.computers(connection) }.isFailure)
+            val result=api.computers(connection,allowPartial=true)
+            assertEquals(listOf(fresh),result.getJSONArray("computers").objects().map { it.string("id") })
+            assertEquals(old,result.getJSONArray("unavailable_computers").getString(0))
+            assertEquals(setOf(fresh),store.load(connection).routes.keys)
+        }
     }
 
     @Test fun expiredComputerKeepsFreshComputerUsableAcrossRowsPagesAndRepeatedRefresh()=runBlocking {
@@ -319,6 +337,49 @@ class EncryptedRelayTest {
                 assertEquals(previous,store.load(connection).routes)
             }
         }
+    }
+
+    @Test fun onlyOfferedRevisionsForTheSameMembershipCanBeReused() {
+        val cache = CatalogWireCache()
+        val key = CatalogWireCache.Scope("a", "https://relay.example", "phone", "head")
+        val revision = "a".repeat(64)
+        val same = JSONObject().put("revision",revision).put("unchanged",true).put("envelope",JSONObject.NULL)
+        cache.remember(key,revision,JSONObject().put("sealed","bytes"))
+        val offered = cache.offer(key)
+        assertTrue(cache.offer(key.copy(head="revoked")).isEmpty())
+        assertTrue(runCatching { cache.resolve(same, emptyMap()) }.isFailure)
+        for (index in 1..25) cache.remember(key,index.toString().padStart(64,'0'),JSONObject())
+        assertEquals(24,cache.offer(key).size)
+        assertEquals("bytes",cache.resolve(same,offered)?.getString("sealed"))
+    }
+
+    @Test fun digestReadKeepsTheProjectDisplayAndReturnsFreshTaskDigests() {
+        val connection=Connection("cache","Fixture","https://relay.example","fixture-token",2)
+        val previous=SessionCatalogParser.parse(connection,listOf(catalogContent("one")))
+        val row=catalogContent("one")
+        val snapshot=row.getJSONObject("snapshot").put("catalog_sections_v1",2).put("sessions",JSONArray())
+        snapshot.getJSONObject("mobile_projects").put("projects",JSONArray().put(JSONObject()
+            .put("id","shared").put("tasks_digest","a".repeat(64))))
+        val fresh=SessionCatalogParser.parse(connection,listOf(row))
+        val response=JSONObject().put("computers",JSONArray().put(row)).put("unavailable_computers",JSONArray())
+        val result=WorkspaceCatalogCache.preserve(connection,response,fresh,previous.projects.sessions,previous.machines,previous.projects.projects,previous.accounts)
+        assertEquals("a".repeat(64),result.projects.taskDigests.values.single()["one"])
+        assertEquals("Cached computer",result.projects.projects.single().name)
+        assertEquals("/workspace/cached",result.projects.projects.single().folders.single().path)
+    }
+
+    @Test fun machinesOnlyDoesNotReplaceSessionsOrAccountsWithEmptySections() {
+        val connection=Connection("cache","Fixture","https://relay.example","fixture-token",2)
+        val previous=SessionCatalogParser.parse(connection,listOf(catalogContent("one")))
+        val row=catalogContent("one","New name").put("snapshot",JSONObject().put("catalog_sections_v1",0).put("sessions",JSONArray()))
+        val fresh=SessionCatalogParser.parse(connection,listOf(row))
+        val response=JSONObject().put("computers",JSONArray().put(row)).put("unavailable_computers",JSONArray())
+        val result=WorkspaceCatalogCache.preserve(connection,response,fresh,previous.projects.sessions,previous.machines,previous.projects.projects,previous.accounts)
+        assertEquals("New name",result.machines.single().name)
+        assertTrue(result.projects.sessions.single().raw.getBoolean("last_known"))
+        assertTrue(result.projects.unavailableComputers.isEmpty())
+        assertTrue(result.accounts.single().stale)
+        assertTrue(result.operations.isEmpty() || result.operations.values.all { it.isEmpty() })
     }
 
     @Test fun unavailableCachePreservesOnlyPriorScopedDisplayDataWithoutCapabilities() {

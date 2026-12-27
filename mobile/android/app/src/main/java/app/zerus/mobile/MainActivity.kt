@@ -243,6 +243,16 @@ class MainActivity : ComponentActivity() {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(invitation) { invitation?.let { server = it.server; code = it.code; tab = 3; pairing = true; onInvitationUsed() } }
+    LaunchedEffect(tab, model.launchVisible) {
+        model.showCatalog(when {
+            model.launchVisible -> "all"
+            tab == 1 -> "projects"
+            tab == 4 -> "accounts"
+            tab == 3 -> "machines"
+            tab == 2 -> return@LaunchedEffect
+            else -> "sessions"
+        })
+    }
     val refreshTarget = model.selected?.target
     val reviewingNativeInput = refreshTarget != null && model.conversationQuestions.isNotEmpty()
     LaunchedEffect(model, lifecycle, tab, refreshTarget, reviewingNativeInput, model.demo) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

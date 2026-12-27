@@ -154,7 +154,7 @@ workspace ID or accepts client-selected priority.
 | `DELETE /v2/node/self` | Signed self-Revoke; a retired bearer can recover only the exact accepted retirement. |
 | `POST /v2/node/routes` | `{routes:[{route_id,computer_id}]}` complete manifest, at most 256 routes; omitted routes are withdrawn. |
 | `GET /v2/node/routes`, `DELETE /v2/node/routes/{route_id}` | Bounded metadata/recovery and explicit withdrawal. Route IDs permanently bind their native computer UUID. |
-| `POST /v2/node/snapshot` | `{computer_id,envelope}` encrypted separately for each phone and route. |
+| `POST /v2/node/snapshot` | `{computer_id,envelope}` encrypted separately for each phone and route. An optional `catalog_generation` binds a response to a current subscription. |
 | `GET /v2/computers` | Stable `(computer_id,gateway_id,route_id)` pages; receiver-specific ciphertext, at most 2 MiB ciphertext/page. |
 | `POST /v2/requests`, `GET /v2/requests/{id}` | `{envelope}` submission and permanent no-replay receipt with encrypted result in `envelope`. |
 | `GET /v2/stream` | Authenticated WebSocket readiness hints for up to 16 of this phone's durable request IDs; no command submission, claim or payload acknowledgement. |
@@ -166,18 +166,56 @@ workspace ID or accepts client-selected priority.
 
 ### Idle snapshot scheduling
 
-Only a live computer polling `GET /v2/node/membership` at the current revision
-can receive the optional `snapshot_idle_v1: true` field. It means no
-non-revoked phone in this workspace has a recorded authentication time
-(or initial pairing time for a phone that has never authenticated) within
-six minutes. Authentication updates `last_seen` at most once every five
-minutes. The extra minute accommodates long polls. Unknown times keep the
-ordinary cadence. No device identities or timestamps are added to the page.
+An authenticated `GET /v2/computers` opens a 30-second upload window for
+the requesting phone. Event polling, token registration and membership
+reads never extend it. Each phone has one bounded record. Concurrent
+requests renew the requested sections independently and share the union.
+A cold page waits for fresh responses from online publishers for up to
+eight seconds, with a bounded number of wakeups and no held database slot
+during the wait. A still outstanding page reports `pending: true`. Updated
+phones can display ready routes while waiting for another computer.
+Notification reconciliation retries incomplete pages.
 
-The [connector](../connector/README.md#idle-phones) uses this scheduling hint
-only after checking the signed membership page. A phone coming back online
-updates the existing activity record through normal authentication. Phone
-and retired computer responses stay unchanged.
+| `view` | Section mask | Purpose |
+| --- | ---: | --- |
+| `machines` | 0 | Machine and route information |
+| `sessions` | 1 | Live sessions, project grouping, task digests |
+| `tasks` | 2 | Project IDs and task digests for task synchronization |
+| `projects` | 3 | Project details and session counts |
+| `accounts` | 4 | Accounts and usage |
+| `all` | 7 | Combined launch choices |
+| omitted | 15 | Legacy phone, including archive preview |
+
+The final membership page of a live node includes `catalog_readers_v1`.
+Entries are `[phone_id, mask, remaining_ms, generation]` for active readers
+in that workspace. The generation changes on a cold read or when new
+sections are requested. The optional `catalog_heartbeat_seconds` shortens
+the default presence interval on relays with a short online timeout.
+The outbound command poll can send `catalog=idle` or the highest observed
+generation. A new subscription wakes that poll with `catalog: true` and an
+empty request list. Commands take priority. Generations and scheduling
+hints confer no authority. A tagged snapshot is accepted only for its
+current recipient subscription. It wakes waiting reads without creating
+a snapshot event that could renew the subscription. Withdrawals of
+delivered alerts emit a coalesced `alert_clear` hint.
+
+An explicit view also enables conditional reads. `known` carries at most
+48 comma-separated 64-character revision values. A matching row returns
+`unchanged: true`, its revision and a null envelope. The relay need not
+read the ciphertext. The revision is an opaque cache key. The phone must
+still authenticate the encrypted envelope and check expiry and routing.
+The relay can observe the requested views, subscription times, revisions
+and ciphertext sizes. Phone and retired-node membership pages expose no
+reader list. The legacy `snapshot_idle_v1` scheduling hint remains available
+to earlier connectors. API v1 and the durable request journal are unchanged.
+
+The gateway and relay log cumulative v2 HTTP body counters at most once
+per five minutes of traffic. Each fixed operation name reports calls,
+request bytes and response bytes. No URLs, query strings, tokens, device
+IDs or payloads are logged. The relay counts successful responses using
+declared HTTP lengths. The connector counts completed exchanges. Use
+[the isolated traffic test](../connector/README.md#idle-phones) to include
+HTTP headers.
 
 ### WebSocket result readiness
 

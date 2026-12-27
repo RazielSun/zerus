@@ -67,6 +67,7 @@ public struct RelayClient: Sendable {
     public static let deviceName = "Zerus iOS"
 
     let snapshotSync = SnapshotSync()
+    let catalogWire = CatalogWireCache()
     let session: URLSession
     let workspace: SQLiteWorkspaceJournal?
     let catalogNowSeconds: @Sendable () -> Int64
@@ -154,8 +155,8 @@ public struct RelayClient: Sendable {
         return Connection(id: UUID().uuidString.lowercased(), label: name.isEmpty ? host : name, url: normalized, token: token)
     }
 
-    public func computers(_ connection: Connection) async throws -> JSONObject {
-        if connection.protocolVersion == 2 { return try await encryptedComputers(connection) }
+    public func computers(_ connection: Connection, view: String = "sessions", allowPartial: Bool = false) async throws -> JSONObject {
+        if connection.protocolVersion == 2 { return try await encryptedComputers(connection, view: view, allowPartial: allowPartial) }
         return try await call(connection.url, token: connection.token, path: "/v1/computers")
     }
 

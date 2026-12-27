@@ -204,9 +204,16 @@ receipt. Once sealed, exact retries reuse the stored ciphertext.
 
 ### Encrypted snapshot refresh
 
-Every successful v2 heartbeat posts the route manifest and complete presence
-and notification signals, including withdrawals. The connector also checks
-each reader's current authorization. During ordinary use, after a successful snapshot
+On a demand-aware relay each authorized phone receives only the sections it
+has recently requested. The gateway still observes native sessions for alerts
+and continues outbound command polling. It binds its local route with the
+first presence update. A changed route manifest, changed alert set or
+withdrawal is sent on the next observation. An unchanged presence update can
+omit the signals using `presence_only`. An explicit complete empty set still
+withdraws the previous signals.
+
+Every publication checks the signed membership and reader authorization.
+During a subscription, after a successful snapshot
 acknowledgement, an unchanged route and recipient can skip the full encrypted
 upload until the first heartbeat at or after 30 seconds. This does not delay
 new replies, questions, session changes, read state or membership changes.
@@ -219,33 +226,50 @@ recipient identity, reader opt-in and deadline.
 
 The connector keeps at most 4,096 acknowledgements in memory, one per journal
 snapshot slot. A failed heartbeat clears them. Withdrawal discards the
-affected slots. After restart the connector publishes a full snapshot even
+affected slots. After restart the first requested snapshot is self-contained even
 if it can reuse the journal's ciphertext. An unconfirmed upload invalidates
 the previous acknowledgement before any retry.
 
 #### Idle phones
 
-The relay can include `snapshot_idle_v1: true` in the node's normal membership
-poll at the current head. It checks the workspace's last recorded phone
-activity with a six-minute threshold. The hint is valid for less than 30
-seconds at the same head. Missing hints, older relays and authenticated phone
-requests restore ordinary publication. No extra poll or persistent reader
-state is required.
+A current relay advertises [catalog demand](../relay/README.md#idle-snapshot-scheduling)
+on the final page of node membership. An empty reader list means zero
+catalog uploads. Without a reader the gateway skips catalog encoding,
+encryption, journal updates and snapshot POSTs. It continues checking the
+command queue and refreshing presence and membership, normally about every
+25 seconds. The command poll also wakes when a phone opens a new view.
+No inbound connection to a computer is required.
 
-While idle, each acknowledged route and recipient can coalesce listing changes
-until the first heartbeat at or after five minutes. New or withdrawn alerts,
-a delivery policy change, a reader or membership change and a transition
-between idle and active publication bypass that delay. A returning phone can
-initially see the last published listing. The next successful refresh that
-sees activity publishes the current listing and wakes the usual event stream.
-Idle frames are self-contained. Suppressed tiered updates keep the previous
-published revision available for paging. Signals, route manifests, native
-observations and command polling continue at their usual cadence.
+The connector checks membership, recipient, generation and remaining time
+again before upload. Its deadline starts before the membership round trip.
+A new reader generation starts a self-contained frame. The first active
+user of a section triggers its native read. Session grouping keeps project
+names and assignments. The projects screen can also request folders.
+Archive pages and open conversations use their existing explicit reads.
 
-Run `cargo test --locked --lib measure_idle_snapshot_uploads -- --ignored --nocapture`
-to compare snapshot POST body sizes over twelve changing synthetic listings
-with and without the hint. The measurement excludes other requests and
-network overhead.
+Earlier relays without `catalog_readers_v1` continue the previous protocol.
+Where available, their optional `snapshot_idle_v1` hint coalesces publication
+for up to five minutes, with immediate updates for changed alerts and
+withdrawals. An older gateway can still publish in the absence of readers.
+Roll out the relay first, then gateways, then phone clients for view selection
+and conditional responses. Changing a live gateway requires owner approval.
+
+To measure a single idle gateway, use a disposable PostgreSQL backend as
+described in the [relay test guide](../relay/README.md), then run from the
+repository root
+
+```sh
+cargo test --locked --manifest-path services/mobile/workspace-tests/Cargo.toml \
+  --test workspace_transport idle_gateway_after_reader_expires -- --ignored --nocapture
+```
+
+The test enrolls a simulated phone, opens two views, dispatches an encrypted
+read and stops requesting data. After 38 seconds it counts both directions
+at a private loopback HTTP/1.1 hop for 75 seconds. It requires zero snapshot
+POSTs and a linear projection within 10 MiB/day. It includes HTTP headers
+and excludes TLS, VPN, network framing and retransmission costs. Fleet size,
+new alerts, enrolments, phone reads and connection failures can change the
+result. This is a regression check for the idle path, not a billing estimate.
 
 ### Opt-in encrypted inventory
 

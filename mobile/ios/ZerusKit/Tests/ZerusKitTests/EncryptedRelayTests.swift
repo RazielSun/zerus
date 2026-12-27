@@ -66,6 +66,7 @@ final class EncryptedRelayTests: XCTestCase {
                     guard pages.indices.contains(index) else { return StubProtocol.json(400, "{}") }
                     onPage(index)
                     return .response(status: 200, body: try JSON.object(["computers": .array(pages[index].map(JSON.object)),
+                        "pending": .bool(pages[index].contains { $0.bool("pending") }),
                         "next_after": index + 1 < pages.count ? .string("page-\(index + 1)") : .null]).data())
                 }
                 if request.method == "POST", request.url.path == "/v2/requests" {
@@ -75,6 +76,23 @@ final class EncryptedRelayTests: XCTestCase {
                 return StubProtocol.json(404, "{}")
             } catch { return StubProtocol.json(500, "{}") }
         }
+    }
+
+    func testPartialCatalogOnlyDisplaysReadyRoutesAndCannotSettleNotifications() async throws {
+        let fixture = try CatalogFixture(), now: Int64 = 2_000_000_000
+        var pending = try fixture.snapshot("old", expires: now+300)
+        pending["pending"] = true
+        pending["envelope"] = .null
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = Connection(id: "partial", label: "Fixture", url: "https://relay.example", token: "fixture-token", protocolVersion: 2)
+        let journal = try fixture.journal(connection, directory: directory)
+        serveCatalog(fixture, pages: [[pending, try fixture.snapshot("fresh", expires: now+300)]])
+        let client = RelayClient(session: StubProtocol.client().session, workspaceJournal: journal, catalogNowSeconds: { now })
+        do { _ = try await client.computers(connection); XCTFail("Incomplete notification snapshot") } catch {}
+        let result = try await client.computers(connection, allowPartial: true)
+        XCTAssertEqual(result.objects("computers").map { $0.string("id") }, ["fresh"])
+        XCTAssertEqual(Set(try journal.load(connection).routes.keys), ["fresh"])
     }
 
     func testExpiredComputerKeepsFreshComputerUsableAcrossRowsPagesAndRepeatedRefresh() async throws {
@@ -195,6 +213,53 @@ final class EncryptedRelayTests: XCTestCase {
             do { _ = try await RelayClient(session: StubProtocol.client().session, workspaceJournal: journal).computers(connection); XCTFail("Invalid expired snapshot admitted") } catch {}
             XCTAssertEqual(try journal.load(connection).routes, previous)
         }
+    }
+
+    func testOnlyOfferedRevisionsForTheSameMembershipCanBeReused() throws {
+        let cache = CatalogWireCache()
+        let key = CatalogWireCache.Scope(connection: "a", url: "https://relay.example", device: "phone", head: "head")
+        let revision = String(repeating: "a", count: 64)
+        let same: JSONObject = ["revision": .string(revision), "unchanged": true, "envelope": .null]
+        try cache.remember(key, revision: revision, envelope: ["sealed": "bytes"])
+        let offered = cache.offer(key)
+        XCTAssertTrue(cache.offer(.init(connection: "a", url: key.url, device: "phone", head: "revoked")).isEmpty)
+        XCTAssertThrowsError(try cache.resolve(same, offered: [:]))
+        for index in 1...25 { try cache.remember(key, revision: String(format: "%064d", index), envelope: JSONObject()) }
+        XCTAssertEqual(cache.offer(key).count, 24)
+        XCTAssertEqual(try cache.resolve(same, offered: offered)?.string("sealed"), "bytes")
+    }
+
+    func testDigestReadKeepsTheProjectDisplayAndReturnsFreshTaskDigests() throws {
+        let connection = Connection(id: "cache", label: "Fixture", url: "https://relay.example", token: "fixture-token", protocolVersion: 2)
+        let previous = SessionCatalogParser.parse(connection, [Self.catalogContent("one")])
+        var row = Self.catalogContent("one")
+        let digest = String(repeating: "a", count: 64)
+        let project: JSONObject = ["id": "shared", "tasks_digest": .string(digest)]
+        row["snapshot"] = .object(["catalog_sections_v1": 2, "sessions": [],
+            "mobile_projects": .object(["schema": 1, "available": true, "swarm_id": "swarm", "projects": .array([.object(project)])])])
+        let fresh = SessionCatalogParser.parse(connection, [row])
+        let response: JSONObject = ["computers": .array([.object(row)]), "unavailable_computers": []]
+        let result = WorkspaceCatalogCache.preserve(connection, response: response, fresh: fresh, sessions: previous.projects.sessions,
+            machines: previous.machines, projects: previous.projects.projects, accounts: previous.accounts)
+        XCTAssertEqual(result.projects.taskDigests.values.first?["one"], digest)
+        XCTAssertEqual(result.projects.projects.first?.name, "Cached computer")
+        XCTAssertEqual(result.projects.projects.first?.folders.first?.path, "/workspace/cached")
+    }
+
+    func testMachinesOnlyDoesNotReplaceSessionsOrAccountsWithEmptySections() throws {
+        let connection = Connection(id: "cache", label: "Fixture", url: "https://relay.example", token: "fixture-token", protocolVersion: 2)
+        let previous = SessionCatalogParser.parse(connection, [Self.catalogContent("one")])
+        var row = Self.catalogContent("one", name: "New name")
+        row["snapshot"] = .object(["catalog_sections_v1": 0, "sessions": []])
+        let fresh = SessionCatalogParser.parse(connection, [row])
+        let response: JSONObject = ["computers": .array([.object(row)]), "unavailable_computers": []]
+        let result = WorkspaceCatalogCache.preserve(connection, response: response, fresh: fresh, sessions: previous.projects.sessions,
+            machines: previous.machines, projects: previous.projects.projects, accounts: previous.accounts)
+        XCTAssertEqual(result.machines.first?.name, "New name")
+        XCTAssertTrue(try XCTUnwrap(result.projects.sessions.first).raw.bool("last_known"))
+        XCTAssertTrue(result.projects.unavailableComputers.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(result.accounts.first).stale)
+        XCTAssertTrue(result.operations.values.allSatisfy { $0.isEmpty })
     }
 
     func testUnavailableCachePreservesOnlyPriorScopedDisplayDataWithoutCapabilities() throws {

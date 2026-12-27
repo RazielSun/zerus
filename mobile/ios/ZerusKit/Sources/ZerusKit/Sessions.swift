@@ -109,6 +109,7 @@ public enum ProjectParser {
         var unavailable: [String] = []
         for computer in computers {
             let computerId = computer.string("id")
+            if (computer.object("snapshot")?.int("catalog_sections_v1", default: 15) ?? 15) & 3 == 0 { continue }
             let computerName = computer.string("name", "id")
             // An offline peer has no snapshot; Machines already reports it as offline.
             if computer.object("snapshot") == nil && !computer.bool("online") { continue }
@@ -127,6 +128,8 @@ public enum ProjectParser {
                 if digest.count == 64, digest.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) {
                     digests[key, default: [:]][computerId] = digest
                 }
+                // A task-only digest must not replace the project name or folders.
+                if (computer.object("snapshot")?.int("catalog_sections_v1", default: 15) ?? 15) & 1 == 0 { continue }
                 let folders = project.objects("folders").filter { $0.bool("local", default: true) }.map {
                     ProjectFolder(id: $0.string("id"), name: $0.string("name"), path: $0.string("path"), computerId: computerId, computerName: computerName)
                 }.filter { !$0.path.isEmpty }

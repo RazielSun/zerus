@@ -5,6 +5,7 @@ import ZerusKit
 /// replaces its local scroll, review and editor state.
 struct ConversationWorkspace: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     let route: SessionRoute
     @State private var switched: SessionRoute?
@@ -22,6 +23,13 @@ struct ConversationWorkspace: View {
                         switched = SessionRoute(target: row.target)
                     }
                     .frame(width: min(300, max(218, bounds.size.width * 0.30)))
+                    .task(id: phase) {
+                        guard phase == .active else { return }
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(15))
+                            if !Task.isCancelled && app.catalogView == "sessions" { app.refresh() }
+                        }
+                    }
                     Divider()
                 }
                 ConversationView(route: selection)

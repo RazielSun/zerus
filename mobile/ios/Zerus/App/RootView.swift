@@ -2,7 +2,7 @@ import QuickLook
 import SwiftUI
 import ZerusKit
 
-enum AppTab: Hashable {
+enum AppTab: String, Hashable {
     case sessions, projects, drafts, accounts, machines
 }
 
@@ -77,6 +77,9 @@ struct RootView: View {
             tab = .machines
             pairing = PairingRequest(server: invite.server, code: invite.code, fromLink: true)
         }
+        .onChange(of: model.launch.visible ? "all" : tab.rawValue, initial: true) { _, view in
+            if view != "drafts" { model.catalogView = view }
+        }
         .task(id: scenePhase) {
             // While visible, refresh every five seconds, as the Android client does.
             guard scenePhase == .active else { return }
@@ -85,11 +88,6 @@ struct RootView: View {
                 if Task.isCancelled { break }
                 if tab == .sessions && model.conversation.selected != nil {
                     model.conversation.refreshActivity()
-                    // Keep the landscape list and shared labels current without
-                    // making each conversation poll wait for a catalog read.
-                    if let last = model.catalogObservedAt.values.max(), Clock.milliseconds() - last >= 15_000 {
-                        model.refresh()
-                    }
                 } else if tab != .drafts { model.refresh() }
             }
         }

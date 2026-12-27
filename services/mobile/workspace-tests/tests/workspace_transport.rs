@@ -252,15 +252,67 @@ async fn fixture_admission_deadline_does_not_start_another_call() {
 
 #[tokio::test]
 async fn phone_enrollment_encrypted_catalog_native_dispatch_and_immutable_receipt() {
-    transport_flow(false).await;
+    transport_flow(false, false).await;
 }
 
 #[tokio::test]
 async fn stop_during_encrypted_native_dispatch_drains_and_retains_identity() {
-    transport_flow(true).await;
+    transport_flow(true, false).await;
 }
 
-async fn transport_flow(stop_during_native: bool) {
+#[tokio::test]
+#[ignore = "real-time idle budget, about two minutes"]
+async fn idle_gateway_after_reader_expires() {
+    transport_flow(false, true).await;
+}
+
+// Count bytes at an isolated HTTP/1.1 TCP hop, including headers in both
+// directions. No decoding, payload capture or production endpoints.
+async fn meter(upstream: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    use std::sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    async fn forward(
+        mut read: tokio::net::tcp::OwnedReadHalf,
+        mut write: tokio::net::tcp::OwnedWriteHalf,
+        total: Arc<AtomicU64>,
+    ) {
+        let mut buffer = [0; 8192];
+        while let Ok(n) = read.read(&mut buffer).await {
+            if n == 0 {
+                break;
+            }
+            total.fetch_add(n as u64, Relaxed);
+            if write.write_all(&buffer[..n]).await.is_err() {
+                break;
+            }
+        }
+    }
+    let backend: std::net::SocketAddr = upstream.strip_prefix("http://").unwrap().parse().unwrap();
+    assert!(backend.ip().is_loopback());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let total = Arc::new(AtomicU64::default());
+    let count = total.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let (cr, cw) = client.into_split();
+                let (sr, sw) = TcpStream::connect(backend).await.unwrap().into_split();
+                tokio::join!(forward(cr, sw, count.clone()), forward(sr, cw, count));
+            });
+        }
+    });
+    (url, total)
+}
+
+async fn transport_flow(stop_during_native: bool, measure: bool) {
     let backend = common::Backend::new(Config {
         public_enrollment: true,
         large_payload_slots: 2,
@@ -402,7 +454,20 @@ async fn transport_flow(stop_during_native: bool) {
             .unwrap();
     let journal: Journal = started.journal;
     let private_dir = started.config.encrypted_workspace.unwrap();
-    let relay = Relay::new(&started.config.transport, &started.config.token, None);
+    let measured = if measure {
+        Some(meter(&server.url).await)
+    } else {
+        None
+    };
+    let relay = if let Some((url, _)) = &measured {
+        Relay::new(
+            &zerus_mobile_connector::url::Transport::new(url).unwrap(),
+            &started.config.token,
+            None,
+        )
+    } else {
+        Relay::new(&started.config.transport, &started.config.token, None)
+    };
     let connector = Rc::new(Connector::new(
         FixtureNative {
             block_inspect: stop_during_native,
@@ -410,7 +475,7 @@ async fn transport_flow(stop_during_native: bool) {
         },
         journal,
         Settings {
-            interval: 0.1,
+            interval: if measure { 5.0 } else { 0.1 },
             binding: started.config.binding,
             default_timeout: 1.0,
             clock_scale: 1.0,
@@ -435,13 +500,34 @@ async fn transport_flow(stop_during_native: bool) {
             };
             let bootstrap:SignedMembershipSnapshot=serde_json::from_value(status["bootstrap"].clone()).unwrap();let mut membership=bootstrap.verify_bootstrap(&invitation).unwrap();
             let approval:SignedEnrollment=serde_json::from_value(status["enrollment"].clone()).unwrap();approval.verify(&candidate,&invitation.issuer).unwrap();membership.apply_next(&approval.membership).unwrap();
+            // Being paired, authenticated, and listening for events is not
+            // catalog demand. Let several native heartbeat cycles complete.
+            let _=api(&mobile,"GET","/v2/events?after=0&wait=0",None).await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            assert_eq!(relay.traffic.snapshot()["snapshot"]["calls"],0);
+            assert!(relay.traffic.snapshot()["signals"]["calls"].as_u64().unwrap()>=1);
+            let path=if stop_during_native {"/v2/computers?limit=100"} else {"/v2/computers?limit=100&view=sessions"};
             let catalog=loop {
-                let page=api(&mobile,"GET","/v2/computers?limit=100",None).await;
+                let page=api(&mobile,"GET",path,None).await;
                 if page["computers"].as_array().unwrap().first().is_some_and(|row|row["envelope"].is_object()){break page}
                 tokio::time::sleep(Duration::from_millis(25)).await;
             };
             let row=&catalog["computers"][0];let envelope:EncryptedEnvelope=serde_json::from_value(row["envelope"].clone()).unwrap();
             let sender=membership.authorized_sender(&envelope).unwrap();let plaintext=crypto::open(&phone,sender,&envelope.header,&envelope).unwrap();let computer:Value=serde_json::from_slice(&plaintext).unwrap();
+            if !stop_during_native {
+                assert_eq!(computer["snapshot"]["catalog_sections_v1"],1);
+                assert!(computer["snapshot"].get("mobile_accounts").is_none());
+                let version=row["revision"].as_str().unwrap();
+                let unchanged=api(&mobile,"GET",&format!("{path}&known={version}"),None).await;
+                assert_eq!(unchanged["computers"][0]["unchanged"],true);
+                assert!(unchanged["computers"][0]["envelope"].is_null());
+                let accounts=api(&mobile,"GET","/v2/computers?view=accounts",None).await;
+                let update:EncryptedEnvelope=serde_json::from_value(accounts["computers"][0]["envelope"].clone()).unwrap();
+                let raw=crypto::open(&phone,sender,&update.header,&update).unwrap();
+                let changed:Value=serde_json::from_slice(&raw).unwrap();
+                assert_eq!(changed["snapshot"]["catalog_sections_v1"],5);
+                assert!(changed["snapshot"]["mobile_accounts"].is_object());
+            }
             assert_eq!(computer["id"],MACHINE);assert!(computer["via"].is_null());assert_eq!(computer["snapshot"]["sessions"][0]["name"],SESSION);
             assert!(!serde_json::to_string(&catalog).unwrap().contains(SESSION));
             let request_id=uuid::Uuid::new_v4().to_string();let gateway=membership.members.get(&envelope.header.gateway_id).unwrap();
@@ -476,9 +562,21 @@ async fn transport_flow(stop_during_native: bool) {
             assert_eq!(receipt["request_id"],request_id);assert_eq!(receipt["state"],"completed");assert_eq!(receipt["result"]["private"],PRIVATE);
             assert_eq!(api(&mobile,"POST","/v2/requests",Some(submitted)).await["envelope"],result["envelope"]);
             assert_eq!(connector.native.calls.borrow().iter().filter(|argv|argv.iter().any(|arg|arg=="inspect")).count(),1);
+            if let Some((_,count))=measured {
+                use std::sync::atomic::Ordering::Relaxed;
+                tokio::time::sleep(Duration::from_secs(38)).await;
+                let before=relay.traffic.snapshot();
+                let start=count.load(Relaxed);
+                tokio::time::sleep(Duration::from_secs(75)).await;
+                let bytes=count.load(Relaxed)-start;
+                let after=relay.traffic.snapshot();
+                eprintln!("75s idle: {bytes} HTTP bytes, {} bytes/day projected. Before {before} after {after}",bytes*1152);
+                assert_eq!(before["snapshot"],after["snapshot"]);
+                assert!(bytes>0 && bytes*1152<=10*1024*1024);
+            }
             connector.stopping.set();
         };
-        let (code,())=tokio::time::timeout(Duration::from_secs(30),async{tokio::join!(run,flow)}).await.expect("Encrypted transport must settle within its finite fixture deadline");assert_eq!(code,0);
+        let (code,())=tokio::time::timeout(Duration::from_secs(if measure {165} else {30}),async{tokio::join!(run,flow)}).await.expect("Encrypted transport must settle within its finite fixture deadline");assert_eq!(code,0);
         assert!(connector.native.inspect_finished.get(),"Stop must drain the native call");
         assert_eq!(connector.native.calls.borrow().iter().filter(|argv|argv.iter().any(|arg|arg=="inspect")).count(),1);
         let (id,digest,header)=submitted_identity.into_inner().unwrap();

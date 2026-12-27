@@ -30,6 +30,7 @@ object ProjectParser {
         computers.forEach { computer ->
             val computerId = computer.getString("id")
             val computerName = computer.string("name", "id")
+            if ((computer.optJSONObject("snapshot")?.optInt("catalog_sections_v1", 15) ?: 15) and 3 == 0) return@forEach
             val catalog = catalogs[computerId]
             // An offline peer has no snapshot; Machines already reports it as offline.
             if (computer.optJSONObject("snapshot") == null && !computer.optBoolean("online")) return@forEach
@@ -47,6 +48,8 @@ object ProjectParser {
                 project.optString("tasks_digest").takeIf { taskDigest.matches(it) }?.let {
                     digests.getOrPut(key) { linkedMapOf() }[computerId] = it
                 }
+                // A task-only digest must not replace the project name or folders.
+                if ((computer.optJSONObject("snapshot")?.optInt("catalog_sections_v1", 15) ?: 15) and 1 == 0) return@projectLoop
                 val folders = project.optJSONArray("folders")?.objects().orEmpty().filter { it.optBoolean("local", true) }.map {
                     ProjectFolder(it.string("id"), it.string("name"), it.string("path"), computerId, computerName)
                 }.filter { it.path.isNotBlank() }

@@ -253,7 +253,7 @@ final class SessionNotifications {
             state = page.state
             states[connection.id] = state
             save()
-            if !page.empty { eventsArrived() }
+            if !page.empty && !state.pending.isEmpty { eventsArrived() }
             let needsCatalog = page.full || page.empty || operations >= 9
             if needsCatalog && (state.bootstrap || !state.pending.isEmpty || force || state.settingsGeneration != preferences.generation ||
                                 !state.pendingPosts.isEmpty || state.deliveryNeeded) {

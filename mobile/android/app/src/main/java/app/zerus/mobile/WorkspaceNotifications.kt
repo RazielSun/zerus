@@ -36,10 +36,15 @@ internal object WorkspaceNotifications {
             val scope=scopes[computer to row.string("scope_id")]
             val kind=if(row.string("alert_kind")=="input") "attention" else row.string("alert_kind")
             val mapped=row.string("kind")=="alert" && scope!=null && (kind==scope.kind || kind=="completed" && scope.completedAt!=null)
+            val eventKind = when {
+                mapped -> "alert"
+                row.string("kind") in setOf("snapshot", "request_result") -> "catalog_cursor"
+                else -> "refresh"
+            }
             events.put(JSONObject().put("id",row.getLong("id")).put("computer_id",computer)
                 .put("session",scope?.session ?: "encrypted-workspace-refresh")
                 .put("created_at",if(mapped && kind=="completed") scope?.completedAt else row.getDouble("created_at"))
-                .put("kind",if(mapped) "alert" else "refresh").put("alert_kind",if(mapped) kind else JSONObject.NULL)
+                .put("kind",eventKind).put("alert_kind",if(mapped) kind else JSONObject.NULL)
                 .put("native_reply_id",if(mapped && kind=="completed") scope?.replyId else JSONObject.NULL))
         }
         return JSONObject().put("events",events).put("cursor",page.opt("cursor") ?: page.opt("next_after") ?: after)

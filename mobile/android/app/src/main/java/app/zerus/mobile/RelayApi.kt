@@ -42,6 +42,7 @@ class RelayApi internal constructor(private val client: OkHttpClient = OkHttpCli
     internal val sealEnvelope: (WorkspaceIdentity, WorkspaceDevice, WorkspaceHeader, ByteArray) -> WorkspaceEnvelope =
         { identity, recipient, header, plaintext -> WorkspaceEnvelope.seal(identity, recipient, header, plaintext) }) {
     internal val snapshotSync = SnapshotSync()
+    internal val catalogWire = CatalogWireCache()
     private val resultStream = RelayResultStream(client)
     internal fun closeResultStreams(connectionId: String? = null) = resultStream.close(connectionId)
     suspend fun call(url: String, token: String, path: String, body: JSONObject? = null, delete: Boolean = false,
@@ -94,8 +95,8 @@ class RelayApi internal constructor(private val client: OkHttpClient = OkHttpCli
         return Connection(UUID.randomUUID().toString(), result.string("workspace_name").ifBlank { URI(normalized).host ?: "Workspace" }, normalized, result.getString("device_token"))
     }
     /** Safe on the UI dispatcher: encrypted CPU work and blocking journal access choose their workers. */
-    suspend fun computers(connection: Connection) = RelayReadTiming.read(RelayReadTiming.Operation.Catalog) {
-        if(connection.protocolVersion==2) encryptedComputers(connection) else call(connection.url, connection.token, "/v1/computers")
+    suspend fun computers(connection: Connection, view: String = "sessions", allowPartial: Boolean = false) = RelayReadTiming.read(RelayReadTiming.Operation.Catalog) {
+        if(connection.protocolVersion==2) encryptedComputers(connection, view, allowPartial) else call(connection.url, connection.token, "/v1/computers")
     }
     suspend fun capabilities(connection: Connection) = call(connection.url, connection.token, if(connection.protocolVersion==2) "/v2/capabilities" else "/v1/capabilities").also { value ->
         val stream = value.optJSONObject("encrypted_transport")?.optJSONObject("result_stream")

@@ -36,8 +36,12 @@ flowchart LR
 ```
 
 Both clients initiate outbound connections to one configurable HTTPS origin.
-The computer publishes snapshots and long-polls a command queue. The phone
-reads snapshots and submits typed requests. No inbound port, public SSH access,
+The computer long-polls a command queue. For encrypted workspaces a phone
+[requests catalog sections](../services/mobile/relay/README.md#idle-snapshot-scheduling)
+while reading them. Without a current subscription the gateway sends only
+control traffic, alert changes and requested results. A visible conversation
+uses its own inspection and history reads. The phone keeps its local display
+cache when the network is unavailable. No inbound port, public SSH access,
 VPN enrollment or mobile copy of computer credentials is required.
 
 Nebula remains useful for a private relay address or existing desktop peers.

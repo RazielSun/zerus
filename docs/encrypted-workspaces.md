@@ -92,11 +92,23 @@ gateway normally sends a fresh full row on the first successful refresh after
 30 seconds, even if the listing is unchanged. Each endpoint keeps at most 16
 sources in memory, scoped to the membership, recipient and route.
 
-When all phones appear idle, the relay can provide an optional, short-lived
-[`snapshot_idle_v1` hint](../services/mobile/connector/README.md#idle-phones).
-It affects only publication timing. Idle uploads always carry a complete row
-and never require a patch source. The gateway starts a fresh chain on return.
-The hint grants no authorization and cannot change membership or native state.
+On a [demand-aware relay](../services/mobile/relay/README.md#idle-snapshot-scheduling)
+only an authenticated computer catalog read requests uploads. The gateway
+seals separate responses for the active recipients and stops publishing
+when their 30-second subscriptions expire. A changed selection starts a
+new full frame. Short scheduling hints are checked against the gateway's
+verified roster. They cannot authorize commands or select recipient keys.
+The older [idle hint](../services/mobile/connector/README.md#idle-phones)
+is retained for mixed-version installations.
+
+Android and iOS can show the existing private offline cache immediately.
+Their additional in-memory cache retains at most 24 encrypted envelopes
+and 8 MiB per client, scoped by connection, URL, recipient and membership
+head. An unchanged reference must match a revision offered on that read.
+Reused bytes go through normal authentication, route and expiry checks.
+The encrypted `snapshot.catalog_sections_v1` mask distinguishes omitted
+sections from empty ones. Omitted private data may remain as a last-known
+display, without becoming fresh authorization.
 
 Phones authenticate the envelope before decompression and check the resulting
 hash and routing fields before admitting the row. The compressed data,

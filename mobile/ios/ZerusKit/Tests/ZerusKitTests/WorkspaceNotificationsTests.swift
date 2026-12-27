@@ -5,6 +5,18 @@ import XCTest
 final class WorkspaceNotificationsTests: XCTestCase {
     private let computer = "22222222-2222-4222-8222-222222222222"
     private let connection = Connection(id: "protected", label: "Fixture", url: "https://relay.example", token: "synthetic", protocolVersion: 2)
+    func testPassivePublicationAdvancesCursorWithoutTriggeringAnotherCatalog() throws {
+        func ingest(_ kind: String) throws -> NotificationState {
+            let input: JSONObject = ["events": .array([.object(["id": 1, "computer_id": .string(computer), "kind": .string(kind), "created_at": 1000])])]
+            let page = try WorkspaceNotifications.events(connection, records: [], page: input, after: 0, now: 1000)
+            return try NotificationPolicy.ingest(NotificationState(bootstrap: false), NotificationCatalogParser.events(page)).state
+        }
+        XCTAssertEqual(try ingest("snapshot").cursor, 1)
+        XCTAssertTrue(try ingest("snapshot").pending.isEmpty)
+        XCTAssertTrue(try ingest("request_result").pending.isEmpty)
+        XCTAssertEqual(try ingest("alert_clear").pending.first?.kind, "refresh")
+    }
+
     private func session() -> JSONObject {
         ["name": "provider/fixture/session", "run_id": "run", "conversation_id": "conversation", "state": "running", "process_state": "running",
          "activity": "idle", "phase": "input", "relay_scope_id": "opaque-scope", "attention_signature": .string(String(repeating: "a", count: 64))]

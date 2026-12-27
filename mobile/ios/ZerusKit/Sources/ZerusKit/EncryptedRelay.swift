@@ -103,19 +103,35 @@ extension RelayClient {
         }
     }
 
-    func encryptedComputers(_ connection: Connection) async throws -> JSONObject {
+    func encryptedComputers(_ connection: Connection, view: String = "sessions", allowPartial: Bool = false) async throws -> JSONObject {
         let state = try await synchronizeWorkspace(connection), membership = try state.active(), journal = try journal()
+        guard ["sessions", "projects", "accounts", "machines", "tasks", "all"].contains(view) else { throw ZerusError.invalid("Unknown catalog view.") }
+        let scope = CatalogWireCache.Scope(connection: connection.id, url: connection.url, device: state.identity.device.deviceId, head: membership.head)
+        let offered = catalogWire.offer(scope)
+        let path = "/v2/computers?limit=100&view=\(view)" + (offered.isEmpty ? "" : "&known=" + offered.keys.sorted().joined(separator: ","))
+        var waiting = false
         var repairAvailable = true
         var candidates: [WorkspaceCatalogCandidate] = [], unavailable = Set<String>(), seen = Set<String>(), after = "", pages = 0, privateBytes = 0
         while true {
             pages += 1; guard pages <= 41 else { throw ZerusError(.limit, "The workspace computer catalog exceeds its safety limit.") }
             let escaped = after.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? ""
-            let page = try await call(connection.url, token: connection.token, path: "/v2/computers?limit=100" + (after.isEmpty ? "" : "&after=\(escaped)"))
+            let page = try await call(connection.url, token: connection.token, path: path + (after.isEmpty ? "" : "&after=\(escaped)"))
+            waiting = waiting || page.bool("pending")
+            guard allowPartial || !waiting else { throw ZerusError.invalid("Waiting for a fresh computer report.") }
             guard let rows = page["computers"]?.array, rows.count <= 100 else { throw ZerusError.invalid("Invalid encrypted computer catalog.") }
             for raw in rows {
                 guard let row = raw.object else { throw ZerusError.invalid("Invalid encrypted computer row.") }
-                if row["envelope"]?.isNull == true { continue }
-                let envelope = try WorkspaceEnvelope.parse(row["envelope"]?.object ?? JSONObject()), h = envelope.header
+                if row.bool("pending") {
+                    // A pending hint may preserve previously authenticated
+                    // display data. It cannot grant an actionable route.
+                    let id = row.string("computer_id")
+                    if let prior = state.routes[id], prior.gatewayId == row.string("gateway_id"), prior.routeId == row.string("route_id"),
+                       membership.members[prior.gatewayId]?.role == "computer" { unavailable.insert(id) }
+                    guard unavailable.count <= 4096 else { throw ZerusError.invalid("Too many pending computers.") }
+                    continue
+                }
+                guard let sealedRow = try catalogWire.resolve(row, offered: offered) else { continue }
+                let envelope = try WorkspaceEnvelope.parse(sealedRow), h = envelope.header
                 let computer = try WorkspaceProtocol.string(row, "computer_id"), gateway = try WorkspaceProtocol.string(row, "gateway_id")
                 guard h.kind == "snapshot", h.operationClass == "read", h.workspaceId == membership.workspaceId, h.gatewayId == gateway,
                       h.senderDeviceId == gateway, h.routeId == row.string("route_id"), h.recipientDeviceId == state.identity.device.deviceId else { throw ZerusError.mismatch("Computer snapshot has a different route or identity.") }
@@ -163,6 +179,7 @@ extension RelayClient {
                     continue
                 }
                 privateRow["online"] = .bool(row.bool("online"))
+                if !row.bool("unchanged") { try catalogWire.remember(scope, revision: row.string("revision"), envelope: sealedRow) }
                 candidates.append(WorkspaceCatalogCandidate(computer: computer, row: privateRow, route: route, expiresAt: h.expiresAt))
                 guard candidates.count <= 4100 else { throw ZerusError(.limit, "The workspace computer catalog exceeds its safety limit.") }
             }
@@ -184,6 +201,7 @@ extension RelayClient {
                 routes[computer] = candidate.route; records[computer] = candidate.row
             }
         }
+        guard !waiting || !records.isEmpty else { throw ZerusError.invalid("Waiting for a fresh computer report.") }
         var next = latest; next.routes = routes; try journal.update(connection, expected: latest, next: next)
         return ["computers": .array(records.keys.sorted().map { .object(records[$0]!) }), "unavailable_computers": .array(unavailable.subtracting(records.keys).sorted().map(JSON.string))]
     }
@@ -273,7 +291,7 @@ extension RelayClient {
         guard after >= 0, (0...25).contains(wait) else { throw ZerusError.invalid("Invalid event cursor.") }
         let page = try await call(connection.url, token: connection.token, path: "/v2/events?after=\(after)&wait=\(wait)")
         guard let raw = page["events"]?.array, raw.count <= 100 else { throw ZerusError.invalid("Invalid encrypted event page.") }
-        let records = raw.isEmpty ? [] : try await encryptedComputers(connection).objects("computers")
+        let records = raw.contains { $0.object?.string("kind") == "alert" } ? try await encryptedComputers(connection).objects("computers") : []
         return try WorkspaceNotifications.events(connection, records: records, page: page, after: after, now: Date().timeIntervalSince1970)
     }
 
@@ -285,18 +303,24 @@ public enum WorkspaceCatalogCache {
     public static func preserve(_ connection: Connection, response: JSONObject, fresh: SessionCatalog, sessions: [Session], machines: [Machine], projects: [ProjectSummary], accounts: [AccountCatalog]) -> SessionCatalog {
         guard connection.protocolVersion == 2 else { return fresh }
         let unavailable = Set(response.strings("unavailable_computers")).subtracting(fresh.machines.map(\.id))
-        let oldSessions = sessions.filter { $0.target.connectionId == connection.id && unavailable.contains($0.target.computerId) }.map { row in
+        var parts = [String: Int]()
+        for row in response.objects("computers") {
+            parts[row.string("id")] = row.object("snapshot")?.int("catalog_sections_v1", default: 15) ?? 15
+        }
+        func missing(_ id: String, _ section: Int) -> Bool { (parts[id] ?? 15) & section == 0 }
+        func retainProject(_ id: String) -> Bool { unavailable.contains(id) || missing(id, 1) || missing(id, 2) }
+        let oldSessions = sessions.filter { $0.target.connectionId == connection.id && (unavailable.contains($0.target.computerId) || missing($0.target.computerId, 1)) }.map { row in
             var copy = row; copy.raw["last_known"] = true; return copy
         }
         let oldMachines = machines.filter { $0.connectionId == connection.id && unavailable.contains($0.id) }.map { row in
             var copy = row; copy.online = false; copy.lastKnown = true; return copy
         }
-        let oldAccounts = accounts.filter { $0.key.connectionId == connection.id && unavailable.contains($0.key.computerId) }.map { row in
+        let oldAccounts = accounts.filter { $0.key.connectionId == connection.id && (unavailable.contains($0.key.computerId) || missing($0.key.computerId, 4)) }.map { row in
             var copy = row; copy.available = false; copy.online = false; copy.stale = true; return copy
         }
         var merged = fresh.projects.projects, positions = Dictionary(uniqueKeysWithValues: fresh.projects.projects.enumerated().map { ($0.element.key, $0.offset) })
         for project in projects where project.key.connectionId == connection.id {
-            let folders = project.folders.filter { unavailable.contains($0.computerId) }, computers = project.computerOrder.filter(unavailable.contains)
+            let folders = project.folders.filter { retainProject($0.computerId) }, computers = project.computerOrder.filter(retainProject)
             if folders.isEmpty && computers.isEmpty { continue }
             if let position = positions[project.key] {
                 var current = merged[position]
@@ -304,12 +328,12 @@ public enum WorkspaceCatalogCache {
                 for id in computers { current.addComputer(id, project.computers[id]!) }
                 current.stale = true; merged[position] = current
             } else {
-                var copy = project; copy.folders = folders; copy.computers = project.computers.filter { unavailable.contains($0.key) }; copy.computerOrder = computers; copy.stale = true
+                var copy = project; copy.folders = folders; copy.computers = project.computers.filter { retainProject($0.key) }; copy.computerOrder = computers; copy.stale = true
                 positions[project.key] = merged.count; merged.append(copy)
             }
         }
         var result = fresh
-        result.machines += oldMachines; result.accounts += oldAccounts
+        result.machines += oldMachines; result.accounts = fresh.accounts.filter { !missing($0.key.computerId, 4) } + oldAccounts
         result.projects.projects = merged; result.projects.sessions += oldSessions
         return result
     }

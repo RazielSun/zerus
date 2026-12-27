@@ -233,6 +233,7 @@ async fn augmented(
         )),
         machine: RefCell::new(Some(machine.into())),
         published: RefCell::default(),
+        catalog: Default::default(),
         snapshot_acks: RefCell::default(),
         snapshot_sync: RefCell::default(),
         inventory: RefCell::default(),

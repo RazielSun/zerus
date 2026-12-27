@@ -21,6 +21,7 @@ use zerus_mobile_crypto::{
 };
 use zerus_relay::alerts;
 
+pub(crate) mod catalog;
 mod chat_sync;
 mod inventory;
 mod publication;
@@ -144,6 +145,17 @@ fn accepted_read_cache(
         && envelope.verify_sender(me).is_ok()
 }
 
+struct CatalogGroup<'a> {
+    profile: &'a Profile,
+    machine: &'a str,
+    route: &'a str,
+    opted_in: bool,
+    tier_signals: &'a [bool],
+    idle_key: &'a Option<String>,
+    mask: u8,
+    recipients: Vec<String>,
+}
+
 struct Engine<'a, N: Native> {
     connector: &'a Rc<Connector<N>>,
     relay: &'a Relay,
@@ -151,6 +163,7 @@ struct Engine<'a, N: Native> {
     profile: RefCell<Rc<Profile>>,
     machine: RefCell<Option<String>>,
     published: RefCell<HashSet<String>>,
+    catalog: catalog::Catalog,
     snapshot_acks: RefCell<publication::Acknowledgements>,
     snapshot_sync: RefCell<snapshot_sync::Snapshots>,
     inventory: RefCell<Option<inventory::Retained>>,
@@ -286,7 +299,8 @@ impl<N: Native + 'static> Engine<'_, N> {
     async fn refresh(&self) -> Result<Rc<Profile>> {
         let _local = self.authorization.lock().await;
         let started = crate::now() as u64;
-        let (next, idle) =
+        let stamp = catalog::Stamp::new();
+        let (next, hints) =
             match workspace::refresh_for_publication(self.private_dir, self.relay).await {
                 Ok(profile) => profile,
                 Err(_) => {
@@ -310,7 +324,9 @@ impl<N: Native + 'static> Engine<'_, N> {
         drop(old);
         self.snapshot_acks
             .borrow_mut()
-            .activity(&next.membership.head, idle, started);
+            .activity(&next.membership.head, hints.idle, started);
+        let changed = self.catalog.update(stamp, &next.membership.head, hints);
+        self.snapshot_sync.borrow_mut().restart_readers(&changed);
         let next = Rc::new(next);
         *self.profile.borrow_mut() = next.clone();
         Ok(next)
@@ -486,24 +502,10 @@ impl<N: Native + 'static> Engine<'_, N> {
             &mut snapshot,
             local && self.native_edits_slot && self.connector.flags.get().task_admitted_edit,
         );
-        let row = json!({"id":machine,"machine_id":machine,"name":name,"host":snapshot["host"],"online":true,"snapshot":snapshot,"via":via,"encrypted_transport":{"gateway_id":profile.identity.device.device_id,"route_id":route,"machine_id":machine}});
-        let plain = encoded(&row)?;
-        // The opt-in accounting control stops here, before storing or sending a snapshot.
-        // Production builds contain neither this seam nor its input reader.
-        #[cfg(all(test, unix))]
-        if tests::capture_accounting_plaintext(&plain) {
-            return Err(Failure::Retry);
-        }
-        let delivery = alerts::Delivery::from_snapshot(&row["snapshot"])
+        let delivery = alerts::Delivery::from_snapshot(&snapshot)
             .unwrap_or(alerts::Delivery::DEFAULT)
             .name();
-        let mut snapshot = inventory::Snapshot::fit(row, plain, opted_in, &tier_signals)?;
-        let mut retained = snapshot.retained.take();
-        if local && snapshot.for_reader(false).is_some() {
-            *self.inventory.borrow_mut() = retained.take();
-        }
         let now = crate::now() as u64;
-        let bucket = now / 300;
         let idle_key = if self
             .snapshot_acks
             .borrow()
@@ -513,13 +515,112 @@ impl<N: Native + 'static> Engine<'_, N> {
         } else {
             None
         };
-        let recipients: Vec<String> = profile
+        let mut groups = std::collections::BTreeMap::<u8, Vec<String>>::new();
+        for phone in profile
             .membership
             .members
             .values()
             .filter(|d| d.role == Role::Phone)
-            .map(|d| d.device_id.clone())
-            .collect();
+        {
+            if let Some((mask, _)) = self
+                .catalog
+                .reader(&profile.membership.head, &phone.device_id)
+            {
+                groups
+                    .entry(mask)
+                    .or_default()
+                    .push(phone.device_id.clone());
+            }
+        }
+        // Never encode, seal, journal or post a catalog without a reader.
+        // Prepare just one projection at a time even with many phones.
+        let mut original = Some(snapshot);
+        let count = groups.len();
+        for (index, (mask, recipients)) in groups.into_iter().enumerate() {
+            let listing = if index + 1 == count {
+                original.take().unwrap()
+            } else {
+                original.as_ref().unwrap().clone()
+            };
+            let mut row = json!({"id":machine,"machine_id":machine,"name":name,"host":listing["host"],"online":true,"via":via,"encrypted_transport":{"gateway_id":profile.identity.device.device_id,"route_id":route,"machine_id":machine}});
+            row["snapshot"] = listing;
+            catalog::project(&mut row, mask);
+            let plain = encoded(&row)?;
+            #[cfg(all(test, unix))]
+            if tests::capture_accounting_plaintext(&plain) {
+                return Err(Failure::Retry);
+            }
+            let group = CatalogGroup {
+                profile,
+                machine,
+                route,
+                opted_in,
+                tier_signals: &tier_signals,
+                idle_key: &idle_key,
+                mask,
+                recipients,
+            };
+            self.send_group(group, row, plain).await?;
+        }
+        self.published.borrow_mut().insert(route.to_owned());
+        // A complete active set also withdraws vanished/archived scopes. Never
+        // advertise a truncated set as complete or retain an unbounded cache.
+        if signals_overflow {
+            return Err(Failure::Retry);
+        }
+        let key = publication::idle_digest(machine, name, delivery, &signals)?;
+        let key = format!(
+            "{key}/{}:{}",
+            presence.is_null(),
+            presence["locked"] == true
+        );
+        if self.catalog.due(route, &key) {
+            let mut body = json!({"presence":presence,"delivery":delivery,"complete_route":route});
+            if self.catalog.unchanged(route, &key) {
+                body["presence_only"] = json!(true);
+                body["signals"] = json!([]);
+            } else {
+                body["signals"] = Value::Array(signals);
+            }
+            if local && self.catalog.supported() {
+                body["local_computer_id"] = json!(machine);
+            }
+            call(
+                self.relay,
+                Method::POST,
+                "/v2/node/signals",
+                Some(encoded(&body)?),
+                MAX_SMALL,
+            )
+            .await?;
+            self.catalog.sent(route, key);
+        }
+        Ok(())
+    }
+    async fn send_group(&self, group: CatalogGroup<'_>, row: Value, plain: Vec<u8>) -> Result<()> {
+        let CatalogGroup {
+            profile,
+            machine,
+            route,
+            opted_in,
+            tier_signals,
+            idle_key,
+            mask,
+            recipients,
+        } = group;
+        let local = route == profile.identity.device.device_id;
+        let now = crate::now() as u64;
+        let bucket = now / 300;
+        let mut snapshot = inventory::Snapshot::fit(
+            row,
+            plain,
+            opted_in && mask & catalog::SESSIONS != 0,
+            tier_signals,
+        )?;
+        let mut retained = snapshot.retained.take();
+        if local && mask & catalog::SESSIONS != 0 && snapshot.for_reader(false).is_some() {
+            *self.inventory.borrow_mut() = retained.take();
+        }
         let mut delivered = false;
         for recipient_id in recipients {
             let (_local, _authorization, current) = self.authorized_profile().await?;
@@ -531,6 +632,14 @@ impl<N: Native + 'static> Engine<'_, N> {
             else {
                 continue;
             };
+            let Some((current_mask, generation)) =
+                self.catalog.reader(&current.membership.head, &recipient_id)
+            else {
+                continue;
+            };
+            if current_mask != mask {
+                continue;
+            }
             let opt_in_until = if opted_in {
                 self.inventory_reader_until(&current, recipient, crate::now() as u64)?
             } else {
@@ -559,6 +668,8 @@ impl<N: Native + 'static> Engine<'_, N> {
             let idle = quiet.is_some();
             let change = zerus_relay::json::digest(encoded(&(
                 sync,
+                mask,
+                &generation,
                 idle,
                 quiet.unwrap_or(&snapshot.listing_digest),
                 &current.membership.head,
@@ -630,7 +741,17 @@ impl<N: Native + 'static> Engine<'_, N> {
                 text
             };
             // Avoid an extra full ciphertext clone while framing the object.
-            let mut body = encoded(&json!({"computer_id":machine}))?;
+            let mut metadata = json!({"computer_id":machine});
+            if let Some(token) = &generation {
+                // A large listing can outlive its lease while being encoded.
+                if self.catalog.reader(&current.membership.head, &recipient_id)
+                    != Some((mask, generation.clone()))
+                {
+                    continue;
+                }
+                metadata["catalog_generation"] = json!(token);
+            }
+            let mut body = encoded(&metadata)?;
             body.pop();
             body.extend_from_slice(b",\"envelope\":");
             body.extend_from_slice(envelope.as_bytes());
@@ -669,13 +790,6 @@ impl<N: Native + 'static> Engine<'_, N> {
         if !delivered && snapshot.for_reader(false).is_none() {
             return Err(Failure::Retry);
         }
-        self.published.borrow_mut().insert(route.to_owned());
-        // A complete active set also withdraws vanished/archived scopes. Never
-        // advertise a truncated set as complete or retain an unbounded cache.
-        if signals_overflow {
-            return Err(Failure::Retry);
-        }
-        call(self.relay,Method::POST,"/v2/node/signals",Some(encoded(&json!({"presence":presence,"delivery":delivery,"complete_route":route,"signals":signals}))?),MAX_SMALL).await?;
         Ok(())
     }
     async fn observe_local(&self, machine: &str) -> Result<Value> {
@@ -685,7 +799,8 @@ impl<N: Native + 'static> Engine<'_, N> {
             .then_some(inventory::RETAINED_BYTES);
         Connector::<N>::encrypted_guarded(
             machine.to_owned(),
-            self.connector.snapshot_with_output_limit(limit),
+            self.connector
+                .snapshot_sections(limit, self.catalog.sections()),
         )
         .await
         .map_err(|_| Failure::Retry)
@@ -707,10 +822,20 @@ impl<N: Native + 'static> Engine<'_, N> {
     }
 
     async fn local_heartbeat(&self) -> Result<String> {
-        let profile = self.refresh().await?;
+        let profile = if self.catalog.cached_empty() {
+            self.profile.borrow().clone()
+        } else {
+            self.refresh().await?
+        };
+        let requested = self.catalog.sections();
         let (machine, snapshot) = self.local_observation().await?;
+        // Never label data observed before a tab opened as its response.
+        // The schedule change already queued the next observation.
+        if self.catalog.sections() & !requested != 0 {
+            return Ok(machine);
+        }
         let presence = self.connector.state.borrow().presence.clone();
-        // The relay binds and refreshes the local route on snapshot POST.
+        // The control heartbeat binds the local route before the first read.
         // Never send a local-only manifest: omissions withdraw peer routes.
         self.snapshot(
             &profile,
@@ -736,7 +861,8 @@ impl<N: Native + 'static> Engine<'_, N> {
         let Some(context) = fleet.contexts.borrow().get(&id).cloned() else {
             return Ok(None);
         };
-        let Ok(snapshot) = context.snapshot().await else {
+        let requested = self.catalog.sections();
+        let Ok(snapshot) = context.snapshot_sections(None, requested).await else {
             return Ok(None);
         };
         let presence = context.state.borrow().presence.clone();
@@ -745,6 +871,9 @@ impl<N: Native + 'static> Engine<'_, N> {
         let _upload = uploads.lock().await;
         if fleet.routes.borrow().get(&id) != Some(&route) {
             return Ok(None);
+        }
+        if self.catalog.sections() & !requested != 0 {
+            return Ok(Some(id));
         }
         let profile = self.profile.borrow().clone();
         self.snapshot(
@@ -772,14 +901,21 @@ impl<N: Native + 'static> Engine<'_, N> {
                     .map(|r| json!({"route_id":r.route_id,"computer_id":r.machine_id})),
             );
         }
-        call(
-            self.relay,
-            Method::POST,
-            "/v2/node/routes",
-            Some(encoded(&json!({"routes":manifest}))?),
-            MAX_SMALL,
-        )
-        .await?;
+        let body = encoded(&json!({"routes":manifest}))?;
+        let key = zerus_relay::json::digest(&body);
+        // Each route refreshes its own presence. An unchanged manifest can
+        // stay at the relay until a route appears, changes or is withdrawn.
+        if !self.catalog.unchanged("manifest", &key) {
+            call(
+                self.relay,
+                Method::POST,
+                "/v2/node/routes",
+                Some(body),
+                MAX_SMALL,
+            )
+            .await?;
+            self.catalog.sent("manifest", key);
+        }
         let mut current = HashSet::from([gateway]);
         if let Some(fleet) = &self.connector.fleet {
             let routes: Vec<_> = fleet
@@ -816,6 +952,7 @@ impl<N: Native + 'static> Engine<'_, N> {
             )
             .await?;
             self.published.borrow_mut().remove(&route);
+            self.catalog.invalidate();
         }
         // A local update can have admitted a new phone during discovery.
         // Do not prune an in-flight local publication or use the old membership.
@@ -843,6 +980,7 @@ impl<N: Native + 'static> Engine<'_, N> {
             Err(Failure::Fatal(e)) => Err(Failure::Fatal(e)),
             Err(Failure::Retry | Failure::CachePressure) => {
                 self.snapshot_acks.take();
+                self.catalog.invalidate();
                 runtime::log(
                     "WARNING",
                     "Encrypted workspace refresh is unavailable; private transport remains closed",
@@ -858,7 +996,11 @@ impl<N: Native + 'static> Engine<'_, N> {
             loop {
                 let machine = self.heartbeat_result(self.local_heartbeat().await)?;
                 ready.send_replace(machine);
-                tokio::time::sleep(interval).await;
+                let _ = future::select(
+                    Box::pin(tokio::time::sleep(interval)),
+                    Box::pin(self.catalog.wake.notified()),
+                )
+                .await;
             }
         };
         let peers = async {
@@ -1289,17 +1431,17 @@ impl<N: Native + 'static> Engine<'_, N> {
         let mut delay = 1;
         loop {
             let iteration = async {
-                let profile = self.refresh().await?;
+                let profile = if self.catalog.cached_empty() {
+                    self.profile.borrow().clone()
+                } else {
+                    self.refresh().await?
+                };
                 self.flush(&profile).await?;
+                let probe = self.catalog.supported();
+                let path = self.catalog.poll_path();
                 let Some(batch) = runtime::until_stopped(
                     &self.connector.stopping,
-                    call(
-                        self.relay,
-                        Method::GET,
-                        "/v2/node/requests?wait=25",
-                        None,
-                        MAX_POLL,
-                    ),
+                    call(self.relay, Method::GET, &path, None, MAX_POLL),
                 )
                 .await
                 else {
@@ -1313,6 +1455,9 @@ impl<N: Native + 'static> Engine<'_, N> {
                     return Err(Failure::Retry);
                 }
                 let received = !rows.is_empty();
+                if !received && probe && batch["catalog"] != true {
+                    return Ok(false);
+                }
                 let deadline = tokio::time::Instant::now() + CLAIM_AUTHORIZATION_WAIT;
                 let profile = self.refresh_claimed(deadline).await?;
                 for row in rows {
@@ -1390,6 +1535,7 @@ pub async fn run<N: Native + 'static>(
         profile: RefCell::new(Rc::new(profile)),
         machine: RefCell::new(None),
         published: RefCell::default(),
+        catalog: Default::default(),
         snapshot_acks: RefCell::default(),
         snapshot_sync: RefCell::default(),
         inventory: RefCell::default(),
@@ -1772,6 +1918,7 @@ mod tests {
                 profile: RefCell::new(Rc::new(workspace::load_active(&self.private_dir).unwrap())),
                 machine: RefCell::new(Some(MACHINE.into())),
                 published: RefCell::default(),
+                catalog: Default::default(),
                 snapshot_acks: RefCell::default(),
                 snapshot_sync: RefCell::default(),
                 inventory: RefCell::default(),

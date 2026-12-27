@@ -229,7 +229,7 @@ final class TasksModel {
             var seen: [Machine] = []
             for connection in original {
                 // That connection syncs once it answers again.
-                guard let computers = try? await app.client.computers(connection) else { continue }
+                guard let computers = try? await app.client.computers(connection, view: "tasks") else { continue }
                 if Task.isCancelled { return }
                 let catalog = await Task.detached { SessionCatalogParser.parse(connection, computers.objects("computers")) }.value
                 fresh.merge(catalog.projects.taskDigests) { $1 }

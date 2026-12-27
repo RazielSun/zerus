@@ -89,6 +89,18 @@ impl Snapshots {
         )
     }
 
+    // A cold subscription or a change of sections starts with a
+    // self-contained frame, even when the previous base is still young.
+    pub fn restart_readers(&mut self, readers: &HashSet<String>) {
+        if !readers.is_empty() {
+            self.bases.retain(|slot, _| {
+                !slot
+                    .split_once('/')
+                    .is_some_and(|(_, id)| readers.contains(id))
+            });
+        }
+    }
+
     pub fn retain(&mut self, slots: &HashSet<String>) {
         self.bases.retain(|slot, _| slots.contains(slot));
     }
