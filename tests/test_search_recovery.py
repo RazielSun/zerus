@@ -14,6 +14,25 @@ import uuid
 HGS = Path(os.environ.get('HGS_TEST_BIN', Path(__file__).resolve().parents[1] / 'target/debug/hgs')).resolve()
 
 class SearchRecovery(unittest.TestCase):
+    def wait_for_worker(self, state):
+        # SQLite commits precede the final atomic report. Keep the fixture alive
+        # through publication, ignoring any earlier synchronous preparation.
+        index = state / 'content-search-v1'
+        attempt = index / 'worker-attempt.json'
+        launched = json.loads(attempt.read_text())['at'] if attempt.exists() else 0
+        until = time.monotonic() + 5
+        report = None
+        while time.monotonic() < until:
+            try:
+                report = json.loads((index / 'worker.json').read_text())
+            except FileNotFoundError:
+                pass
+            if report and report['started'] >= launched and report['state'] != 'running':
+                self.assertEqual(report['state'], 'complete', report)
+                return
+            time.sleep(.02)
+        self.fail(f'worker launched at {launched} did not finish publishing: {report}')
+
     def test_indexed_reply_reuses_prepared_large_metadata_with_its_index_open(self):
         with tempfile.TemporaryDirectory(prefix='hgs-search-large-') as temporary:
             root=Path(temporary);state=root/'sessions';state.mkdir(mode=0o700)
@@ -46,6 +65,7 @@ class SearchRecovery(unittest.TestCase):
             self.assertEqual(len({hit['message_id'] for hit in indexed['results']+indexed['fallback']['results']}),1,json.dumps(indexed))
             self.assertTrue(indexed['fallback']['discovery']['complete'])
             self.assertEqual(indexed['fallback']['discovery']['metadata_io'],0)
+            self.wait_for_worker(state)
 
     def test_one_request_survives_a_temporary_index_writer(self):
         with tempfile.TemporaryDirectory(prefix='hgs-search-busy-') as temporary:
@@ -79,12 +99,14 @@ class SearchRecovery(unittest.TestCase):
                     with closing(sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=.1)) as db:
                         last=db.execute('SELECT paths,pending FROM catalog_totals WHERE id=1').fetchone()
                         if last==(1,0) and db.execute('SELECT messages FROM totals WHERE id=1').fetchone()[0]==1:
-                            return
+                            break
                 except sqlite3.OperationalError as error:
                     if getattr(error, 'sqlite_errorcode', 0) & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                         raise
                 time.sleep(.05)
-            self.fail(f'temporary contention abandoned the only requested campaign: {last}; {stdout}')
+            else:
+                self.fail(f'temporary contention abandoned the only requested campaign: {last}; {stdout}')
+            self.wait_for_worker(state)
 
     def test_one_search_finishes_its_pending_catalog_without_more_search_requests(self):
         with tempfile.TemporaryDirectory(prefix='hgs-search-recovery-') as temporary:
@@ -121,11 +143,13 @@ class SearchRecovery(unittest.TestCase):
                         known=db.execute('SELECT COUNT(*) FROM catalog_queue WHERE identity IS NULL').fetchone()[0]
                         messages=db.execute('SELECT messages FROM totals WHERE id=1').fetchone()[0]
                         if last==(800,0) and known==0 and messages==800:
-                            return
+                            break
                 except sqlite3.Error:
                     pass
                 time.sleep(.1)
-            self.fail(f'one foreground request abandoned its pending catalog: {last}')
+            else:
+                self.fail(f'one foreground request abandoned its pending catalog: {last}')
+            self.wait_for_worker(state)
 
 if __name__=='__main__':
     unittest.main()
