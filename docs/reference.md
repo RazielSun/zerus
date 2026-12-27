@@ -2087,9 +2087,11 @@ The trash button asks before deleting. Keeping the draft cancels the send.
 This device's setting applies from the next recording. A single recording
 can send automatically. Type, attach a file or record another clip
 to keep the recordings in the editor and stop the countdown. Combine up to
-five recordings of two minutes each with text and files. **Send** or Enter
-sends the whole draft together once all transcripts are ready. The original
-WAV files count towards the message attachment limit. Capture
+five audio recordings of two minutes each or one video with text and files.
+The video button shows the duration and opens a player for review.
+**Send** or Enter sends the whole draft together once all transcripts are ready.
+The original WAV files or MP4 go to the agent as attachments and count
+towards the message attachment limit. Capture
 opens the local microphone without waiting for speech computers or providers.
 Desktop checks the saved speech service first. For automatic voice messages,
 the exact saved service and revision can be confirmed during the three-second
@@ -2117,7 +2119,7 @@ until an explicit Send.
 After granting microphone permission, press again to start recording.
 The preview lists speech profiles reachable from the conversation computer. Explicit Send
 stores the original there, starts recognition and delivers recognized text to
-the pinned agent conversation. Video is limited to 60 seconds and 10 MiB. Its MP4 and extracted WAV share one
+the pinned agent conversation. Video is limited to 60 seconds and 10 MiB. For standalone video, the MP4 and extracted WAV share one
 message identity; the agent receives recognized speech. A tap starts circular
 video playback. One history card retains the playable original,
 expandable transcript and processing or delivery errors across devices. Its

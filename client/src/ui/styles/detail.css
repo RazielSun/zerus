@@ -1120,13 +1120,23 @@ dialog.session-file { width: min(520px, calc(100vw - 32px)); max-width: calc(100
   .cmp-settings-defaults-text { min-width: 0; overflow-wrap: anywhere; }
 }
 
-/* .9.38: Qt-only recording preview, between the mockup toolbar and editor. */
-.cmp-voice-panel { position: absolute; z-index: 10; inset-inline-end: 0; bottom: calc(100% + 8px); width: min(460px, 100%); pointer-events: none; }
-.cmp-voice-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; font-size: var(--fs-sm);
-  border: 1px solid var(--z-color-border); border-radius: var(--z-radius-lg); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); pointer-events: auto; }
-.cmp-voice-preview > .field { flex: 1; min-width: 140px; width: auto; font-size: var(--fs-sm); }
-.cmp-voice-round { width: 200px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; margin: 6px 0 6px auto; background: var(--z-color-tile); pointer-events: auto; }
-.cmp-voice-round > img, .cmp-voice-round > video { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* The camera floats only during capture. Saved video shares the recording popover. */
+.cmp-voice-panel { position: absolute; z-index: 10; inset-inline-end: 0; bottom: calc(100% + 8px); width: min(200px, 35vh, 100%); pointer-events: none; }
+.cmp-voice-round, .cmp-video-screen { aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: var(--z-color-tile); }
+.cmp-voice-round { box-shadow: 0 0 0 2px var(--z-color-accent), var(--z-shadow-popover); }
+.cmp-voice-round > img, .cmp-video-screen > video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tchip.cmp-video-chip { justify-content: center; gap: 5px; }
+.composer.compact .tchip.cmp-video-chip { width: 64px; }
+.cmp-video-player { display: grid; gap: 8px; padding: 3px; min-width: 0; }
+.cmp-video-screen { position: relative; width: min(200px, 34vh, 100%); margin: auto; padding: 0; border: 0; cursor: pointer; }
+.cmp-video-screen > video { position: absolute; inset: 0; }
+.cmp-video-screen > span { display: grid; place-items: center; position: absolute; inset: 0; margin: auto;
+  width: 44px; height: 44px; border-radius: 50%; color: white; background: rgb(0 0 0 / 55%); }
+.cmp-video-screen[aria-pressed=true]:not(:hover):not(:focus-visible) > span { opacity: 0; }
+.cmp-video-player [role=alert] { color: var(--z-color-warn); text-align: center; font-size: var(--fs-sm); }
+.cmp-video-player .recording-line { gap: 10px; padding: 3px 4px 3px 10px; background: var(--z-color-tile); border-radius: var(--z-radius-md); }
+.cmp-video-player input[type=range] { flex: 1; min-width: 0; height: 28px; margin: 0; accent-color: var(--z-color-accent); }
+.cmp-video-player .vm-trash { width: 32px; height: 32px; }
 
 /* The mockup round player keeps its geometry while real frames decode. */
 .vm-poster .vm-frames.real { inset: 0; animation: none; will-change: auto; background: none; }

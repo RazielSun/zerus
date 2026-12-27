@@ -1,4 +1,4 @@
-//! Ordered audio attachments. Only a live, explicit Send owns a continuation.
+//! Ordered audio clips or a single round video. Only a live, explicit Send owns a continuation.
 //! A saved speech job without a transcript can only be queried by ID.
 use super::*;
 
@@ -62,7 +62,7 @@ impl VoiceComposer {
     }
 
     pub(super) fn clips(&self) -> Vec<ClipView> {
-        if self.capture_video || self.target.draft_only {
+        if self.target.draft_only {
             return vec![];
         }
         let mut clips: Vec<_> = self
@@ -83,7 +83,6 @@ impl VoiceComposer {
 
     pub(super) fn combined(&self) -> bool {
         !self.target.draft_only
-            && !self.capture_video
             && (self.current.draft_revision.is_some()
                 || !self.mix.earlier.is_empty()
                 || !self.transcript.is_empty()
@@ -152,7 +151,7 @@ impl VoiceComposer {
         form: &mut Map<String, Value>,
         attachments: &mut Vec<Attachment>,
     ) {
-        if self.capture_video || self.target.draft_only {
+        if self.target.draft_only {
             return;
         }
         if !self.mix.jobs.is_empty() {
@@ -161,7 +160,7 @@ impl VoiceComposer {
         if self.mix.handed {
             form.insert("combined_handoff".into(), json!(true));
         }
-        if self.mix.earlier.is_empty() {
+        if self.capture_video || self.mix.earlier.is_empty() {
             return;
         }
         let mut meta = vec![];
@@ -178,13 +177,25 @@ impl VoiceComposer {
     }
 
     pub(super) fn restore_clips(&mut self, meta: &Value, files: &[Attachment]) -> bool {
-        if self.capture_video || self.target.draft_only {
+        if self.target.draft_only {
             return true;
         }
         let items = meta["earlier_clips"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        if items.len() + 1 != files.len() || files.len() > LIMIT {
+        if self.capture_video {
+            if !items.is_empty()
+                || files.len() != 2
+                || files[1].mime != "video/mp4"
+                || files[1].name != "video.mp4"
+                || !self.valid_video()
+            {
+                return false;
+            }
+        } else if meta.get("video").is_some()
+            || items.len() + 1 != files.len()
+            || files.len() > LIMIT
+        {
             return false;
         }
         self.mix.handed = meta["combined_handoff"] == true;
@@ -229,6 +240,20 @@ impl VoiceComposer {
         true
     }
 
+    // A mixed send bypasses the standalone video endpoint. Validate the
+    // stored pair before using its audio or attaching the original MP4.
+    fn valid_video(&self) -> bool {
+        (1..=10 * 1024 * 1024).contains(&self.video.len())
+            && (MIN_PCM_BYTES..=1_920_000).contains(&self.pcm.len())
+            && self
+                .video_meta
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .is_some_and(|ms| {
+                    (100..=60_000).contains(&ms) && ms.abs_diff(self.pcm.len() as u64 / 32) <= 1000
+                })
+    }
+
     pub fn transcribe(&mut self, id: String) -> Vec<Effect> {
         self.cancel_countdown();
         self.begin_clips(Some(id));
@@ -237,13 +262,17 @@ impl VoiceComposer {
 
     pub(super) fn begin_clips(&mut self, only: Option<String>) {
         if self.state != State::Preview
-            || self.capture_video
+            || (self.capture_video && (!self.video_supported || !self.combined()))
             || self.target.draft_only
             || !self.rejection.is_empty()
             || !self.current.available
             || self.mix.handed
             || !self.current.same_conversation(&self.target)
         {
+            return;
+        }
+        if self.capture_video && !self.valid_video() {
+            self.notice = INVALID_RECORDING.into();
             return;
         }
         let selected = self.selected_profile();
@@ -336,6 +365,25 @@ impl VoiceComposer {
                 };
                 let mut recordings = vec![];
                 for c in self.clips() {
+                    if self.capture_video {
+                        // Only the derived audio went to the speech service.
+                        // The normal message carries the original once.
+                        recordings.push((
+                            Attachment {
+                                name: format!(
+                                    "zerus-video-{}-{}-{}.mp4",
+                                    c.id,
+                                    c.transcript.len(),
+                                    self.video_meta["duration_ms"]
+                                ),
+                                mime: "video/mp4".into(),
+                                bytes: self.video.clone().into(),
+                                reference: String::new(),
+                            },
+                            c.transcript,
+                        ));
+                        continue;
+                    }
                     let wav = if c.id == self.id {
                         voice::wav(&self.pcm).into()
                     } else {

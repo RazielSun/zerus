@@ -34,3 +34,21 @@ it("never hides text for a partial receipt, malformed suffix or unrelated file",
   expect(splitRecordings({...item,attachments:item.attachments?.slice(0,1)})).toBeUndefined();
   expect(splitRecordings({...item,kind:"agent"})).toBeUndefined();
 });
+
+it("groups only a complete video receipt with the exact UTF-8 suffix and valid duration", () => {
+  const size = new TextEncoder().encode(words[0]).length;
+  const video = {...attachments[1], mime:"video/mp4", name:`zerus-video-${id}-${size}-999.mp4`};
+  const detail = original + "\n\nVideo 1\n" + words[0];
+  const split = (file = video, body = detail) => splitRecordings(buildTranscript([{
+    type:"UserPromptSubmit",at:123,detail:body,attachments:[attachments[0],file],
+  }],{ agent:"codex" })[0] as ActivityItem);
+  const view = split()!;
+  expect(view.item.body).toBe(original);
+  expect(view.item.attachments?.map(file => file.name)).toEqual(["example.log"]);
+  expect(view.clips).toMatchObject([{id, transcript:words[0], duration_ms:999, file:{request_id:id,index:1,mime:"video/mp4"}}]);
+  expect(split({...video, mime:"audio/wav"})).toBeUndefined();
+  expect(split({...video, bytes:10*1024*1024+1})).toBeUndefined();
+  expect(split({...video, name:video.name.replace("999.mp4","60001.mp4")})).toBeUndefined();
+  expect(split(video, detail.slice(0,-1))).toBeUndefined();
+  expect(split(video, detail.replace("Video 1", "Voice 1"))).toBeUndefined();
+});

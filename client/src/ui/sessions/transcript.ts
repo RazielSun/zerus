@@ -128,7 +128,8 @@ export function attachments(e: ActivityEvent): ActivityItem["attachments"] {
     return {
       name,
       caption: (reference ? `${reference} ` : "") + name,
-      ...(mime === "audio/wav" && name.startsWith("zerus-voice-") ? { recordingBytes:bytes } : {}),
+      ...((mime === "audio/wav" && name.startsWith("zerus-voice-")) ||
+          (mime === "video/mp4" && name.startsWith("zerus-video-")) ? { recordingBytes:bytes } : {}),
       mime,
       meta: bytes > 0 ? `${Math.max(1, Math.ceil(bytes / 1024))} KiB` : "File",
       request_id: text(a?.request_id),

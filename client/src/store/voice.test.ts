@@ -227,6 +227,11 @@ describe("the main session's voice driver", () => {
     const a = setup(); a.store.follow(context); await tick();
     a.out({ kind: "shown", shown: shown({ video_preview: true, state: "recording" }) });
     a.frame(new Uint8Array([1])); a.frame(new Uint8Array([2])); expect(a.store.frame()).toEqual(new Uint8Array([2]));
+    a.out({ kind: "shown", shown: shown({ video_preview: true, state: "preview" }) });
+    a.frame(new Uint8Array([3]));
+    expect(a.store.frame()).toBeUndefined();
+    a.out({ kind: "shown", shown: shown({ video_preview: true, state: "recording" }) });
+    expect(a.store.frame()).toBeUndefined();
     a.out({ kind: "permission_recovery" }); expect(a.store.permission()).toBe(true);
     a.store.closePermission(); expect(a.store.permission()).toBe(false);
     await a.store.close(); a.frame(new Uint8Array([3])); a.out({ kind: "shown", shown: shown() });

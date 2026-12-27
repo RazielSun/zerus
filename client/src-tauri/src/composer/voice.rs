@@ -28,9 +28,14 @@ fn compose(mut draft: Draft, message: Composed) -> Result<Draft, String> {
         if !draft.text.is_empty() {
             draft.text.push_str("\n\n");
         }
+        let label = if file.mime == "video/mp4" {
+            "Video"
+        } else {
+            "Voice"
+        };
         draft
             .text
-            .push_str(&format!("Voice {}\n{}", index + 1, transcript));
+            .push_str(&format!("{label} {}\n{}", index + 1, transcript));
         draft.attachments.push(file);
     }
     if draft.text.len() > super::MAX_TEXT_BYTES {

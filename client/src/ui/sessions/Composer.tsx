@@ -143,10 +143,12 @@ export function Composer() {
     }] : []);
   });
   const hasAudio = () => clips().length > 0;
+  const hasVideo = () => !!(voice.shown()?.video_preview && voice.shown()?.preview);
+  const hasRecording = () => hasAudio() || hasVideo();
   createEffect(() => {
     const current = voice.shown();
     // A keystroke can precede the IPC announcing an automatic countdown.
-    if (current?.countdown != null && current.combined === false && !current.video_preview
+    if (current?.countdown != null && current.combined === false
         && (composer.text() || v()?.attachments.length || v()?.attaching)) voice.stopCountdown();
   });
   const deliverVoice = () => { if (voice.shown()?.send_enabled) void voice.input({kind:"send"}); };
@@ -154,12 +156,12 @@ export function Composer() {
     { canPlay:() => false, playing:() => false, play:() => {}, expanded:() => false, toggle:() => {} },
     { voice, send:deliverVoice });
   const send = () => {
-    if (hasAudio()) {
+    if (hasRecording()) {
       if (voice.shown()?.countdown == null && controls.action() === "send") deliverVoice();
       return;
     }
     const state = voice.shown()?.state;
-    if (!state || state === "idle" || voice.shown()?.video_preview) void composer.send();
+    if (!state || state === "idle") void composer.send();
   };
   createEffect(on(() => [composer.text(), v()?.attaching, v()?.attachments.map(file => file.path).join("\n")].join("\u0000"),
     () => voice.stopCountdown(), {defer:true}));
@@ -427,7 +429,7 @@ export function Composer() {
   createEffect(() => {
     if (!composer.pushEnabled()) return;
     // Remove the action when disabled, so Cut keeps its keys (Qt 841-853).
-    const stop = onCommand("message.push", () => { if (hasAudio()) send(); else void composer.push(); }, () => editor);
+    const stop = onCommand("message.push", () => { if (hasRecording()) send(); else void composer.push(); }, () => editor);
     onCleanup(stop);
   });
 
@@ -438,21 +440,25 @@ export function Composer() {
   const voiceStatus = createMemo(() => {
     const recording = voice.shown(), current = composer.status();
     if (!recording || current.error || current.text || historyHint()) return;
-    if (recording.state === "recording") return { icon:"mic", text:recordingHint(recording) };
-    if (!hasAudio()) return;
+    if (recording.state === "recording") return { icon:recording.video_preview ? "video" : "mic", text:recordingHint(recording) };
+    if (!hasRecording()) return;
     const issue = controls.issue();
     if (issue) return { icon:"circle-alert", text:issue, warning:true };
     if (recording.countdown != null && voice.sendSeconds()) {
       const remaining = tr("Sending in %1 s", voice.sendSeconds());
-      return { icon:"clock", text:clips().length === 1 ? tr("Recording attached. %1", remaining) : tr("Recordings attached. %1", remaining),
-        compact:remaining, short:tr("In %1 s", voice.sendSeconds()) };
+      const text = hasVideo() ? tr("Sending video in %1 s", voice.sendSeconds())
+        : clips().length === 1 ? tr("Recording attached. %1", remaining) : tr("Recordings attached. %1", remaining);
+      return { icon:"clock", text, compact:remaining, short:tr("In %1 s", voice.sendSeconds()) };
     }
     if (recording.state === "preview" && recording.send_enabled && controls.action() === "send") {
       const ready = tr("Ready to send");
+      if (hasVideo()) return recording.combined
+        ? {icon:"check", text:tr("Video attached. The agent will receive the MP4 and transcript."), compact:tr("MP4 attached")}
+        : {icon:"check", text:tr("Video ready to send"), compact:ready};
       return { icon:"check", text:clips().length === 1 ? tr("Recording attached. %1", ready) : tr("Recordings attached. %1", ready),
         compact:ready, short:tr("Attached") };
     }
-    if (recording.state === "submitting") return { icon:"arrow-up", text:clips().some(c => c.checking) ? tr("Transcribing…") : tr("Sending…") };
+    if (recording.state === "submitting") return { icon:"arrow-up", text:recording.clips?.some(c => c.checking) ? tr("Transcribing…") : tr("Sending…") };
     if (recording.state === "saving") return { icon:"clock", text:tr("Saving recording…") };
     if (recording.checking_providers) return { icon:"clock", text:tr("Checking speech services…") };
   });
@@ -572,7 +578,7 @@ export function Composer() {
       </div>
       <Show when={!child() && !subagentOpen()}><RetryBar session={s()} view={recovery()} /></Show>
       <VoicePreview voice={voice} />
-      <Show when={input() && hasAudio()}>
+      <Show when={input() && hasRecording()}>
         <Show when={controls.issue() && !voiceStatus()}><div class="cmp-recording-options">{controls.head()}</div></Show>
         {controls.dialog()}
       </Show>
@@ -599,10 +605,14 @@ export function Composer() {
                 title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
             </span>
             <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
-            <VoiceToolbar voice={voice} hasAudio={hasAudio()}>
-              <Show when={input() && hasAudio()}><RecordingList clips={clips()} voice={voice} issue={controls.issue()}/></Show>
-            </VoiceToolbar>
-            <Show when={hasAudio() && voice.shown()?.preview}>{controls.more()}</Show>
+            <Show when={input() && hasVideo()} fallback={
+              <VoiceToolbar voice={voice} hasAudio={hasAudio()}>
+                <Show when={input() && hasAudio()}><RecordingList clips={clips()} voice={voice} issue={controls.issue()}/></Show>
+              </VoiceToolbar>
+            }>
+              <RecordingList clips={clips()} voice={voice} issue={controls.issue()}/>
+            </Show>
+            <Show when={hasRecording() && voice.shown()?.preview}>{controls.more()}</Show>
             <Show when={!child() && v()?.cancel_send}>
               <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
                 disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}
@@ -625,13 +635,13 @@ export function Composer() {
               <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
                 onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
             </Show>
-            <Show when={hasAudio()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
+            <Show when={hasRecording()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
               aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
               title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
                 : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
               onClick={send}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>}>
               <Show when={controls.action()} fallback={<button class="btn cmp-send" disabled aria-busy={voice.shown()?.state === "submitting"}>
-                <span class="ell">{clips().some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
+                <span class="ell">{voice.shown()?.clips?.some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
               </button>}>{controls.primary()}</Show>
             </Show>
           </div>

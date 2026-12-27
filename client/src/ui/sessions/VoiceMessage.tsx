@@ -22,12 +22,14 @@ function choices(v: VoiceShown) {
 export function draftStatus(v: VoiceShown) {
   if (v.countdown != null) return { icon:"clock", label:tr("Scheduled to send"), action:"stop" };
   if (v.handed && v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Delivery is unconfirmed. Check the conversation before discarding the saved recordings.") };
-  if (v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Audio receipt unconfirmed"), action:"check" };
+  if (v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:v.video_preview ? tr("Video delivery unconfirmed") : tr("Audio receipt unconfirmed"), action:"check" };
   if (v.state === "submitting") return { icon:"arrow-up", label:tr("Sending recording…") };
   if (v.state === "saving") return { icon:"clock", label:tr("Saving recording…") };
   if (v.state !== "preview") return { icon:"clock", label:tr("Voice message") };
   if (v.needs_save) return { icon:"circle-alert", tone:"error", label:tr("Could not save recording"), action:"save" };
   if (v.checking_providers) return { icon:"clock", label:tr("Checking speech services…") };
+  if (v.video_preview && v.provider_tooltip === "Update hgs on the conversation computer to send video messages.")
+    return { icon:"circle-alert", tone:"error", label:tr("Update Zerus on the session computer to send video."), action:"refresh" };
   if (v.retry_authorized) return { icon:"circle-alert", tone:"error", label:tr("Recording not accepted"), action:v.send_enabled ? "retry" : "refresh" };
   const provider = v.provider != null ? v.providers?.[v.provider] : undefined;
   const needsTranscription = v.combined && directOption(provider?.profile);
@@ -124,7 +126,7 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
     };
     const items: MenuEntry[] = [];
     if (!providersOnly) {
-      items.push({ heading:v ? tr("Voice message") : voiceStateLabel(it.state) });
+      items.push({ heading:v?.video_preview ? tr("Video recording") : v ? tr("Voice message") : voiceStateLabel(it.state) });
       if (player.canPlay()) items.push({ label:player.playing() ? trc("media playback","Pause") : trc("media playback","Play"),
         icon:player.playing() ? "pause" : "play", action:safe(player.play) });
       if (it.transcript) items.push({ label:player.expanded() ? tr("Hide transcript") : tr("Show transcript"), action:safe(player.toggle) });
@@ -187,7 +189,7 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
     </dialog>
   }</Show>;
   const more = () => <Show when={shown()?.countdown == null && (it.media === "voice" || it.error || canCancel())}>
-    <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
+    <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={shown()?.video_preview ? tr("Video message actions") : tr("Voice message actions")}
       onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
   </Show>;
   const head = () => <>
@@ -205,6 +207,7 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
         onClick={() => void driver()?.input({kind:"discard"})}><Icon name="trash" size={16}/></button>
     </Show>
   </>;
+  const standaloneVideo = () => shown()?.video_preview && !shown()?.combined;
   const countdownId = createUniqueId();
   const primary = () => <Show when={act()}>{action=>
     <button type="button" class="btn vm-action" classList={{small:!editor,"cmp-send":!!editor,primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
@@ -213,9 +216,11 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
       title={action()==="stop" ? tr("Stop sending and keep the recording") : undefined}
       onClick={e=>{ if (e.detail <= 1 || action() === "stop") click(e.currentTarget); }}>
       <Show when={action()==="stop" && driver()} fallback={<>
-        <span>{action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
+        <span>{action()==="send" ? standaloneVideo() ? tr("Send video") : tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
           : action()==="record" ? tr("Record again") : action()==="save" ? tr("Save") : tr("Check")}</span>
-        <Icon name={action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+        <Show when={action()!=="send" || !standaloneVideo()}>
+          <Icon name={action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+        </Show>
       </>}>
         {voice => <VoiceCountdown voice={voice()} descriptionId={countdownId}/>}
       </Show>

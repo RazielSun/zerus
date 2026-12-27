@@ -955,7 +955,6 @@ impl VoiceComposer {
         } else {
             let mut payload = self.identity("profiles");
             if self.state == State::Starting
-                && !self.capture_video
                 && !self.profile_bound
                 && self.selected_profile == self.preferred()
             {
@@ -1389,7 +1388,7 @@ impl VoiceComposer {
         self.capture_video = !append && !target.draft_only && self.preferences.video_mode;
         self.after_recording = AfterRecording::Preview;
         self.preview_before_send = append
-            || (!self.capture_video && target.draft_revision.is_some())
+            || target.draft_revision.is_some()
             || target.draft_only
             || self.preferences.preview_before_send;
         self.target = target;
@@ -1423,7 +1422,6 @@ impl VoiceComposer {
         if !self.selected_profile().is_empty() && (!self.capture_video || self.video_supported) {
             self.after_recording = AfterRecording::Send;
         } else if self.profiles_loading
-            && !self.capture_video
             && !self.combined()
             && self.profile_bound
             && self.pinned_preference().as_ref() == Some(&self.selected_profile)
@@ -1432,7 +1430,8 @@ impl VoiceComposer {
         {
             self.after_recording = AfterRecording::Verify;
         } else {
-            self.notice = if self.capture_video && !self.video_supported {
+            self.notice = if self.capture_video && self.profiles_validated && !self.video_supported
+            {
                 VIDEO_NEEDS_UPDATE
             } else {
                 REVIEW_PROVIDER
@@ -1495,6 +1494,10 @@ impl VoiceComposer {
     pub fn recorded(&mut self, pcm: Vec<u8>, video: Option<Video>) -> Vec<Effect> {
         if !matches!(self.state, State::Saving | State::Recording) {
             return Vec::new();
+        }
+        if self.capture_video != video.is_some() {
+            self.fail(INVALID_RECORDING, NoticeKind::General);
+            return self.take();
         }
         if let Some(video) = video {
             self.video = video.mp4;
@@ -1712,6 +1715,7 @@ impl VoiceComposer {
             && self.target.same_conversation(&send.target)
             && self.current.permits_send_to(&send.target)
             && self.selected_profile() == send.chosen
+            && (!self.capture_video || self.video_supported)
         {
             self.dispatch_recording(send.chosen);
         }
@@ -2102,7 +2106,8 @@ impl VoiceComposer {
                     if self
                         .countdown
                         .as_ref()
-                        .is_some_and(|send| self.selected_profile() != send.chosen)
+                        .is_some_and(|send| self.selected_profile() != send.chosen
+                            || (self.capture_video && !self.video_supported))
                     {
                         self.countdown = None;
                     }
@@ -2687,7 +2692,13 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         }
         .into(),
         cancel_visible: c.state == State::Starting || recording,
-        preview: preview.then(|| format!("Voice {duration}")),
+        preview: preview.then(|| {
+            if c.capture_video {
+                format!("Video {duration}")
+            } else {
+                format!("Voice {duration}")
+            }
+        }),
         duration_ms: if recording {
             c.seconds as usize * 1000
         } else {
@@ -2713,6 +2724,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             && c.state == State::Preview
             && c.rejection.is_empty()
             && c.profiles_validated
+            && (!c.capture_video || c.video_supported)
             && !c.profiles_loading,
         provider_placeholder: if c.profiles_loading {
             "Checking providers…"
@@ -2738,7 +2750,10 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         } else {
             match c.state {
                 State::Uncertain => "Check message",
+                State::Submitting if c.capture_video => "Sending video…",
                 State::Submitting => "Sending voice…",
+                _ if c.capture_video && c.combined() => "Send",
+                _ if c.capture_video => "Send video",
                 _ => "Send voice",
             }
         }

@@ -626,6 +626,32 @@ it("replays only the active group's finished results and retires old previews wi
   expect(view.loadOlder).not.toHaveBeenCalled();
 });
 
+it("plays a mixed video only on demand in its original text and file row", async () => {
+  const id = "00000000-0000-4000-8000-000000000022";
+  const scope = { conversation_id:"conversation", run_id:"run" };
+  const view = mount(false, () => ({ ...scope, archive_id:null, computer:"", name:"codex/example/test" }));
+  const fetch = vi.spyOn(bridge, "attachmentMedia").mockResolvedValue(new ArrayBuffer(128));
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  view.setRows([...events(1), { ...scope, type:"UserPromptSubmit", detail:"Review log\n\nVideo 1\nhello", at:1793000021, seq:22,
+    attachments:[
+      {request_id:id,index:0,mime:"text/plain",name:"example.log",bytes:14},
+      {request_id:id,index:1,mime:"video/mp4",name:`zerus-video-${id}-5-4000.mp4`,bytes:36000},
+    ] }]);
+  await settle();
+  expect(view.host.querySelectorAll(".act-msg.k-user")).toHaveLength(1);
+  const row = view.host.querySelector(".act-msg.k-user")!;
+  expect(row.textContent).toContain("Review log");
+  expect(row.textContent).toContain("example.log");
+  expect(row.textContent).not.toContain("hello");
+  expect(fetch).not.toHaveBeenCalled();
+  row.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
+  expect(row.querySelector(".vm-text")?.textContent).toBe("hello");
+  row.querySelector<HTMLButtonElement>(".vm-poster")!.click();
+  await settle();
+  expect(fetch).toHaveBeenCalledWith("", expect.objectContaining({request_id:id,index:1,conversation_id:"conversation"}), true);
+  expect(play).toHaveBeenCalledOnce();
+});
+
 it("keeps the playable voice card while recognition finishes and the terminal reports the prompt", async () => {
   const id = "00000000-0000-4000-8000-000000000022";
   const scope = { conversation_id: "conversation", run_id: "run" };
