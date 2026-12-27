@@ -209,7 +209,12 @@ pub async fn settings_set(
         let (value, revision) = crate::window_layer::request(&app, on).await?;
         return Ok(json!({ "value": value, "revision": revision }));
     }
-    save_setting(&store.0, &key, value).await
+    let saved = save_setting(&store.0, &key, value).await?;
+    #[cfg(feature = "media")]
+    if key == crate::voice::shortcut::SETTING {
+        crate::voice::shortcut::changed(&app);
+    }
+    Ok(saved)
 }
 
 async fn save_setting(settings: &Settings, key: &str, value: Value) -> Result<Value, String> {

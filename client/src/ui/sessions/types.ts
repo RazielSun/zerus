@@ -377,6 +377,11 @@ export interface MediaMessage {
   media: "voice" | "video";
   at: string;
   state: VoiceState;
+  /** Only a locally projected composer draft can supply these two fields. */
+  draftId?: string;
+  draftKey?: string;
+  createdAt?: number;
+  delivery?: { run: string; conversation: string; id: string };
   durationMs: number;
   /** Exactly 64 integer amplitudes 0-255; anything else draws a flat line. */
   waveform: number[];

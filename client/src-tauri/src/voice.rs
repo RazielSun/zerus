@@ -18,8 +18,10 @@ use zerus_client_media::{microphones, video_reason, MediaCapture};
 
 // Debug-only synthetic capture for the private built-app campaign. It cannot
 // enter a release build and also requires the existing replay/fake-hgs smoke gate.
+pub(crate) mod delivery;
 #[cfg(debug_assertions)]
 mod fixture;
+pub(crate) mod shortcut;
 
 fn capture() -> Box<dyn zerus_client_core::voice_driver::Capture> {
     #[cfg(debug_assertions)]
@@ -44,6 +46,7 @@ pub struct Voices {
 struct OpenVoice {
     driver: VoiceDriver,
     active: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
     visible: bool,
 }
 
@@ -84,6 +87,7 @@ pub enum VoiceInput {
     Press,
     Stop { forget_send: bool },
     Send,
+    SaveAgain { id: String },
     Discard,
     Refresh,
     ChooseProvider { index: usize },
@@ -109,6 +113,7 @@ impl VoiceInput {
             VoiceInput::Press => Input::Press,
             VoiceInput::Stop { forget_send } => Input::Stop { forget_send },
             VoiceInput::Send => Input::Send,
+            VoiceInput::SaveAgain { id } => Input::SaveAgain(id),
             VoiceInput::Discard => Input::Discard,
             VoiceInput::Refresh => Input::Refresh,
             VoiceInput::ChooseProvider { index } => Input::ChooseProvider(index),
@@ -149,6 +154,8 @@ pub async fn voice_open(
     }
     let active = Arc::new(AtomicBool::new(true));
     let live = Arc::clone(&active);
+    let recording = Arc::new(AtomicBool::new(false));
+    let recording_sink = Arc::clone(&recording);
     let (owner, composers) = (key.clone(), composers.inner().clone());
     let driver = VoiceDriver::start(
         state.hgs.clone(),
@@ -160,6 +167,10 @@ pub async fn voice_open(
             }
             match &out {
                 Out::Shown { shown } => {
+                    recording_sink.store(
+                        shown.state == zerus_client_core::voice_composer::State::Recording,
+                        Ordering::Release,
+                    );
                     #[cfg(debug_assertions)]
                     fixture::note(
                         "shown",
@@ -186,6 +197,7 @@ pub async fn voice_open(
             OpenVoice {
                 driver,
                 active,
+                recording,
                 visible: true,
             },
         );

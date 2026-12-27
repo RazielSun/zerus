@@ -119,15 +119,16 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         available: true,
         ..Target::default()
     };
-    driver.input(Input::Update {
-        target,
-        input_visible: true,
+    let update = |input_visible| Input::Update {
+        target: target.clone(),
+        input_visible,
         preferences: Preferences {
             preview_before_send: true,
             microphone: "mic-1".into(),
             ..Preferences::default()
         },
-    });
+    };
+    driver.input(update(true));
     // Voice waits for the session's draft to load.
     wait(
         &outs,
@@ -144,6 +145,9 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     let fire = |event| (events.lock().unwrap().as_ref().unwrap())(event);
     fire(RecorderEvent::Started);
     wait(&outs, state(State::Recording));
+    // A hidden WebView keeps recording. A stop from outside the window
+    // must save a preview without sending anything.
+    driver.input(update(false));
     fire(RecorderEvent::Level {
         rms: 0.25,
         peak: 0.5,
@@ -168,6 +172,8 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         unreachable!()
     };
     assert_eq!(shown.preview.as_deref(), Some("Voice 0:01"));
+    assert_eq!(shown.duration_ms, 1000);
+    assert_eq!(shown.waveform, vec![255; 64]);
     // The recording is in the draft store before anything is sent.
     let (loaded_tx, loaded_rx) = mpsc::channel();
     drafts.load("voice-message-draft\nlocal\nclaude/p/fix", move |loaded| {

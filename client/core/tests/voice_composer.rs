@@ -221,6 +221,27 @@ fn without_a_confirmed_provider_send_keeps_the_recording_for_review() {
     );
 }
 
+#[test]
+fn the_time_limit_keeps_a_preview_even_with_one_click_send() {
+    let mut driver = Driver::new(target(), preferences());
+    let effects = driver.composer.press();
+    driver.take(effects);
+    driver.profiles(providers());
+    let effects = driver.composer.started();
+    driver.take(effects);
+    driver.composer.elapsed(120);
+    // The device finishes without a Stop or Send click.
+    let effects = driver.composer.recorded(pcm(120), None);
+    driver.take(effects);
+    assert!(!driver.save(true).form_state["submitted"].as_bool().unwrap());
+    let shown = driver.shown();
+    assert_eq!(shown.state, State::Preview);
+    assert_eq!(shown.duration_ms, 120_000);
+    assert_eq!(shown.waveform.len(), 64);
+    assert!(shown.play_enabled && shown.send_enabled);
+    assert!(driver.calls.is_empty() && driver.saves.is_empty());
+}
+
 fn preview() -> Driver {
     let mut driver = Driver::new(
         target(),
@@ -1014,6 +1035,15 @@ fn a_recording_that_could_not_be_saved_is_never_sent() {
         driver.composer.notice().1,
         voice_composer::SAVE_RECORDING_FAILED
     );
+    let shown = driver.shown();
+    assert!(shown.needs_save);
+    assert!(driver.composer.save_again("another").is_empty());
+    let effects = driver.composer.save_again(&shown.id);
+    driver.take(effects);
+    assert_eq!(driver.save(true).form_state["submitted"], false);
+    assert!(!driver.shown().needs_save);
+    assert_eq!(driver.shown().state, State::Preview);
+    assert!(driver.calls.is_empty() && driver.saves.is_empty());
 }
 
 /// zerus-ucck P2c-2: a session keyed by its durable ID loads its voice draft

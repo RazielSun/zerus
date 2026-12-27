@@ -318,14 +318,15 @@ export function Composer() {
 
   onMount(() => {
     const stopVoice = (event: KeyboardEvent) => {
-      if (!voice.shown()?.recording || event.isComposing || document.querySelector("dialog[open]")) return;
+      if (!voice.shown()?.recording || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || document.querySelector("dialog[open]")) return;
       if (event.code !== "Space" && event.key !== "Escape") return;
       event.preventDefault(); event.stopImmediatePropagation();
       void voice.input({ kind: "stop", forget_send: false });
     };
-    const blurVoice = () => { if (voice.shown()?.recording) void voice.input({ kind: "stop", forget_send: true }); };
-    addEventListener("keydown", stopVoice, true); addEventListener("blur", blurVoice);
-    onCleanup(() => { removeEventListener("keydown", stopVoice, true); removeEventListener("blur", blurVoice); });
+    // Changing windows, including minimizing the WebView, leaves capture
+    // running. Only the focused window handles these unmodified keys.
+    addEventListener("keydown", stopVoice, true);
+    onCleanup(() => removeEventListener("keydown", stopVoice, true));
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
     if (root.clientWidth) setWidth(root.clientWidth);

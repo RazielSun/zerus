@@ -13,6 +13,23 @@ preview. Recording continues after the starting click; the next **Send** click
 requests delivery. **Stop and preview**, Space or Escape retain a reviewable draft.
 **Cancel recording** discards an active capture.
 
+Switching applications or minimizing the desktop window leaves capture running.
+Space and Escape work in Zerus. **Settings > Voice input > This device** offers
+an optional global shortcut, off by default. Ctrl+Alt+Shift+Space (Control+
+Option+Shift+Space on macOS) stops the active recording for review, even in
+another application. Linux requests the shortcut through the desktop portal
+and shows the actual assigned keys or a registration error. The shortcut never
+starts a recording, sends a message or selects between multiple recorders.
+The recording time limit also keeps a preview.
+
+A session audio draft appears in Activity with a player and a Send button.
+The menu holds provider selection, refresh, details and confirmed deletion.
+The same message takes over on host acceptance. The elapsed time describes
+progress and never enables recovery. A missing provider requires a choice or
+refresh. When acceptance is unknown, Check queries the original request.
+Retry requires a verified refusal. Unconfirmed delivery of recognized text
+to the agent remains a separate warning and never triggers another send.
+
 Android controls follow Telegram Android
 [`f32ffeec763f`](https://github.com/DrKLO/Telegram/blob/f32ffeec763f0bdbf4bec25b52d654f77bff733d/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java#L3059-L3220).
 A short press switches microphone/camera mode without opening a device. Holding

@@ -667,6 +667,8 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
         .manage(window_theme::Theme::default())
         .manage(lifecycle::Lifecycle { menu_bar })
         .manage(exit_flush::ExitFlush::default());
+    #[cfg(all(feature = "media", any(target_os = "macos", windows)))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     #[cfg(target_os = "macos")]
     let builder = builder
         .menu(exit_flush::app_menu)
@@ -988,7 +990,10 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     zerus_client_core::drafts::import_at_start(&drafts);
                 }
                 #[cfg(feature = "media")]
-                app.manage(voice::Voices::new(std::sync::Arc::clone(&drafts)));
+                {
+                    app.manage(voice::Voices::new(std::sync::Arc::clone(&drafts)));
+                    voice::shortcut::install(app.handle(), replay);
+                }
                 app.manage(Drafts(drafts));
                 let drafts = std::sync::Arc::clone(&app.state::<Drafts>().0);
                 let notify_pump = app.state::<commands::AppState>().pump();
@@ -2216,6 +2221,10 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         updates::updates_fix_login_item,
         login_item::login_entry_view,
         login_item::login_entry_set,
+        #[cfg(feature = "media")]
+        voice::shortcut::voice_shortcut_status,
+        #[cfg(feature = "media")]
+        voice::delivery::voice_delivery,
         #[cfg(feature = "media")]
         voice::voice_open,
         #[cfg(feature = "media")]

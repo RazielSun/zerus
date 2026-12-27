@@ -376,6 +376,7 @@ pub struct VoiceComposer {
     loading: bool,
     preferences: Preferences,
     pcm: Vec<u8>,
+    waveform: Vec<u8>,
     transcript: String,
     // An explicit action in this process, never restored from voice metadata.
     insertion_armed: bool,
@@ -494,6 +495,7 @@ impl VoiceComposer {
             loading: false,
             preferences: Preferences::default(),
             pcm: Vec::new(),
+            waveform: Vec::new(),
             transcript: String::new(),
             insertion_armed: false,
             video: Vec::new(),
@@ -582,6 +584,7 @@ impl VoiceComposer {
 
     fn clear_recording(&mut self) {
         self.pcm.clear();
+        self.waveform.clear();
         self.transcript.clear();
         self.insertion_armed = false;
         self.video.clear();
@@ -702,6 +705,7 @@ impl VoiceComposer {
         self.pcm = audio[44..].to_vec();
         text(&meta, "id").clone_into(&mut self.id);
         self.seconds = (self.pcm.len() / 32000) as u32;
+        self.waveform = preview_waveform(&self.pcm);
         self.operation_id = meta
             .get("operation_id")
             .and_then(Value::as_str)
@@ -932,10 +936,36 @@ impl VoiceComposer {
             self.selected_profile = profile.clone();
             self.profile_bound = true;
             self.profile_error.clear();
+            if self.notice == REVIEW_PROVIDER {
+                self.notice.clear();
+            }
             self.effects.push(Effect::RememberProfile(profile));
             self.save_profile_selection();
         }
         self.take()
+    }
+
+    /// A failed local write may be retried without arming a future send.
+    pub fn save_again(&mut self, id: &str) -> Vec<Effect> {
+        if self.state != State::Preview
+            || self.id != id
+            || id.is_empty()
+            || !self.needs_save()
+            || !self.current.same_conversation(&self.target)
+        {
+            return Vec::new();
+        }
+        self.notice.clear();
+        self.state = State::Saving;
+        self.save(Then::Recorded { send_after: false }, false);
+        self.take()
+    }
+
+    fn needs_save(&self) -> bool {
+        matches!(
+            self.notice.as_str(),
+            SAVE_RECORDING_FAILED | SAVE_SELECTION_FAILED | SAVE_REQUEST_FAILED
+        )
     }
 
     fn save_profile_selection(&mut self) {
@@ -1099,8 +1129,7 @@ impl VoiceComposer {
         self.stop();
     }
 
-    /// Stop and preview, Space or Esc, or the composer hid or the
-    /// application lost focus (which also forgets a pending Send).
+    /// Stop and preview. Focus changes alone do not request a stop.
     pub fn stop_recording(&mut self, forget_send: bool) -> Vec<Effect> {
         if forget_send {
             self.send_after_saved = false;
@@ -1163,6 +1192,7 @@ impl VoiceComposer {
         }
         self.pcm = pcm;
         self.seconds = (self.pcm.len() / 32000) as u32;
+        self.waveform = preview_waveform(&self.pcm);
         self.id = (self.ids)();
         self.state = State::Saving;
         let send_after = std::mem::take(&mut self.send_after_saved);
@@ -1571,6 +1601,7 @@ impl VoiceComposer {
                     self.notice = RECEIPT_NOT_CLEARED.into();
                 } else {
                     self.pcm.clear();
+                    self.waveform.clear();
                     self.transcript.clear();
                     self.id.clear();
                     self.state = State::Idle;
@@ -1968,6 +1999,27 @@ impl VoiceComposer {
     }
 }
 
+/// Match the 64 RMS bins of hgs voice history. Compute once on capture/load,
+/// never on each status update, and keep the PCM itself behind the preview IPC.
+fn preview_waveform(pcm: &[u8]) -> Vec<u8> {
+    let (samples, _) = pcm.as_chunks::<2>();
+    if samples.len() < 64 || pcm.len() > MAX_PCM_BYTES {
+        return Vec::new();
+    }
+    let mut bins = [0u32; 64];
+    for (index, bin) in bins.iter_mut().enumerate() {
+        let span = &samples[index * samples.len() / 64..(index + 1) * samples.len() / 64];
+        let energy: u64 = span
+            .iter()
+            .map(|bytes| i64::from(i16::from_le_bytes(*bytes)).pow(2) as u64)
+            .sum();
+        *bin = (energy / span.len() as u64).isqrt() as u32;
+    }
+    let peak = bins.iter().copied().max().unwrap_or_default();
+    bins.map(|rms| (rms * 255 + peak / 2).checked_div(peak).unwrap_or_default() as u8)
+        .to_vec()
+}
+
 /// What the voice controls show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
@@ -1990,6 +2042,18 @@ pub struct Shown {
     pub mode_label: String,
     pub cancel_visible: bool,
     pub preview: Option<String>,
+    #[serde(default)]
+    pub duration_ms: usize,
+    #[serde(default)]
+    pub waveform: Vec<u8>,
+    #[serde(default)]
+    pub checking_providers: bool,
+    #[serde(default)]
+    pub retry_authorized: bool,
+    #[serde(default)]
+    pub review_provider: bool,
+    #[serde(default)]
+    pub needs_save: bool,
     pub play_label: String,
     pub play_enabled: bool,
     pub discard_enabled: bool,
@@ -2102,6 +2166,12 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         .into(),
         cancel_visible: c.state == State::Starting || recording,
         preview: preview.then(|| format!("Voice {duration}")),
+        duration_ms: c.pcm.len() / 32,
+        waveform: c.waveform.clone(),
+        checking_providers: c.profiles_loading,
+        retry_authorized: c.state == State::Preview && !c.rejection.is_empty(),
+        review_provider: notice_detail == REVIEW_PROVIDER,
+        needs_save: c.needs_save(),
         play_label: if playing { "Pause" } else { "Play" }.into(),
         play_enabled: preview && c.state != State::Submitting,
         discard_enabled: matches!(c.state, State::Preview | State::Uncertain),

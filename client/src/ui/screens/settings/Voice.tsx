@@ -90,6 +90,39 @@ async function openDocumentation(adapter: string): Promise<string> {
 
 const DOCUMENTATION = "https://github.com/ufna/zerus/blob/main/docs/speech-setup.md";
 
+function RecordingShortcut() {
+  const [chord,setChord] = createSignal("");
+  const [error,setError] = createSignal("");
+  const enabled = () => flag("speech/global_stop");
+  onMount(() => {
+    if (!inTauri()) return;
+    let version = 0, gone = false, stop: (() => void) | undefined;
+    const refresh = async () => {
+      const current = ++version;
+      try {
+        const label = await invoke<string>("voice_shortcut_status");
+        if (!gone && current === version) { setChord(label); setError(""); }
+      } catch (failure) {
+        if (!gone && current === version) { setError(String(failure)); setChord(""); }
+      }
+    };
+    void listen("voice-shortcut-changed", () => void refresh()).then(off => {
+      if (gone) off(); else { stop = off; void refresh(); }
+    }, () => void refresh());
+    onCleanup(() => { gone = true; stop?.(); });
+  });
+  return <>
+    <Check label={trNoop("Global shortcut to stop and preview")} checked={enabled()}
+      onChange={on => { setError(""); setChord(""); void setSetting("speech/global_stop",on); }}/>
+    <p class="set-group-hint">{tr("Recording continues in other apps. The shortcut stops recording and keeps the draft for review.")}</p>
+    <Show when={enabled()}>
+      <div role="status" classList={{ "dlg-error": !!error() }}>
+        {error() ? tr("Shortcut unavailable: %1",error()) : chord() || tr("Waiting for shortcut…")}
+      </div>
+    </Show>
+  </>;
+}
+
 export function VoiceSection() {
   const [ask, setAsk] = createSignal<RemoveAsk | undefined>();
   const [documentationFailure, setDocumentationFailure] = createSignal("");
@@ -131,7 +164,7 @@ export function VoiceSection() {
         <p class="set-group-hint">{tr("Show Stop instead of Send while recording audio or video. Stop retains a preview for review and a separate Send. This preference applies on this device.")}</p>
       </Group>
       <Group anchor="speech" title={trNoop("Recognition providers")}>
-        <p class="set-group-hint">{tr("Manage recognition providers on a processing computer. Recording starts on this device; Send voice uses the provider selected beside your recording.")}</p>
+        <p class="set-group-hint">{tr("Recording starts on this device. Choose a speech service from the recording menu before sending.")}</p>
         <div class="set-row">
           <div class="set-row-text"><label class="set-label" for="voice-host">{tr("Configure providers on")}</label></div>
           <div class="set-row-control">
@@ -188,6 +221,7 @@ export function VoiceSection() {
       </Group>
       <Group anchor="microphone" title={trNoop("This device")}>
         <Show when={media() ?? inTauri()}>
+          <Show when={media()}><RecordingShortcut/></Show>
           <div class="set-row">
             <div class="set-row-text"><label class="set-label" for="voice-mic">{tr("Microphone on this device")}</label></div>
             <div class="set-row-control">
