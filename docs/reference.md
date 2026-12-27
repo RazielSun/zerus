@@ -12777,14 +12777,15 @@ least 500 ms between starts of the same kind. A single uniquely tracked
 live row can refresh on the current pulse. With a verified indexed terminal
 subset, up to 20 such rows can refresh together on that pulse. For 21–128
 rows each name must also resolve to exactly one member of the indexed
-live set. This requires a delivered snapshot, no pending delta, resync,
-backpressure or listing, and no untracked terminals. See the
+live set. This requires a delivered snapshot, no pending delta, resync
+or backpressure, and no untracked terminals. See the
 [burst measurements](benchmarks/2026-12-27-watch-batches.md).
 Pending scans, terminal probes, ambiguous identities and mixed batches keep
-the ordinary schedule. A pending publication retry can still refresh a
-small verified live batch. Even at the faster 250 ms cadence, row refreshes stay at least
-four times the previous cost apart. On Linux and macOS, if a successful
-live refresh blocked on another state writer, Watch shifts the pacing
+the ordinary schedule. A lone retry after a failed index publication can
+still refresh a verified live batch. Even at the faster 250 ms cadence,
+row refreshes stay at least four times the previous cost apart. On Linux
+and macOS, if a successful live refresh blocked on another state writer,
+Watch shifts the pacing
 origin by that wait and multiplies only the remaining work. The minimum
 spacing still applies from the shifted origin. Opening the lock, recovery
 and failed reads retain their full cost. See the
@@ -12890,15 +12891,20 @@ extension and gets up to the previous walk duration, capped at five
 seconds. A current page with unmatched stamps gets only the original
 window. Watch can probe live terminals after 250 ms on macOS or 500 ms
 elsewhere, and again on new activity during recovery. Above 20 terminals,
-both the probe and the extension require a delayed index and the same
-settled catalog as the 21–128 row refresh. The normal terminal, identity and cost checks
-apply. The probe neither advances the revision cursor nor cancels a
-required listing.
+the extension requires a delayed index and no queued listing. Between
+failed publication attempts new activity can trigger a verified live read
+even on a stamp mismatch, without opening another revision window.
+The normal terminal, identity and cost checks apply. The probe neither
+advances the revision cursor nor cancels a required listing.
 
-A newer matching stamp in the same revision page can
-supersede an earlier mismatch for the purpose of collecting names to
-re-read. Watch reads those rows again from their bindings. It advances
-the source revision only after resolving all affected journal identities.
+A newer matching stamp for the same source can supersede an earlier
+mismatch for the purpose of collecting names to re-read. With a verified
+indexed live set, a mismatch on the first revision page can also be
+resolved on the second page of the same pinned interval. Each page must
+be current and stays within 128 rows and 512 KiB. Only unmatched source
+keys carry over for this check. Watch reads the affected rows again from
+their bindings. It advances the source revision only after resolving all
+affected journal identities.
 If a binding is replaced between the page and the identity check, Watch
 reopens the reader and retries the entire interval. This mismatch alone
 cannot extend the original 750 ms window. A missing file at this check,
@@ -12908,13 +12914,16 @@ range requires a full listing.
 After a retention gap, new journal activity can still trigger a verified
 read of the same live subset. Only a full listing can recover the missing
 interval. When an indexed replacement fails publication and no other
-request is queued, new activity in a catalog with 1–20 live terminals
-can leave three quiet pulses before the next attempt. This delay stops
-at five seconds from the failed attempt's start. Normal cost pacing
-can require a later start. Repeated observations of the same gap or
+request is queued, new activity in a catalog with up to 128 verified
+live terminals can leave three quiet pulses before the next attempt.
+For 21–128 terminals the delivered catalog must still qualify for the
+live pulse. This delay stops at five seconds from the failed attempt's
+start. Normal cost pacing can require a later start. Repeated
+observations of the same gap or
 pending publication keep that deadline. Global inputs, unknown journal
 ranges, deletions and failed row checks retain their own scheduling.
-See the [retention and tool completion measurements](benchmarks/2026-12-21-watch-completion.md).
+See the [retention and tool completion measurements](benchmarks/2026-12-21-watch-completion.md)
+and [publication retry measurements](benchmarks/2026-12-27-watch-retry.md).
 
 While checking saved rows, Watch allows one second for a pending
 publication. A successful revision check through the journal also

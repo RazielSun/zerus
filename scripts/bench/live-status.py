@@ -12,6 +12,7 @@ from pathlib import Path
 import queue
 import runpy
 import secrets
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -593,6 +594,35 @@ fi
     return calls
 
 
+def paused_burst(args, fixture, runs, watch, keys, baseline, before, drain):
+    """Queue complete groups on the private fixture, then time delivery of the final state."""
+    child = watch.process
+    if child.args != [str(args.hgs), "watch", "--json"] or child.poll() is not None:
+        raise RuntimeError("Missing private Watch child")
+    try:
+        child.send_signal(signal.SIGSTOP)
+        for _, activity, _, _ in transitions(args, fixture, runs, {}):
+            published = index_position(fixture, runs, activity)
+    finally:
+        start = time.monotonic()
+        child.send_signal(signal.SIGCONT)
+    pending = keys.copy()
+    while pending:
+        frame = watch.next(start + 40)
+        if not frame or frame.get("topic") != "catalog":
+            continue
+        check_late_delta(frame, keys, "busy")
+        pending.difference_update(row["key"] for row in frame["upsert"])
+    elapsed = time.monotonic() - start
+    drain(args.idle_after or 2, "busy")
+    counts = watch.listing_counters(2, check_catalog=lambda frame: check_late_delta(
+        frame, keys, "busy"))["counts"]
+    print(json.dumps(dict(platform=sys.platform, live=len(runs), events=args.events, saved=args.saved,
+                          revisions=published[1] - baseline[1], delivery_ms=round(elapsed * 1000, 1),
+                          extra_walks=counts["full_walks"] - before["counts"]["full_walks"],
+                          counts=counts)), flush=True)
+
+
 def watch_only(args, fixture, runs, accounting=None, worker=None):
     """Isolate catalog rebuilds from the extra stages of a desktop run."""
     watch_type = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))["Watch"]
@@ -638,6 +668,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         samples = []
         baseline = index_position(fixture, runs, "idle", accounting)
         before = previous = watch.listing_counters(1)
+        if args.paused_burst:
+            return paused_burst(args, fixture, runs, watch, keys, baseline, before, drain)
         if calls is not None:
             if not calls.stat().st_size:
                 raise RuntimeError("Watch did not use the counting tmux shim")
@@ -1068,6 +1100,8 @@ def main():
     parser.add_argument("--journal", action="store_true", help="Check hook order and measure first to last event in each group.")
     parser.add_argument("--stages", action="store_true", help="Time desktop delivery or Watch refresh stages with --watch-only --journal.")
     walks = parser.add_mutually_exclusive_group()
+    walks.add_argument("--paused-burst", action="store_true",
+                       help="Pause only the private Watch child until the final group publishes.")
     walks.add_argument("--during-walk", action="store_true", help="Start each group during an indexed replacement walk.")
     walks.add_argument("--start-during-walk", action="store_true",
                        help="Start a burst during one replacement and check recovery after idle.")
@@ -1120,6 +1154,11 @@ def main():
         parser.error("--start-during-walk requires --watch-only --stages --journal --idle-after")
     if args.revision_gap and not (args.start_during_walk and args.events >= 2):
         parser.error("--revision-gap requires --start-during-walk and at least two groups")
+    if args.paused_burst and not (sys.platform in ("linux", "darwin") and args.watch_only and args.tool_exits
+                                 and args.events % 2 and not args.other_terminals and not args.unrelated_write_ms
+                                 and not args.count_tmux and not args.trace_publishers):
+        parser.error("--paused-burst requires Linux or macOS, --watch-only, --tool-exits, odd groups "
+                     "and no auxiliary terminals, unrelated writes or tracing")
     if args.trace_publishers and sys.platform not in ("linux", "darwin"):
         parser.error("--trace-publishers requires Linux or macOS")
     if args.hold_publisher_ms and (not args.trace_publishers or args.events < 3 or not 1 <= args.hold_publisher_ms <= 1000):

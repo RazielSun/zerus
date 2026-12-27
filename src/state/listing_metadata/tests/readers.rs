@@ -1905,6 +1905,48 @@ fn a_revision_page_rechecks_each_canonical_source_stamp() {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn a_newer_binding_can_supersede_a_mismatch_on_the_next_revision_page() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    value["recovery_user_text"] = json!("r".repeat(64 << 10));
+    for i in 0..10 {
+        value["prompt"] = json!(format!("Write {i}"));
+        write_at(root.path(), &selected, &value, |publication| {
+            storage::atomic_observed(&selected, &value.to_string(), publication)
+        }).unwrap();
+    }
+    assert!(repair_to_end(root.path()).complete);
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let first = reader.revisions(0, None).unwrap();
+    assert!(first.publication_current && !first.invalidations_fresh);
+    let second = reader.revisions(0, Some(first.next.as_ref().unwrap())).unwrap();
+    assert!(second.next.is_none() && second.invalidations_fresh);
+    assert!(!first.fresh && !second.fresh);
+
+    let mut unmatched = std::collections::BTreeSet::new();
+    let first = reader.revision_page(0, None, &mut unmatched).unwrap();
+    assert_eq!(unmatched.len(), 1);
+    let next = first.next.as_ref().unwrap();
+    let mut other = unmatched.clone();
+    other.insert("another-binding.json".into());
+    assert!(!reader.revision_page(0, Some(next), &mut other).unwrap().invalidations_fresh);
+    let last = reader.revision_page(0, Some(next), &mut unmatched).unwrap();
+    assert!(unmatched.is_empty() && last.invalidations_fresh && !last.fresh);
+    assert_eq!(first.through, last.through);
+
+    // A replacement outside this pinned revision interval invalidates
+    // both pages even when the new binding has the same display name.
+    value["prompt"] = json!("Not published");
+    fs::write(&selected, value.to_string()).unwrap();
+    let first = reader.revision_page(0, None, &mut unmatched).unwrap();
+    let last = reader.revision_page(0, first.next.as_ref(), &mut unmatched).unwrap();
+    assert!(!last.invalidations_fresh && !unmatched.is_empty());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn an_epoch_reset_does_not_replay_the_previous_revision_history() {
     let root = fixture();
     let selected = path(root.path());

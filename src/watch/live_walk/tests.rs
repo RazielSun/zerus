@@ -118,6 +118,78 @@ fn checked_saved_rows_keep_their_probe_and_only_defer_a_bounded_live_retry() {
 }
 
 #[test]
+fn large_roster_serves_new_activity_between_failed_publication_attempts() {
+    let n = 32;
+    held_walk_with(n, |watch, _| {
+        let now = watch.listed_at.unwrap();
+        let ceiling = now + FULL;
+        watch.catalog_job = None;
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..n).collect(), Default::default()));
+        watch.listing_due = Some(now + LISTING_GAP);
+        // An ordinary queued walk must still start on time.
+        watch.defer_live_retry(now);
+        assert_eq!(watch.listing_due, Some(now + LISTING_GAP));
+        assert_eq!(watch.live_retry_policy(Some("revision_stamp")), (false, Duration::ZERO));
+
+        watch.publication_retry_until = Some(ceiling);
+        for cause in ["revision_stamp", "journal_pending", "revision_unready", "index_pending"] {
+            let (extended, budget) = watch.live_retry_policy(Some(cause));
+            assert!(extended);
+            assert_eq!(budget, Duration::ZERO);
+            watch.probe_live_subset(now, extended);
+            assert_eq!(watch.stale.len(), n);
+            assert!(watch.pulse_batch());
+            assert_eq!(watch.refresh_deadline(), Some(now));
+            watch.schedule(now, cause);
+            watch.defer_live_retry(now);
+            assert_eq!(watch.listing_due, Some(now + 3 * PULSE));
+            assert_eq!(watch.publication_retry_until, Some(ceiling));
+            watch.stale.clear();
+            watch.refresh_due = None;
+        }
+        watch.schedule(ceiling - PULSE, "revision_gap");
+        watch.defer_live_retry(ceiling - PULSE);
+        watch.defer_live_retry(ceiling + PULSE);
+        assert_eq!(watch.listing_due, Some(ceiling));
+        assert_eq!((watch.source_revision, watch.journal_max), (51, 72));
+        for cause in ["revision_tombstone", "journal_unknown", "global_inputs", "row_refresh_unavailable"] {
+            watch.listing_due = Some(ceiling);
+            watch.publication_retry_until = Some(ceiling);
+            watch.schedule(now, cause);
+            watch.defer_live_retry(now);
+            assert_eq!(watch.publication_retry_until, None);
+            assert_eq!(watch.listing_due, Some(now + LISTING_GAP));
+        }
+    });
+}
+
+#[test]
+fn large_retry_needs_a_delivered_roster_and_no_output_pressure() {
+    let n = LIVE_SAMPLE_LIMIT + 1;
+    held_walk_with(n, |watch, _| {
+        let now = Instant::now();
+        watch.publication_retry_until = Some(now + FULL);
+        watch.listing_due = Some(now);
+        assert!(!watch.can_defer_publication());
+        watch.catalog_job = None;
+        assert!(watch.can_defer_publication());
+        watch.pending = true;
+        assert!(!watch.can_defer_publication());
+        watch.pending = false;
+        watch.catalog_resync = true;
+        assert!(!watch.can_defer_publication());
+        watch.catalog_resync = false;
+        watch.snapshot_sent = false;
+        assert!(!watch.can_defer_publication());
+        watch.snapshot_sent = true;
+        watch.live_subset = Some(catalog::LiveSubset::Mixed((0..n).collect()));
+        assert!(!watch.can_defer_publication());
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=catalog::INDEXED_LIVE_LIMIT).collect()));
+        assert!(!watch.can_defer_publication());
+    });
+}
+
+#[test]
 fn mixed_sample_only_updates_its_tracked_slots_and_keeps_full_probes() {
     held_walk(|watch, sink| {
         watch.live_subset = Some(catalog::LiveSubset::Mixed(vec![1]));

@@ -488,6 +488,16 @@ impl Reader {
     }
 
     pub fn revisions(&self, since: i64, cursor: Option<&RevisionCursor>) -> anyhow::Result<RevisionPage> {
+        self.revision_page(since, cursor, &mut std::collections::BTreeSet::new())
+    }
+
+    // Watch may carry unmatched source keys across one page boundary on
+    // this same pinned reader. Never persist them in a public cursor. The
+    // strict per-page freshness flag still covers every historical item.
+    pub fn revision_page(
+        &self, since: i64, cursor: Option<&RevisionCursor>,
+        unmatched: &mut std::collections::BTreeSet<String>,
+    ) -> anyhow::Result<RevisionPage> {
         self.0.verify()?;
         let version: i64 = self.0.db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != 4 {
@@ -561,7 +571,6 @@ impl Reader {
             ROWS + 1
         ])?;
         let (mut items, mut bytes, mut more, mut fresh) = (Vec::new(), 0usize, false, true);
-        let mut unmatched = std::collections::BTreeSet::new();
         // A pre-migration writer can still publish a generation without
         // recording its changes. Never advance over an unobserved revision,
         // including one missing at the end or across a page boundary.
@@ -594,10 +603,8 @@ impl Reader {
             );
             let expected = source.len() + seed.as_ref().map_or(0, String::len) + stamp.as_ref().map_or(0, String::len) + 64;
             anyhow::ensure!(charge == expected as i64, "Display revision size mismatch");
-            // The complete history retains its strict stamp check. Watch
-            // also needs to know whether a later update in this bounded
-            // page supersedes each mismatch. It never uses the payload
-            // itself as a replacement row.
+            // Only a later match for this exact source clears its
+            // invalidation. Watch never publishes a historical payload.
             if self.0.source_stamp(&key)?.as_deref() == stamp.as_deref() {
                 unmatched.remove(&source);
             } else {
