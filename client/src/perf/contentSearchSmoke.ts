@@ -55,7 +55,10 @@ export async function contentSearchSmoke(allowed: boolean) {
     await until(() => searchPreview()?.hit.message_id === "live-match" && !!document.querySelector(".search-preview"), "click did not show the exact live match");
     require(selected()?.runId === live.run && selected()?.conversationId === live.conversation, "a click selected another run or conversation");
     require(document.querySelector(".search-preview .eyebrow")?.textContent === "SEARCH RESULT — Saved message", "saved-message eyebrow differs from Qt");
-    const previewButtons = [...document.querySelectorAll(".search-preview button")];
+    const nav = document.querySelector(".search-preview .search-navigation");
+    require(!!nav?.querySelector('button[aria-label="Previous match"]') && !!nav.querySelector('button[aria-label="Next match"]'),
+      "the saved result lost its match navigation");
+    const previewButtons = [...document.querySelectorAll(".search-preview-body button")];
     require(previewButtons.length === 1 && previewButtons[0].matches('.act-copy[title="Copy as Markdown"]'),
       "the saved message lost Copy as Markdown or gained an invented preview action");
     await until(() => !!document.querySelector('button[aria-label="Back to latest activity"]'), "the existing Latest navigation is unavailable");
