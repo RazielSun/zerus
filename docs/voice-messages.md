@@ -42,14 +42,28 @@ in conversation history and deliver its recognized speech to the agent.
 Desktop controls (owner revision 2026-10-17, zerus-0dwp) start recording with a
 normal click on **Voice** or **Video**. The adjacent icon immediately to its right
 switches microphone/camera mode without opening a device and remembers the mode
-on this computer. It stays disabled while opening, recording or retaining a
-preview. Recording continues after the starting click; the next **Send** click
-requests delivery. While recording in Zerus, Space follows the main button.
-With **Preview before sending** on, Space saves a preview. With it off,
-Space requests delivery through the same provider and confirmation checks
-as Send. **Stop and preview** and Escape always keep a reviewable draft.
-Key repeat cannot start another capture or submit a saved preview.
-**Cancel recording** discards an active capture.
+on this computer. During recording, Space follows the main button. The sending
+mode in **Settings > Voice input > Sending recordings** applies to new recordings
+on this device. The setting preserves the existing preview preference.
+
+- **Automatically** (default) starts a three-second countdown when you finish
+  recording. No further Send click is needed.
+- **After review** keeps a preview until you press **Send**. This also starts
+  a three-second countdown.
+
+The countdown starts after saving the draft and obtaining any required
+confirmation. Its ring and Stop button appear with the recording. **Stop**,
+Escape or starting playback during the countdown leaves a preview without
+transmitting the audio. During capture, **Stop and preview** and Escape also
+keep a preview. The trash button stops capture or the countdown before asking
+for confirmation. **Keep draft** retains a preview without restarting
+the timer. The time limit always keeps a preview.
+
+A countdown belongs to one send attempt. It never survives a restart, follows
+a different conversation or authorizes a different provider. Expiry rechecks
+the current composer before checkpointing the send. Status checks and local
+draft saves never start a countdown. Key repeat cannot start another capture
+or submit a saved preview.
 
 Switching applications or minimizing the desktop window leaves capture running.
 Unmodified Space and Escape stay local to Zerus. **Settings > Voice input >
@@ -61,15 +75,16 @@ This device > Global recording shortcuts** offers four choices.
   retains the original shortcut for people who already enabled it.
 - **Send or preview** requests Ctrl+Space for the main action
   and Ctrl+Esc for preview. Selecting this mode explicitly allows sending
-  from other apps when preview before sending is off.
+  from other apps in automatic mode.
 
 The settings page shows the assigned keys in action order or an error.
 Linux negotiates them through the desktop portal. A recording starts only
-in Zerus. Global commands require exactly one active recording.
-The recording time limit also keeps a preview.
+in Zerus. Global commands require exactly one active recording or countdown.
+The preview shortcut also stops a countdown.
 
 A session audio draft appears in Activity with a player and a Send button.
-The menu holds provider selection, refresh, details and confirmed deletion.
+The menu holds provider selection, refresh and details. The trash button
+is visible on the draft.
 The same message takes over on host acceptance. The elapsed time describes
 progress and never enables recovery. A missing provider requires a choice or
 refresh. When acceptance is unknown, Check queries the original request.
@@ -84,10 +99,10 @@ unlocked recording requests sending by default. A left drag cancels and an upwar
 drag locks. A locked recording continues after release, with separate
 Stop/preview, Send and Cancel controls.
 
-**Preview before sending** in Voice settings retains both audio and video for
-review and a separate **Send**. Desktop shows **Stop** as the recording button;
-Android retains the preview on release. The device-local preference defaults off
-and is captured at recording start; changing it cannot send an existing recording.
+On Android, **Preview before sending** in Voice settings retains both audio
+and video for review and a separate **Send** on release. The device-local
+preference defaults off and is captured at recording start. Changing this
+setting cannot send an existing recording.
 On both platforms,
 system cancellation, lost focus, navigation, permission callbacks and capture
 limits cannot submit. Completed, explicitly stopped recordings retain a preview. Provider discovery cannot

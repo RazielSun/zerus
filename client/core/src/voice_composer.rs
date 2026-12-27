@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The shortest recording kept: 0.1 s.
 pub const MIN_PCM_BYTES: usize = 3200;
@@ -336,9 +337,7 @@ enum Pending {
 #[derive(Clone, Debug)]
 enum Then {
     Selection,
-    Recorded {
-        send_after: bool,
-    },
+    Recorded,
     TranscriptionRequest,
     Send {
         call: Box<Call>,
@@ -369,6 +368,23 @@ pub struct Preview {
     pub id: String,
     pub pcm: Vec<u8>,
     pub video: Vec<u8>,
+}
+
+#[derive(Default)]
+enum AfterRecording {
+    #[default]
+    Preview,
+    Send,
+    AskDiscard,
+}
+
+// Never serialized. Restoring a saved recording always requires a fresh action.
+struct Countdown {
+    ticket: u64,
+    ready: Instant,
+    id: String,
+    target: Target,
+    chosen: Map<String, Value>,
 }
 
 /// One composer's voice recording.
@@ -402,7 +418,8 @@ pub struct VoiceComposer {
     profiles_loading: bool,
     profiles_validated: bool,
     video_supported: bool,
-    send_after_saved: bool,
+    after_recording: AfterRecording,
+    countdown: Option<Countdown>,
     preview_before_send: bool,
     seconds: u32,
     draft_polls: u32,
@@ -535,7 +552,8 @@ impl VoiceComposer {
             profiles_loading: false,
             profiles_validated: false,
             video_supported: false,
-            send_after_saved: false,
+            after_recording: AfterRecording::Preview,
+            countdown: None,
             preview_before_send: false,
             seconds: 0,
             draft_polls: 0,
@@ -606,6 +624,7 @@ impl VoiceComposer {
     }
 
     fn clear_recording(&mut self) {
+        self.countdown = None;
         self.pcm.clear();
         self.waveform.clear();
         self.transcript.clear();
@@ -627,6 +646,15 @@ impl VoiceComposer {
         input_visible: bool,
         preferences: Preferences,
     ) -> Vec<Effect> {
+        if self.countdown.as_ref().is_some_and(|send| {
+            !current.available
+                || !current.same_conversation(&send.target)
+                || current.session_id != send.target.session_id
+                || (!current.warning.is_empty() && send.target.warning.is_empty())
+        }) {
+            self.countdown = None;
+            self.notice = TARGET_CHANGED.into();
+        }
         self.current = current;
         self.input_visible = input_visible;
         self.preferences = preferences;
@@ -639,7 +667,7 @@ impl VoiceComposer {
         if key == self.loaded_key {
             return;
         }
-        self.send_after_saved = false;
+        self.after_recording = AfterRecording::Preview;
         self.generation += 1;
         self.effects.push(Effect::CancelRecorder);
         self.effects.push(Effect::StopPlayback);
@@ -796,6 +824,7 @@ impl VoiceComposer {
 
     /// Refresh: reads the providers again, keeping the recording.
     pub fn refresh(&mut self) -> Vec<Effect> {
+        self.countdown = None;
         self.load_profiles();
         self.take()
     }
@@ -975,6 +1004,7 @@ impl VoiceComposer {
     /// The user chose a provider row. Not while a refusal binds the
     /// recording to its provider.
     pub fn choose_provider(&mut self, index: usize) -> Vec<Effect> {
+        self.countdown = None;
         if !self.rejection.is_empty() || index >= self.providers.len() {
             return Vec::new();
         }
@@ -1007,7 +1037,8 @@ impl VoiceComposer {
         }
         self.notice.clear();
         self.state = State::Saving;
-        self.save(Then::Recorded { send_after: false }, false);
+        self.after_recording = AfterRecording::Preview;
+        self.save(Then::Recorded, false);
         self.take()
     }
 
@@ -1144,7 +1175,7 @@ impl VoiceComposer {
         self.video.clear();
         self.video_meta.clear();
         self.capture_video = !target.draft_only && self.preferences.video_mode;
-        self.send_after_saved = false;
+        self.after_recording = AfterRecording::Preview;
         self.preview_before_send = target.draft_only || self.preferences.preview_before_send;
         self.target = target;
         self.transcript.clear();
@@ -1166,15 +1197,15 @@ impl VoiceComposer {
             return;
         }
         if self.preview_before_send {
-            self.send_after_saved = false;
+            self.after_recording = AfterRecording::Preview;
             self.stop();
             return;
         }
         // A Send click never waits for late provider discovery to become a
         // future Send.
-        self.send_after_saved =
-            !self.selected_profile().is_empty() && (!self.capture_video || self.video_supported);
-        if !self.send_after_saved {
+        if !self.selected_profile().is_empty() && (!self.capture_video || self.video_supported) {
+            self.after_recording = AfterRecording::Send;
+        } else {
             self.notice = if self.capture_video && !self.video_supported {
                 VIDEO_NEEDS_UPDATE
             } else {
@@ -1187,8 +1218,9 @@ impl VoiceComposer {
 
     /// Stop and preview. Focus changes alone do not request a stop.
     pub fn stop_recording(&mut self, forget_send: bool) -> Vec<Effect> {
+        self.countdown = None;
+        self.after_recording = AfterRecording::Preview;
         if forget_send {
-            self.send_after_saved = false;
             self.effects.push(Effect::StopPlayback);
         }
         self.stop();
@@ -1199,7 +1231,7 @@ impl VoiceComposer {
         if self.state == State::Starting {
             self.generation += 1;
             self.effects.push(Effect::CancelRecorder);
-            self.send_after_saved = false;
+            self.after_recording = AfterRecording::Preview;
             self.state = State::Idle;
             return;
         }
@@ -1251,8 +1283,7 @@ impl VoiceComposer {
         self.waveform = preview_waveform(&self.pcm);
         self.id = (self.ids)();
         self.state = State::Saving;
-        let send_after = std::mem::take(&mut self.send_after_saved);
-        self.save(Then::Recorded { send_after }, false);
+        self.save(Then::Recorded, false);
         self.take()
     }
 
@@ -1289,7 +1320,7 @@ impl VoiceComposer {
     }
 
     fn fail(&mut self, error: &str, kind: NoticeKind) {
-        self.send_after_saved = false;
+        self.after_recording = AfterRecording::Preview;
         self.state = State::Idle;
         error.clone_into(&mut self.notice);
         self.notice_kind = kind;
@@ -1307,6 +1338,9 @@ impl VoiceComposer {
     }
 
     fn send_now(&mut self) {
+        if self.countdown.is_some() {
+            return;
+        }
         if self.target.draft_only {
             if self.state != State::Preview {
                 return;
@@ -1380,7 +1414,7 @@ impl VoiceComposer {
             }));
             return;
         }
-        self.submit(chosen);
+        self.start_countdown(chosen);
     }
 
     /// The cold-cache question's answer: sends only if nothing changed while
@@ -1400,8 +1434,47 @@ impl VoiceComposer {
         {
             return self.take();
         }
-        self.submit(chosen);
+        self.start_countdown(chosen);
         self.take()
+    }
+
+    fn start_countdown(&mut self, chosen: Map<String, Value>) {
+        if self.countdown.is_some() {
+            return;
+        }
+        self.effects.push(Effect::StopPlayback);
+        self.tokens += 1;
+        self.countdown = Some(Countdown {
+            ticket: self.tokens,
+            ready: Instant::now() + Duration::from_secs(3),
+            id: self.id.clone(),
+            target: self.current.clone(),
+            chosen,
+        });
+    }
+
+    /// The view starts its timer only after receiving the saved draft.
+    /// A delayed event from a stopped timer cannot submit a newer attempt.
+    pub fn countdown_elapsed(&mut self, ticket: u64, now: Instant) -> Vec<Effect> {
+        let Some(send) = self.countdown.take_if(|send| send.ticket == ticket) else {
+            return Vec::new();
+        };
+        if now >= send.ready
+            && self.state == State::Preview
+            && self.id == send.id
+            && self.target.same_conversation(&send.target)
+            && self.current.same_conversation(&send.target)
+            && self.current.available
+            && self.selected_profile() == send.chosen
+        {
+            self.submit(send.chosen);
+        }
+        self.take()
+    }
+
+    /// Listening and Stop never discard the draft or arm a future send.
+    pub fn cancel_countdown(&mut self) {
+        self.countdown = None;
     }
 
     fn submit(&mut self, chosen: Map<String, Value>) {
@@ -1487,6 +1560,12 @@ impl VoiceComposer {
     /// Discard (Cancel message for an uncertain send): asks before deleting
     /// a saved recording.
     pub fn discard(&mut self) -> Vec<Effect> {
+        self.countdown = None;
+        if self.state == State::Recording {
+            self.after_recording = AfterRecording::AskDiscard;
+            self.stop();
+            return self.take();
+        }
         if matches!(self.state, State::Submitting | State::Saving) {
             return Vec::new();
         }
@@ -1517,7 +1596,7 @@ impl VoiceComposer {
         }
         self.generation += 1;
         self.effects.push(Effect::CancelRecorder);
-        self.send_after_saved = false;
+        self.after_recording = AfterRecording::Preview;
         self.effects.push(Effect::StopPlayback);
         self.clear_recording();
         self.state = State::Idle;
@@ -1584,13 +1663,16 @@ impl VoiceComposer {
                     self.notice = SAVE_SELECTION_FAILED.into();
                 }
             }
-            Then::Recorded { send_after } => {
+            Then::Recorded => {
                 self.state = State::Preview;
+                let after = std::mem::take(&mut self.after_recording);
                 if !ok {
                     self.notice = SAVE_RECORDING_FAILED.into();
                 }
-                if ok && send_after {
-                    self.send_now();
+                match after {
+                    AfterRecording::Send if ok => self.send_now(),
+                    AfterRecording::AskDiscard => return self.discard(),
+                    _ => {}
                 }
             }
             Then::TranscriptionRequest => {
@@ -2099,6 +2181,8 @@ pub struct Shown {
     pub key: String,
     pub id: String,
     pub state: State,
+    /// Single-use timer ticket. The persisted state remains an unsent preview.
+    pub countdown: Option<u64>,
     /// The composer shows its recording state.
     pub recording: bool,
     pub hint: Option<String>,
@@ -2163,6 +2247,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         key: current.key.clone(),
         id: c.id.clone(),
         state: c.state,
+        countdown: c.countdown.as_ref().map(|send| send.ticket),
         recording: recording
             || c.state == State::Starting
             || (c.target.draft_only && c.state == State::Saving),
@@ -2170,7 +2255,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             if c.preview_before_send {
                 "Recording. Space or Esc to preview."
             } else {
-                "Recording. Space to send, Esc to preview."
+                "Recording. Space starts a 3-second countdown. Esc keeps a preview."
             }
             .to_owned()
         }),
@@ -2199,7 +2284,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             if c.preview_before_send {
                 format!("Stop ({duration})")
             } else {
-                format!("Send ({duration})")
+                format!("Finish ({duration})")
             }
         } else {
             match c.state {
@@ -2215,7 +2300,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             if c.preview_before_send {
                 "Stop recording and preview before sending. Space or Esc to preview."
             } else {
-                "Send recording. Space to send, Esc to preview."
+                "Finish recording. Space starts a 3-second countdown. Esc keeps a preview."
             }
             .into()
         } else if c.preferences.video_mode {
@@ -2239,7 +2324,11 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         .into(),
         cancel_visible: c.state == State::Starting || recording,
         preview: preview.then(|| format!("Voice {duration}")),
-        duration_ms: c.pcm.len() / 32,
+        duration_ms: if recording {
+            c.seconds as usize * 1000
+        } else {
+            c.pcm.len() / 32
+        },
         waveform: c.waveform.clone(),
         checking_providers: c.profiles_loading,
         retry_authorized: c.state == State::Preview && !c.rejection.is_empty(),
@@ -2256,7 +2345,8 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         .into(),
         providers: c.providers.clone(),
         provider: c.current_provider,
-        provider_enabled: c.state == State::Preview
+        provider_enabled: c.countdown.is_none()
+            && c.state == State::Preview
             && c.rejection.is_empty()
             && c.profiles_validated
             && !c.profiles_loading,
@@ -2267,7 +2357,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         }
         .into(),
         provider_tooltip: c.profile_error.clone(),
-        refresh_enabled: c.state == State::Preview && !c.profiles_loading,
+        refresh_enabled: c.countdown.is_none() && c.state == State::Preview && !c.profiles_loading,
         refresh_label: if c.profiles_loading {
             "Checking…"
         } else {
@@ -2291,6 +2381,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         .into(),
         send_enabled: c.state == State::Uncertain
             || (c.state == State::Preview
+                && c.countdown.is_none()
                 && current.available
                 && current.same_conversation(&c.target)
                 && ((current.draft_only && !c.transcript.is_empty()) || !selected.is_empty())

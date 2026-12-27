@@ -326,7 +326,9 @@ export function Composer() {
       if (event.type === "keyup") {
         if (!held.delete(key)) return;
       } else if (!(event.repeat && held.has(key))) {
-        if (voice.shown()?.state !== "recording" || event.defaultPrevented || event.isComposing
+        const current = voice.shown();
+        const stop = key === "Escape" && (current?.countdown != null || current?.state === "saving");
+        if ((!stop && current?.state !== "recording") || event.defaultPrevented || event.isComposing
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
             || document.querySelector("dialog[open]")) return;
         // Never send when Space is typing into another editor or activating a menu.

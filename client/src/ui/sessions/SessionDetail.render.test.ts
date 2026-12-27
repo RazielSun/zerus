@@ -4161,7 +4161,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   for (const voice_icon of ["send","stop"]) {
     show({ ...recording, voice_icon });
     expect(host.querySelector(".rec-slot")?.getAttribute("title")).toBe(voice_icon === "send"
-      ? "Recording. Space to send, Esc to preview." : "Recording. Space or Esc to preview.");
+      ? "Recording. Space starts a 3-second countdown. Esc keeps a preview." : "Recording. Space or Esc to preview.");
     for (const escape of [true,false]) {
       commands.mockClear();
       const key = escape ? { key:"Escape", code:"Escape" } : { key:" ", code:"Space" };
@@ -4179,7 +4179,29 @@ it("keeps recording across app switches and hands one Activity preview over to t
   await vi.waitFor(() => expect(player()?.disabled).toBe(false));
   const original = player()!;
   expect(host.querySelector(".cmp-voice-panel")).toBeNull();
+  const arm = (ticket:number) => show({countdown:ticket,send_enabled:false,provider_enabled:false,refresh_enabled:false});
+  arm(1);
+  expect(host.querySelector(".vm-clock")?.textContent).toBe("3");
+  expect(action()?.textContent).toBe("Stop");
+  expect(player()).toBe(original);
+  action()!.click();
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  arm(2);
+  commands.mockClear();
+  window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape"}));
+  window.dispatchEvent(new KeyboardEvent("keyup",{key:"Escape",code:"Escape"}));
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  arm(3);
+  host.querySelector<HTMLButtonElement>(".vm-trash")!.click();
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard"});
+  arm(4);
   original.click();
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  show({});
   await flush();
   expect(preview).toHaveBeenCalledWith(connect.mock.calls.at(-1)![0], id);
   expect(action()?.textContent).toBe("Send");

@@ -2070,12 +2070,14 @@ download a model and never falls back to another provider.
 
 On desktop, click **Voice** in the message toolbar to start recording. The icon
 immediately to its right switches voice/video mode without starting capture;
-it stays disabled while opening, recording or retaining a preview. Recording
-continues after the click. Click **Send** to send, or **Stop and preview** to
-review it with **Play**, **Discard** or **Send**. Enable **Preview before sending**
-in Voice input settings to show **Stop** instead of **Send** while recording
-audio or video. The setting is local to this device and applies to the next
-recording; existing drafts and deliveries are unchanged. Audio recordings
+it is unavailable during capture or review. Under **Settings > Voice input >
+Sending recordings**, choose **Automatically** to send three seconds after
+finishing or **After review** to keep a preview until you click **Send**.
+Every send includes a three-second countdown before audio leaves the device.
+**Stop**, Escape or playing the draft during that countdown keeps it for review.
+During recording, Space follows the selected mode and Escape keeps a preview.
+The trash button asks before deleting. Keeping the draft cancels the send.
+This device's setting applies from the next recording. Audio recordings
 are limited to two minutes and remain separate from the typed draft. Capture
 opens the local microphone without waiting for speech computers or providers.
 Provider discovery runs in the background. If it fails, the recording remains

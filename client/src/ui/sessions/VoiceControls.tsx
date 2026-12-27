@@ -9,13 +9,13 @@ import { voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../st
 import { recordingBlob } from "./voice-playback";
 import { mediaPlayback } from "../../store/mediaPlayback";
 import { tr, trc } from "../../i18n";
-import { ChipPopover } from "./ChipPopover";
+import { VoiceCountdown } from "./VoiceCountdown";
 
 const icon = (name: string) => ({ microphone: "mic", stop: "square", send: "arrow-up" }[name] ?? name);
 
 /** Use the action latched at recording start, even after a settings edit. */
 export const recordingHint = (shown: VoiceShown) => shown.voice_icon === "send"
-  ? tr("Recording. Space to send, Esc to preview.")
+  ? tr("Recording. Space starts a 3-second countdown. Esc keeps a preview.")
   : tr("Recording. Space or Esc to preview.");
 
 export function VoiceToolbar(props: { voice: SessionVoice }) {
@@ -28,45 +28,49 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
   // Never unmount Stop, Send, Cancel or recovery as a result of a preference
   // change. The composer owns the driver, preview and pending decisions.
   const retained = () => recording() || notice() || captureControls() || shown()?.state === "starting" || shown()?.state === "saving";
-  const [controlsOpen, setControlsOpen] = createSignal(false);
-  const [keyboard, setKeyboard] = createSignal(false);
-  let mode!: HTMLButtonElement;
-  createEffect(() => { if (!captureControls()) setControlsOpen(false); });
   const title = () => recording() ? recordingHint(shown()!)
     : props.voice.error() || (video() && support()?.available === false ? support()?.reason : undefined)
     || (shown()?.voice_enabled === false ? shown()?.voice_detail : undefined)
     || (video() ? tr("Click to start a video recording.") : tr("Click to start a voice recording."));
-  const label = () => recording() || shown()?.state === "starting" || shown()?.state === "saving"
-    ? shown()?.voice_label : video() ? tr("Video") : tr("Voice");
-  const modeLabel = () => captureControls() ? tr("Recording controls")
-    : video() ? tr("Switch to voice recording") : tr("Switch to video recording");
-  const closeControls = (focus = false) => { setControlsOpen(false); if (focus) mode.focus(); };
+  const label = () => {
+    const current = shown();
+    if (current?.state === "recording" && current.duration_ms != null) {
+      const seconds = Math.floor(current.duration_ms / 1000);
+      const time = Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0");
+      return current.voice_icon === "send" ? tr("Finish %1",time) : tr("Stop %1",time);
+    }
+    return recording() || current?.state === "starting" || current?.state === "saving"
+      ? current?.voice_label : video() ? tr("Video") : tr("Voice");
+  };
+  const modeLabel = () => video() ? tr("Switch to voice recording") : tr("Switch to video recording");
   return <Show when={enabled() || retained()}>
     <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice() }}
       title={notice() ? shown()?.notice_detail : title()} aria-label={notice() ? shown()?.notice_label : label()}
       aria-haspopup={notice() ? "dialog" : undefined}
       disabled={!notice() && (changingMode() || !shown()?.voice_enabled || (!recording() && video() && support()?.available === false))}
-      onClick={() => { if (notice()) props.voice.openNotice(); else if (recording() || enabled()) void props.voice.input({ kind: "press" }); }}>
+      onClick={() => { if (notice()) props.voice.openNotice(); else if (recording()) void props.voice.input({kind:"finish_recording"}); else if (enabled()) void props.voice.input({kind:"press"}); }}>
       <Icon name={notice() ? "circle-alert" : recording() ? icon(shown()?.voice_icon ?? "stop") : video() ? "video" : "mic"} size={13} />
       <span class="rec-label ell">{notice() ? shown()?.notice_label : label()}</span>
     </button>
-    <button ref={mode} type="button" class="tchip icon" disabled={!captureControls() && (!enabled() || changingMode() || !shown()?.mode_enabled || recording())}
-      aria-label={modeLabel()} title={modeLabel()} aria-haspopup={captureControls() ? "dialog" : undefined} aria-expanded={captureControls() ? controlsOpen() : undefined}
-      onClick={(event) => {
-        if (captureControls()) { setKeyboard(event.detail === 0); setControlsOpen(!controlsOpen()); return; }
-        void switchMode(() => props.voice.input({ kind: "update", input_visible: true }));
-      }}><Icon name={captureControls() ? "chevron-down" : video() ? "mic" : "video"} size={13} /></button>
-    <ChipPopover open={controlsOpen()} anchor={mode} label={tr("Recording controls")} keyboard={keyboard()} width={268} onClose={closeControls}>
-      <div class="cache-actions">
-        <Show when={stopPreview()}>
-          <button type="button" class="btn small" title={tr("Stop and keep the recording for review. Esc does the same.")}
-            onClick={() => { closeControls(true); void props.voice.input({ kind: "stop", forget_send: false }); }}>{tr("Stop and preview")}</button>
-        </Show>
-        <Show when={shown()?.cancel_visible}>
-          <button type="button" class="btn small" onClick={() => { closeControls(true); void props.voice.input({ kind: "discard" }); }}>{tr("Cancel recording")}</button>
-        </Show>
-      </div>
-    </ChipPopover>
+    <Show when={captureControls()} fallback={
+      <button type="button" class="tchip icon" disabled={changingMode() || !shown()?.mode_enabled || recording()}
+        aria-label={modeLabel()} title={modeLabel()}
+        onClick={() => void switchMode(() => props.voice.input({ kind:"update", input_visible:true }))}>
+        <Icon name={video() ? "mic" : "video"} size={13}/>
+      </button>
+    }>
+      <Show when={stopPreview()}>
+        <button type="button" class="tchip icon" aria-label={tr("Stop and preview")}
+          title={tr("Stop and keep the recording for review. Esc does the same.")}
+          onClick={() => void props.voice.input({ kind:"stop", forget_send:false })}>
+          <Icon name="square" size={14}/>
+        </button>
+      </Show>
+      <Show when={shown()?.cancel_visible}>
+        <button type="button" class="tchip icon rec-trash" title={tr("Cancel recording")} aria-label={tr("Cancel recording")}
+          onClick={() => void props.voice.input({kind:"discard"})}><Icon name="trash" size={15}/></button>
+      </Show>
+    </Show>
   </Show>;
 }
 
@@ -108,6 +112,7 @@ export function VoicePreview(props: { voice: SessionVoice }) {
     if (playing()) { player?.pause(); return; }
     const id = shown()?.id;
     if (!id) return;
+    voice.stopCountdown();
     if (!claim?.current()) claim = mediaPlayback.take(clear);
     const mine = generation;
     busy = true;
@@ -137,13 +142,21 @@ export function VoicePreview(props: { voice: SessionVoice }) {
         </Show>
         <Show when={shown()?.preview}>
           <div class="cmp-voice-preview">
-            <span class="muted">{shown()?.preview}</span>
+            <Show when={shown()?.countdown != null} fallback={<span class="muted">{shown()?.preview}</span>}>
+              <VoiceCountdown voice={voice}/>
+            </Show>
             <button type="button" class="btn small" disabled={!shown()?.play_enabled || (shown()?.state !== "preview" && shown()?.state !== "uncertain")} onClick={() => { void play(); }}>{playing() ? trc("media playback", "Pause") : trc("media playback", "Play")}</button>
             <Dropdown class="field" aria-label={tr("Voice provider")} title={shown()?.provider_tooltip} value={shown()?.provider ?? -1} disabled={!shown()?.provider_enabled}
               onChange={(value) => { void voice.input({ kind: "choose_provider", index: Number(value) }); }} options={[...(shown()?.provider == null ? [{ value: -1, label: shown()?.provider_placeholder }] : []), ...((shown()?.providers ?? []) ?? []).map((provider, i) => ({ value: i, label: voiceProviderLabel(provider) }))]} />
             <button type="button" class="btn small" title={tr("Refresh available voice providers without recording again")} disabled={!shown()?.refresh_enabled} onClick={() => { void voice.input({ kind: "refresh" }); }}>{shown()?.refresh_label}</button>
             <button type="button" class="btn small" disabled={!shown()?.discard_enabled} onClick={() => { void voice.input({ kind: "discard" }); }}>{shown()?.discard_label}</button>
-            <button type="button" class="btn small primary" disabled={!shown()?.send_enabled} onClick={() => { void voice.input({ kind: "send" }); }}>{shown()?.send_label}</button>
+            <Show when={shown()?.countdown != null} fallback={
+              <button type="button" class="btn small primary" disabled={!shown()?.send_enabled}
+                onClick={e=>{ if (e.detail <= 1) void voice.input({kind:"send"}); }}>{shown()?.send_label}</button>
+            }>
+              <button type="button" class="btn small" title={tr("Stop sending and keep the recording")}
+                onClick={voice.stopCountdown}><Icon name="square" size={14}/>{trc("voice countdown", "Stop")}</button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -188,7 +201,7 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
       <Show when={kind() === "notice" && canRetry()}><button type="button" class="btn" onClick={retry}>{tr("Retry recording")}</button></Show>
       <Show when={kind() === "permission"} fallback={<Show when={kind() === "ask"}>
         <button type="button" class={voice.ask()?.kind === "discard" ? "btn solid-danger" : "btn"} onClick={() => voice.confirm(true)}>{voice.ask()?.kind === "discard" ? tr("Discard recording") : voice.ask()?.kind === "direct_audio" ? tr("Send audio") : tr("Send with full context")}</button>
-        <button type="button" class="btn primary" data-initial onClick={cancel}>{tr("Cancel")}</button>
+        <button type="button" class="btn primary" data-initial onClick={cancel}>{voice.ask()?.kind === "discard" ? tr("Keep draft") : tr("Cancel")}</button>
       </Show>}>
         <Show when={permission()?.can_open}><button type="button" class="btn" onClick={() => {
           void bridge.voiceOpenSettings().then(() => voice.closePermission(), () => setPermission((old) => ({ can_open: old?.can_open ?? false, text: `${tr("Could not open system settings automatically.")}\n\n${old?.text ?? ""}` })));

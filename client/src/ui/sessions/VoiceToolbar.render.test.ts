@@ -35,22 +35,20 @@ function mount(initial: Partial<VoiceShown>) {
   return { input, openNotice, setShown, button, control };
 }
 
-it("Stop and preview stops a send-immediately recording and keeps it for review (Qt SpeechComposer.cpp:90-92)", () => {
-  const { input, button, control } = mount(recording("send"));
-  expect(button("Stop and preview")).toBeUndefined();
-  control("Recording controls")!.click();
-  const stop = button("Stop and preview");
-  expect(stop).toBeDefined();
-  stop!.click();
+it("keeps Stop and trash visible during automatic capture without opening a menu", () => {
+  const { input, control } = mount(recording("send"));
+  control("Stop and preview")!.click();
   expect(input).toHaveBeenCalledExactlyOnceWith({ kind: "stop", forget_send: false });
+  control("Cancel recording")!.click();
+  expect(input).toHaveBeenLastCalledWith({ kind: "discard" });
 });
 
-it("is not repeated where the record button itself stops to preview, and goes when recording ends", () => {
-  const { button, setShown, control } = mount(recording("stop"));
-  control("Recording controls")!.click();
-  expect(button("Stop and preview")).toBeUndefined();
-  setShown({ ...recording("send"), state: "preview", recording: false, stop_preview: false } as VoiceShown);
-  expect(button("Stop and preview")).toBeUndefined();
+it("keeps trash visible without a second Stop in review mode", () => {
+  const { setShown, control } = mount(recording("stop"));
+  expect(control("Stop and preview")).toBeNull();
+  expect(control("Cancel recording")).toBeTruthy();
+  setShown({ ...recording("send"), state: "preview", recording: false, stop_preview: false, cancel_visible:false } as VoiceShown);
+  expect(control("Cancel recording")).toBeNull();
 });
 
 const idle = (notice: Partial<VoiceShown>): Partial<VoiceShown> => ({
@@ -70,10 +68,9 @@ it("disables idle recording and its probe without stranding a live capture or no
     expect(voiceVideo).toHaveBeenCalledOnce();
     expect(button("Voice")).toBeDefined();
     setShown(recording("send") as VoiceShown);
-    control("Recording controls")!.click();
-    const stop = button("Stop and preview")!;
+    const stop = control("Stop and preview")!;
     await setExtensionEnabled("composer.recording", false);
-    expect(button("Stop and preview")).toBe(stop);
+    expect(control("Stop and preview")).toBe(stop);
     expect(input).not.toHaveBeenCalled();
     stop.click();
     expect(input).toHaveBeenCalledExactlyOnceWith({ kind: "stop", forget_send: false });

@@ -201,9 +201,21 @@ export function VoiceSection() {
   return (
     <>
       <SectionHead title={trNoop("Voice input")} />
-      <Group>
-        <Check label={trNoop("Preview before sending")} checked={flag("speech/preview_before_send")} onChange={(on) => void setSetting("speech/preview_before_send", on)} />
-        <p class="set-group-hint">{tr("During recording, Space follows the main button. With preview enabled it stops for review, otherwise it sends. Esc always keeps a preview.")}</p>
+      <Group title={trNoop("Sending recordings")} anchor="voice-send">
+        <div role="radiogroup" aria-label={tr("Sending recordings")}>
+          <For each={[false,true]}>{review =>
+            <label class="voice-send-option">
+              <input type="radio" name="voice-send-mode" checked={flag("speech/preview_before_send") === review}
+                onChange={event => { if (event.currentTarget.checked) void setSetting("speech/preview_before_send",review); }}/>
+              <span>
+                <span class="set-label">{review ? tr("After review") : tr("Automatically")}</span>
+                <span class="set-hint">{review
+                  ? tr("Keep a preview until you press Send. You then have 3 seconds to stop it.")
+                  : tr("Send 3 seconds after you finish recording. Stop or Esc keeps a preview.")}</span>
+              </span>
+            </label>
+          }</For>
+        </div>
       </Group>
       <Show when={direct() !== null || directError()}>
         <Group>

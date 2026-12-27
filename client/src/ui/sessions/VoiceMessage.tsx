@@ -6,6 +6,7 @@ import { directOption, voiceProviderLabel, type VoiceShown } from "../../store/v
 import { tr, trc } from "../../i18n";
 import { Icon } from "../lib/icons";
 import type { MediaMessage } from "./types";
+import { VoiceCountdown } from "./VoiceCountdown";
 import { VoiceFeed } from "./voice-draft";
 import { voiceStateDetail, voiceStateLabel } from "./transcript";
 import { extensionEnabled } from "../../extensions/registry";
@@ -19,6 +20,7 @@ function choices(v: VoiceShown) {
 
 /** Never grant retry or infer a failed provider from an elapsed timer. */
 export function draftStatus(v: VoiceShown) {
+  if (v.countdown != null) return { icon:"clock", label:tr("Scheduled to send"), action:"stop" };
   if (v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Audio receipt unconfirmed"), action:"check" };
   if (v.state === "submitting") return { icon:"arrow-up", label:tr("Sending recording…") };
   if (v.state === "saving") return { icon:"clock", label:tr("Saving recording…") };
@@ -67,7 +69,7 @@ export function voiceControls(it: MediaMessage, player: Player) {
   };
   const status = createMemo(() => {
     const v = shown();
-    if (v?.state === "preview" && !v.needs_save && feed?.scope()?.offline)
+    if (v?.state === "preview" && v.countdown == null && !v.needs_save && feed?.scope()?.offline)
       return { icon:"wifi-off", tone:"review", label:tr("Connection lost"), action:"refresh" };
     if (v) return draftStatus(v);
     const state = it.state;
@@ -122,11 +124,9 @@ export function voiceControls(it: MediaMessage, player: Player) {
     }
     if (!providersOnly && voice && v?.refresh_enabled)
       items.push({ label:tr("Refresh providers"), icon:"refresh-cw", action:safe(() => { void voice.input({kind:"refresh"}); }) });
-    if (!providersOnly && (canCancel() || (voice && v?.discard_enabled))) {
+    if (!providersOnly && (canCancel() || (voice && v?.state === "uncertain" && v.discard_enabled))) {
       if (items.length) items.push({ separator:true });
-      if (v && voice && v.state !== "uncertain")
-        items.push({ label:tr("Delete draft"), icon:"trash", danger:true, action:safe(() => { void voice.input({kind:"discard"}); }) });
-      else items.push({ label:tr("Cancel delivery"), icon:"x", danger:true, action:safe(() => setQuestion({
+      items.push({ label:tr("Cancel delivery"), icon:"x", danger:true, action:safe(() => setQuestion({
         text:tr("Cancel delivery of this voice message? The recording will stay in Activity."),
         confirm:safe(() => { if (voice) void voice.input({kind:"discard"}); else void check(true); }),
       })) });
@@ -142,7 +142,8 @@ export function voiceControls(it: MediaMessage, player: Player) {
     if (act() === "record" && canRecord()) { void feed?.session()?.input({kind:"press"}); return; }
     const voice = driver(), v = shown();
     if (!voice || !v) return;
-    if (act() === "choose") actions(button,true);
+    if (act() === "stop") voice.stopCountdown();
+    else if (act() === "choose") actions(button,true);
     else if (act() === "save") void voice.input({kind:"save_again", id:v.id});
     else if (act() === "refresh") { if (v.refresh_enabled) void voice.input({kind:"refresh"}); }
     else if (["check","send","retry"].includes(act() ?? "") && v.send_enabled) void voice.input({kind:"send"});
@@ -160,13 +161,19 @@ export function voiceControls(it: MediaMessage, player: Player) {
     </dialog>
   }</Show>;
   const head = () => <>
+    <Show when={shown()?.countdown == null} fallback={<Show when={driver()}>{voice => <VoiceCountdown voice={voice()}/>}</Show>}>
     <span class="vm-state" data-state={shown()?.state ?? it.state} classList={{issue:!!status().tone, review:status().tone==="review"}}
       role="img" aria-label={status().label} title={title()}>
       <Icon name={status().icon} size={15}/>
       <Show when={timing() && it.createdAt}>{start => <time class="tabular">{duration(start())}</time>}</Show>
       <Show when={status().tone}><span class="vm-warning" role="status">{status().label}</span></Show>
     </span>
-    <Show when={it.media === "voice" || it.error || canCancel()}>
+    </Show>
+    <Show when={shown()?.state === "preview" && shown()?.discard_enabled}>
+      <button type="button" class="icon-btn vm-trash" title={tr("Delete draft")} aria-label={tr("Delete draft")}
+        onClick={() => void driver()?.input({kind:"discard"})}><Icon name="trash" size={16}/></button>
+    </Show>
+    <Show when={shown()?.countdown == null && (it.media === "voice" || it.error || canCancel())}>
       <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
         onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
     </Show>
@@ -174,10 +181,11 @@ export function voiceControls(it: MediaMessage, player: Player) {
   const primary = () => <Show when={act()}>{action=>
     <button type="button" class="btn small vm-action" classList={{primary:action()==="send" || action()==="choose"}}
       disabled={busy() || (action()==="refresh" ? !shown()?.refresh_enabled : ["check","send","retry"].includes(action()) && !shown()?.send_enabled)}
-      onClick={e=>click(e.currentTarget)}>
-      <span>{action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
+      title={action()==="stop" ? tr("Stop sending and keep the recording") : undefined}
+      onClick={e=>{ if (e.detail <= 1 || action() === "stop") click(e.currentTarget); }}>
+      <span>{action()==="stop" ? trc("voice countdown", "Stop") : action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
         : action()==="record" ? tr("Record again") : action()==="save" ? tr("Save") : tr("Check")}</span>
-      <Icon name={action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+      <Icon name={action()==="stop" ? "square" : action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
     </button>
   }</Show>;
   return { driver, shown, head, primary, action:act, dialog };
