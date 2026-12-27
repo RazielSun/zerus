@@ -360,7 +360,12 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
     return <div class="tg-saved">
       <div class="tg-destination">
         <div class="tg-route">
-          <bdi>{name()}</bdi><Icon name="arrow-right" /><strong><bdi>{row.forum.title}</bdi></strong>
+          <bdi>{name()}</bdi><Icon name="arrow-right" />
+          <button type="button" class="tg-group-link" role="link" disabled={busy()}
+            title={tr("Open “%1” in Telegram", row.forum.title)} aria-label={tr("Open “%1” in Telegram", row.forum.title)}
+            onClick={() => run({ op: "open_forum", key: row.forum.key })}>
+            <bdi>{row.forum.title}</bdi><Icon name="external-link" size={13} />
+          </button>
         </div>
         <Show when={removing() !== row.forum.key}>
           <AutoExport chat={props.chat} forum={row.forum} project={row.forum.project} />
@@ -370,7 +375,7 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
                 title={name()} group={row.forum.title}
                 bot={view()!.bot!.name} disabled={busy()} refresh={() => void run({ op: "status" })} />
               <button class="btn" disabled={busy()} aria-label={tr("Change group for %1", name())} onClick={() => choose(row.forum.project)}>
-                {tr("Change group")}<Icon name="external-link" />
+                {tr("Change group")}
               </button>
             </Show>
             <button class="btn ghost" disabled={busy()} aria-label={tr("Unlink %1", row.forum.title)}

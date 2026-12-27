@@ -77,6 +77,10 @@ impl Messenger for Telegram {
         open_url(&open(chat))
     }
 
+    fn open_forum(group: i64) -> Result<()> {
+        open_url(&forum_url(group)?)
+    }
+
     fn restore(token: String, bot: &Person) -> Result<Self> {
         let api = Self::new(token)?;
         if api.bot_id != bot.id {
@@ -704,11 +708,24 @@ fn pick(bot: &Person, key: &str, pairing: &Pairing) -> String {
     format!("https://t.me/{}?{command}={key}{rights}", bot.name)
 }
 
+const CHANNEL_OFFSET: i64 = 1_000_000_000_000;
+
+fn forum_url(group: i64) -> Result<String> {
+    // Telegram reserves message 1 for General in a forum. This works even
+    // before exporting the first session and never creates an invitation.
+    let channel = group
+        .checked_neg()
+        .and_then(|id| id.checked_sub(CHANNEL_OFFSET))
+        .filter(|id| *id > 0)
+        .ok_or(super::STALE)?;
+    Ok(format!("https://t.me/c/{channel}/1"))
+}
+
 fn open(chat: &Chat) -> String {
     if chat.large {
         format!(
             "https://t.me/c/{}/{}",
-            -chat.id.group() - 1_000_000_000_000_i64,
+            -chat.id.group() - CHANNEL_OFFSET,
             chat.id.thread().unwrap_or(chat.message)
         )
     } else {
@@ -721,6 +738,17 @@ fn open(chat: &Chat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn forum_link_targets_general_without_an_invite_or_exported_session() {
+        assert_eq!(
+            forum_url(-1_001_234_567_890).unwrap(),
+            "https://t.me/c/1234567890/1"
+        );
+        for invalid in [0, -22, -CHANNEL_OFFSET, 1_001_234_567_890, i64::MIN] {
+            assert!(forum_url(invalid).is_err());
+        }
+    }
+
     #[test]
     fn polling_limit_survives_reactivation_only_for_the_same_bot() {
         let token = format!("42:{}", "a".repeat(24));

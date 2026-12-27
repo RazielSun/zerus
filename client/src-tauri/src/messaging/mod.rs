@@ -141,6 +141,7 @@ trait Messenger: Adapter + Clone + Send + 'static {
     fn setup() -> Result<()>;
     fn pair(bot: &Person, nonce: &str, pairing: &Pairing) -> Result<()>;
     fn open_chat(chat: &Chat) -> Result<()>;
+    fn open_forum(group: i64) -> Result<()>;
     /// Ephemeral presence only. Return how long to wait before refreshing it.
     fn typing(&self, chat: Address) -> Duration;
 }
@@ -439,6 +440,9 @@ pub enum Command {
     SelectForum {
         key: String,
         project: Option<String>,
+    },
+    OpenForum {
+        key: String,
     },
     RemoveForum {
         key: String,
@@ -1114,6 +1118,15 @@ impl<A: Messenger> Worker<A> {
                         candidate: None,
                     },
                 )?;
+            }
+            Command::OpenForum { key } => {
+                let forum = self
+                    .store
+                    .forums
+                    .iter()
+                    .find(|f| f.key == key && s.is_none() && account.is_some())
+                    .ok_or(STALE)?;
+                A::open_forum(forum.group)?;
             }
             Command::RemoveForum { key } if s.is_none() => {
                 let i = self

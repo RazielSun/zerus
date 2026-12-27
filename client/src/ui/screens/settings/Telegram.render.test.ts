@@ -350,6 +350,26 @@ it("shows the handoff steps and permits reopening Telegram without confirming a 
   await vi.waitFor(() => expect(button("Add project group")).toBeTruthy());
 });
 
+it("opens the selected Telegram group by opaque key even when two groups have the same title", async () => {
+  const forums = [
+    { key: "shared", project: null, title: "Team" },
+    { key: "dedicated", project: "p", title: "Team" },
+  ];
+  mock.mockResolvedValue({ ...connected, forums });
+  mount();
+  const links = () => document.querySelectorAll<HTMLButtonElement>('.tg-route [role="link"]');
+  await vi.waitFor(() => expect(links()).toHaveLength(2));
+  for (const [index, forum] of forums.entries()) {
+    const link = links()[index];
+    expect(link.getAttribute("aria-label")).toBe("Open “Team” in Telegram");
+    expect(link.textContent).toBe("Team");
+    link.click();
+    expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "open_forum", key: forum.key }, undefined);
+    await vi.waitFor(() => expect(links()[index].disabled).toBe(false));
+  }
+  expect(mock.mock.calls.map(c => c[1].op)).toEqual(["status", "open_forum", "open_forum"]);
+});
+
 it("shows each current destination and explains the fallback before unlinking a project", async () => {
   const shared = { key: "g", project: null, title: "Shared", automatic: true };
   const project = { key: "d", project: "p", title: "Studio" };

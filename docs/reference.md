@@ -2783,6 +2783,9 @@ project group takes precedence until unlinked. Returning to the shared
 group restores any saved exception for that project. Up to 64 exceptions
 can be stored.
 
+In Telegram settings, select the name of a shared or project group to open
+its General topic in Telegram. **Change group** chooses a new destination.
+
 Automatic export covers new sessions started from this desktop. Startup,
 resume, fresh listings and reconnects do not enroll existing sessions.
 For an existing session or one created elsewhere, open **External Chat**.

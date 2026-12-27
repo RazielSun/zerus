@@ -1355,7 +1355,7 @@ export type ChatCommand =
   | { op: "inherit_automatic"; key: string; project: string }
   | { op: "updates"; key: string; enabled: boolean }
   | { op: "export"; key: string; updates?: boolean }
-  | { op: "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
+  | { op: "open_forum" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
   collection_delay?: CollectionDelay;
