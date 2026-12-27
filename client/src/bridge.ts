@@ -1341,6 +1341,7 @@ export type ChatAccess = {
 };
 export type CollectionDelay = "five" | "ten" | "thirty" | "manual";
 export type BotAvatar = "mark" | "chat" | "pilot" | "jade" | "orbit"
+  | "frost" | "chitin" | "prism" | "flame" | "platinum"
   | "fold" | "buddy" | "flight" | "prompt" | "swift";
 export type ChatCommand =
   | { op: "sync_profile"; key: string; avatar: BotAvatar }
