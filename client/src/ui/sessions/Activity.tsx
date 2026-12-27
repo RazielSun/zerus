@@ -217,20 +217,20 @@ const mediaTime = (ms: number) => {
 
 /** Delivery state glyph (18 px); media state never claims reading or completion. */
 function DeliveryGlyph(props: { item: MediaMessage }) {
-  const s = props.item.state;
+  const state = () => props.item.state;
   return (
-    <span class="vm-state" data-state={s} classList={{ issue: voiceStateIssue(s) }} title={voiceStateDetail(s)} role="img" aria-label={tr(VOICE_STATE_LABEL[s])}>
+    <span class="vm-state" data-state={state()} classList={{ issue: voiceStateIssue(state()) }} title={voiceStateDetail(state())} role="img" aria-label={tr(VOICE_STATE_LABEL[state()])}>
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <Show when={s === "submitted"} fallback={
-          <Show when={s === "cancelled"} fallback={
+        <Show when={state() === "submitted"} fallback={
+          <Show when={state() === "cancelled"} fallback={
             <>
               <circle cx="9" cy="9" r="6.5" />
-              <Show when={voiceStateIssue(s)} fallback={<path d="M9 5V9L12 10" />}><path d="M9 5V10M9 13H9.01" /></Show>
+              <Show when={voiceStateIssue(state())} fallback={<path d="M9 5V9L12 10" />}><path d="M9 5V10M9 13H9.01" /></Show>
             </>
           }><path d="M5 5L13 13M13 5L5 13" /></Show>
         }><path d="M3 9L7 13L15 5" /></Show>
       </svg>
-      <span>{tr(VOICE_STATE_LABEL[s])}</span>
+      <span>{tr(VOICE_STATE_LABEL[state()])}</span>
     </span>
   );
 }
