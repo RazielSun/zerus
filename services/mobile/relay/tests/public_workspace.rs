@@ -422,6 +422,122 @@ async fn snapshot_idle_hint_is_scoped_to_a_live_node_at_the_current_head() {
 }
 
 #[tokio::test]
+async fn subscriptions_are_per_reader_expiring_and_scoped_to_the_gateway() {
+    let backend = Backend::new(config()).await;
+    let store = backend.store().await;
+    let (computer, _, mut state, node) = create(&store).await;
+    let (first, secret, phone) =
+        enroll(&store, &computer, &node, &mut state, DeviceRole::Phone).await;
+    let (_, _, second) = enroll(&store, &computer, &node, &mut state, DeviceRole::Phone).await;
+    let head = state.revision as i64;
+    let readers = || async {
+        store.membership_changes(&node, head, 100).await.unwrap()["catalog_readers_v1"].clone()
+    };
+    assert_eq!(readers().await, json!([]));
+    let server = Server::start(&store).await;
+    let client = Client::new();
+    let get = |query: &str| {
+        client
+            .get(server.at(&format!("/v2/computers?{query}")))
+            .bearer_auth(&secret)
+            .send()
+    };
+    for query in [
+        "view=unknown",
+        "known=x",
+        "view=accounts&known=bad",
+        "view=sessions&after=e30",
+    ] {
+        assert_eq!(get(query).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(readers().await, json!([]));
+    assert!(get("view=sessions").await.unwrap().status().is_success());
+    let original = readers().await;
+    assert_eq!(original[0][0], phone.id);
+    assert_eq!(original[0][1], 1);
+    assert!((1..=30000).contains(&original[0][2].as_i64().unwrap()));
+    assert!(get("view=sessions").await.unwrap().status().is_success());
+    assert_eq!(readers().await[0][3], original[0][3]);
+    assert!(get("view=accounts").await.unwrap().status().is_success());
+    let widened = readers().await;
+    assert_eq!(widened[0][1], 5);
+    assert_ne!(widened[0][3], original[0][3]);
+    assert!(store
+        .membership_changes(&phone, head, 100)
+        .await
+        .unwrap()
+        .get("catalog_readers_v1")
+        .is_none());
+    store.encrypted_computers(&second, "", 100).await.unwrap();
+    let both = readers().await;
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    assert!(both
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reader| reader[0] == second.id && reader[1] == 15));
+    let machine = id();
+    let packet = seal(
+        &computer,
+        &first,
+        &state,
+        &node.id,
+        &id(),
+        PayloadKind::Snapshot,
+        b"synthetic",
+    );
+    let submit = |generation: &Value| {
+        zerus_relay::store::EncryptedSubmission::new(
+            json!({"envelope":packet,"computer_id":machine,"catalog_generation":generation}),
+            computer.public().clone(),
+        )
+        .unwrap()
+    };
+    assert!(store
+        .encrypted_snapshot(&node, &submit(&original[0][3]))
+        .await
+        .is_err());
+    store
+        .encrypted_snapshot(&node, &submit(&widened[0][3]))
+        .await
+        .unwrap();
+    assert!(store.encrypted_events(&phone, 0).await.unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["kind"] != "snapshot"));
+    store
+        .db
+        .exec(
+            "UPDATE encrypted_catalog_readers SET sessions_until=0 WHERE device_id=?",
+            args![&phone.id],
+        )
+        .await
+        .unwrap();
+    assert!(readers()
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reader| reader[0] == phone.id && reader[1] == 4));
+    store
+        .db
+        .exec(
+            "UPDATE encrypted_catalog_readers SET expires=0 WHERE device_id=?",
+            args![&phone.id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(readers().await.as_array().unwrap().len(), 1);
+    assert!(store
+        .encrypted_snapshot(&node, &submit(&widened[0][3]))
+        .await
+        .is_err());
+    server.stop().await;
+    store.db.close().await;
+}
+
+#[tokio::test]
 async fn member_changes_are_cas_ordered_and_revocation_cannot_replay_a_claim() {
     let backend = Backend::new(config()).await;
     let store = backend.store().await;
@@ -544,17 +660,24 @@ async fn opaque_signals_coalesce_and_keep_private_names_out_of_events() {
     assert_eq!(events["events"].as_array().unwrap().len(), 1);
     assert_eq!(events["events"][0]["scope_id"], scope);
     assert_eq!(events["events"][0]["alert_kind"], "input");
+    let pulse = json!({"complete_route":node.id,"presence_only":true,"presence":null,"delivery":"immediate","signals":[]});
+    store.encrypted_signals(&node, &pulse).await.unwrap();
+    assert_eq!(
+        store.encrypted_events(&device, 0).await.unwrap()["events"],
+        events["events"]
+    );
     let mut inactive = signal.clone();
     inactive["signals"][0]["active"] = json!(false);
     store.encrypted_signals(&node, &inactive).await.unwrap();
     store.encrypted_signals(&node, &signal).await.unwrap();
-    assert_eq!(
-        store.encrypted_events(&device, 0).await.unwrap()["events"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let timeline = store.encrypted_events(&device, 0).await.unwrap();
+    let kinds: Vec<_> = timeline["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["alert", "alert_clear", "alert"]);
     store.db.close().await;
 }
 #[tokio::test]
@@ -590,13 +713,14 @@ async fn complete_signals_cancel_held_scopes_and_unknown_presence_delivers_react
     );
     store.encrypted_signals(&node, &cleared).await.unwrap();
     store.encrypted_signals(&node, &reactivated).await.unwrap();
-    assert_eq!(
-        store.encrypted_events(&phone, 0).await.unwrap()["events"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let timeline = store.encrypted_events(&phone, 0).await.unwrap();
+    let kinds: Vec<_> = timeline["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["alert", "alert_clear", "alert"]);
     store.db.close().await;
 }
 #[tokio::test]

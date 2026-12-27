@@ -2912,7 +2912,15 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             else "Could not revoke this phone on the gateway. The connection is preserved. ${e.message}" }
         finally { busy = false }
     }
+    private var catalogView = "sessions"
+    fun showCatalog(view: String) {
+        if (catalogView == view) return
+        catalogView = view
+        refresh()
+    }
+
     fun refresh(explicit: Boolean = false) {
+        val requestedView = catalogView
         if (demo) return
         val start = catalogGate.begin("catalog", explicit)
         catalogProgress = catalogGate.visible()
@@ -2957,7 +2965,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (!catalogGate.owns(operation.id) || connections != originalConnections) return@launch
                     catalogRefresh=catalogRefresh.stage(operation.id,connection.id,CatalogRefreshStage.Reports)
-                    val computers = api.computers(connection)
+                    val computers = api.computers(connection, requestedView, allowPartial = true)
                     if (!catalogGate.owns(operation.id) || connections != originalConnections) return@launch
                     if(connection.protocolVersion==2) {
                         pendingEncryptedPairings-=connection.id
@@ -3006,8 +3014,12 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 if(version!=notificationPreferenceRevision || retained!==catalogSessions || reads!==readState || ready!=readTrackingReady || heads!==currentHistoryHeads) continue
                 preparedSessions=merged;break
             }
-            taskDigests = newDigests + taskDigests.filterKeys { it.connectionId in unavailable }
-            taskDigestsAt = android.os.SystemClock.elapsedRealtime()
+            // An accounts or machines poll does not refresh project digests.
+            // Keep the last observation time so the task loop can request them.
+            if (requestedView !in setOf("accounts", "machines") || originalConnections.none { it.protocolVersion == 2 }) {
+                taskDigests = newDigests + taskDigests.filterKeys { it.connectionId in unavailable }
+                taskDigestsAt = android.os.SystemClock.elapsedRealtime()
+            }
             accountsWriter?.edit { old -> AccountSnapshots.merge(old,newAccounts,successfulConnections,originalConnections.map { it.id }.toSet()) }
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 sessions = preparedSessions; machines = newMachines.map { MachineNames.apply(it,messageState.machineAliases) }; machineOperations = newOperations; machineFeatures = newFeatures
@@ -3033,7 +3045,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             if (catalogGate.finish(operation.id)) {
                 catalogRefresh=catalogRefresh.finish(operation.id,if(published) successfulConnections else emptySet(),System.currentTimeMillis()/1000.0)
                 catalogTimer?.cancel(); catalogProgress = false; catalogBusy = false
-                if (connections != originalConnections) refresh()
+                if (connections != originalConnections || catalogView != requestedView) refresh()
             }
         }
         }
@@ -3055,7 +3067,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                     val seen = mutableListOf<Machine>()
                     for (connection in original) {
                         try {
-                            val computers = api.computers(connection)
+                            val computers = api.computers(connection, "tasks")
                             val prepared = withContext(Dispatchers.Default) {
                                 SessionCatalogParser.parse(connection, computers.optJSONArray("computers")?.objects().orEmpty())
                             }

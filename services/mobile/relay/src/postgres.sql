@@ -173,3 +173,12 @@ CREATE INDEX IF NOT EXISTS send_outcome_reads_v2 ON requests(updated,id) WHERE o
 CREATE UNLOGGED TABLE IF NOT EXISTS relay_maintenance_tick(
     singleton integer PRIMARY KEY CHECK(singleton=1), tick bigint NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS encrypted_catalog_readers(
+ device_id TEXT PRIMARY KEY REFERENCES devices(id), workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+ started DOUBLE PRECISION NOT NULL, expires DOUBLE PRECISION NOT NULL,
+ sessions_until DOUBLE PRECISION NOT NULL, projects_until DOUBLE PRECISION NOT NULL,
+ accounts_until DOUBLE PRECISION NOT NULL, preview_until DOUBLE PRECISION NOT NULL);
+CREATE INDEX IF NOT EXISTS catalog_readers_workspace ON encrypted_catalog_readers(workspace_id,expires,device_id);
+CREATE TABLE IF NOT EXISTS encrypted_catalog_publishers(
+ node_id TEXT PRIMARY KEY REFERENCES nodes(id), updated DOUBLE PRECISION NOT NULL);

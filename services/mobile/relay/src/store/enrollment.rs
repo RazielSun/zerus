@@ -506,6 +506,11 @@ impl Store {
             )
             .await?
             .is_none();
+        let demand = if c.role == Role::Node && i(&retired, "revoked") == 0 && rows.len() <= limit {
+            Some(super::catalog::readers(&mut t, &c.workspace).await?)
+        } else {
+            None
+        };
         t.commit().await?;
         let more = rows.len() > limit;
         let mut changes = Vec::new();
@@ -517,6 +522,12 @@ impl Store {
             );
         }
         let mut page = json!({"changes":changes,"membership_head":state["membership_head"],"membership_revision":state["membership_revision"],"next_after":if more{Some(cursor)}else{None}});
+        if let Some(readers) = demand {
+            page["catalog_readers_v1"] = readers;
+            if self.db.cfg.online_timeout < 40 {
+                page["catalog_heartbeat_seconds"] = json!(self.db.cfg.online_timeout / 2);
+            }
+        }
         if snapshot_idle {
             page["snapshot_idle_v1"] = json!(true);
         }

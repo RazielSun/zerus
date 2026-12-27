@@ -26,6 +26,7 @@ mod speech_config;
 pub mod store;
 #[cfg(all(test, feature = "server"))]
 mod test_backend;
+pub mod traffic;
 pub mod voice_rejection;
 mod voice_video;
 

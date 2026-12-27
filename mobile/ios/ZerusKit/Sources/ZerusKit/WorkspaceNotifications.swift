@@ -37,8 +37,10 @@ enum WorkspaceNotifications {
             let kind = row.string("alert_kind") == "input" ? "attention" : row.string("alert_kind")
             let mapped = row.string("kind") == "alert" && scope != nil && (kind == scope?.kind || kind == "completed" && scope?.completedAt != nil)
             let at: JSON = mapped && kind == "completed" ? .double(scope!.completedAt!) : (row["created_at"] ?? .null)
+            let passive = ["snapshot", "request_result"].contains(row.string("kind"))
+            let eventKind = mapped ? "alert" : (passive ? "catalog_cursor" : "refresh")
             events.append(.object(["id": row["id"] ?? .null, "computer_id": .string(computer), "session": .string(scope?.session ?? "encrypted-workspace-refresh"),
-                                  "created_at": at, "kind": .string(mapped ? "alert" : "refresh"), "alert_kind": mapped ? .string(kind) : .null,
+                                  "created_at": at, "kind": .string(eventKind), "alert_kind": mapped ? .string(kind) : .null,
                                   "native_reply_id": mapped && kind == "completed" ? .string(scope!.replyId) : .null]))
         }
         return ["events": .array(events), "cursor": page["cursor"] ?? page["next_after"] ?? .int(after)]

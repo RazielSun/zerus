@@ -370,6 +370,7 @@ public enum NotificationPolicy {
             return NotificationPage(state: copy, full: full, empty: false)
         }
         for event in events where event.id > cursor {
+            if event.kind == "catalog_cursor" { cursor = event.id; continue }
             let key = pendingKey(event)
             if pending[key] == nil && pending.count >= maxPending { return page(true) }
             if pending[key] == nil { keys.append(key) }

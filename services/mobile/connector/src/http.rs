@@ -73,6 +73,7 @@ enum Transport_ {
 }
 
 pub struct Relay {
+    pub traffic: zerus_relay::traffic::Traffic,
     transport: Transport_,
     /// `scheme://host[:port]` of the transport origin.
     origin: String,
@@ -168,6 +169,7 @@ impl Relay {
             Transport_::NoRoots
         };
         Relay {
+            traffic: Default::default(),
             transport: client,
             origin: format!("{scheme}://{host}"),
             host,
@@ -189,6 +191,7 @@ impl Relay {
         body: Option<Vec<u8>>,
         max_response: usize,
     ) -> Result<Option<Value>, RelayError> {
+        let sent = body.as_ref().map_or(0, Vec::len);
         let raw = match tokio::time::timeout(
             CALL_TIMEOUT,
             self.exchange(method, path, body, max_response),
@@ -198,6 +201,9 @@ impl Relay {
             Ok(result) => result?,
             Err(_) => return Err(RelayError::Failed(UNAVAILABLE)),
         };
+        if path.starts_with("/v2/") {
+            self.traffic.record(path, sent as u64, raw.len() as u64);
+        }
         if raw.is_empty() {
             return Ok(None);
         }

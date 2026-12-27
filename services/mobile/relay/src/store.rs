@@ -7,6 +7,7 @@ pub use requests::Submission;
 mod service;
 mod snapshots;
 pub use service::{ServiceClass, ServiceLease};
+mod catalog;
 mod encrypted;
 mod enrollment;
 mod signals;

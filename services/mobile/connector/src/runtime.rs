@@ -647,6 +647,16 @@ impl<N: Native + 'static> Connector<N> {
         self: &Rc<Self>,
         max_output_bytes: Option<usize>,
     ) -> Result<Value, String> {
+        self.snapshot_sections(max_output_bytes, crate::encrypted_runtime::catalog::LEGACY)
+            .await
+    }
+
+    pub(super) async fn snapshot_sections(
+        self: &Rc<Self>,
+        max_output_bytes: Option<usize>,
+        sections: u8,
+    ) -> Result<Value, String> {
+        use crate::encrypted_runtime::catalog::{ACCOUNTS, PREVIEW, PROJECTS, SESSIONS};
         // The archive marker decides the listing's shape, so it is current first.
         self.probe_capabilities().await;
         let paged = self.flags.get().archive;
@@ -683,7 +693,7 @@ impl<N: Native + 'static> Connector<N> {
             _ => return Err(INVALID_SNAPSHOT.into()),
         };
         snapshot.insert("mobile_archive".into(), crate::archives::unavailable());
-        if paged {
+        if paged && sections & PREVIEW != 0 {
             // A paging CLI lists live sessions only; a bounded recent window
             // of archives serves phones that only read snapshots.
             self.refresh_archive_preview(snapshot.get("archive_revision"))
@@ -767,7 +777,13 @@ impl<N: Native + 'static> Connector<N> {
         let host = snapshot.get("host").cloned();
         let ((), projects) = future::join(
             self.read_attention(&mut sessions, guarded.is_some()),
-            self.read_projects(host),
+            async {
+                if sections & (SESSIONS | PROJECTS) != 0 {
+                    self.read_projects(host, sections & ACCOUNTS != 0).await
+                } else {
+                    None
+                }
+            },
         )
         .await;
         self.apply_attention(&mut sessions);
@@ -792,8 +808,10 @@ impl<N: Native + 'static> Connector<N> {
         }
         snapshot.insert("sessions".into(), Value::Array(sessions));
         snapshot.insert("mobile_projects".into(), projects);
-        let accounts = self.update_accounts().await;
-        snapshot.insert("mobile_accounts".into(), accounts);
+        if sections & ACCOUNTS != 0 {
+            let accounts = self.update_accounts().await;
+            snapshot.insert("mobile_accounts".into(), accounts);
+        }
         self.probe_capabilities().await;
         let mut flags = self.flags.get();
         flags.session_favorite = self.session_favorite_supported();
@@ -957,7 +975,7 @@ impl<N: Native + 'static> Connector<N> {
 
     /// One fixed projection, negotiated at both ends of a direct route.
     /// No client-provided command or argument participates in this read.
-    async fn peer_catalog(&self) -> Option<Value> {
+    async fn peer_catalog(&self, include_accounts: bool) -> Option<Value> {
         let flags = self.flags.get();
         if !self.peer
             || !flags.peer_catalog
@@ -970,7 +988,7 @@ impl<N: Native + 'static> Connector<N> {
             return None;
         }
         let now = self.clock();
-        let accounts = self.state.borrow().accounts.catalog_due(now);
+        let accounts = include_accounts && self.state.borrow().accounts.catalog_due(now);
         let mut argv = vec!["__mobile-catalog", "--json"];
         if accounts {
             argv.push("--accounts");
@@ -1003,7 +1021,7 @@ impl<N: Native + 'static> Connector<N> {
 
     /// `enrich_projects`' native part: the catalog every 15 s, the cached
     /// one (marked stale after a failed read) in between.
-    async fn read_projects(&self, host: Option<Value>) -> Option<Value> {
+    async fn read_projects(&self, host: Option<Value>, include_accounts: bool) -> Option<Value> {
         let due = {
             let mut state = self.state.borrow_mut();
             let due = self.clock() >= state.project_next_poll;
@@ -1014,7 +1032,7 @@ impl<N: Native + 'static> Connector<N> {
         };
         if due {
             let snapshot = json!({"host": host.unwrap_or(Value::Null)});
-            let mut bundle = self.peer_catalog().await;
+            let mut bundle = self.peer_catalog(include_accounts).await;
             let raw = match &mut bundle {
                 Some(batch) => Some(batch["projects"].take()),
                 None => self

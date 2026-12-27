@@ -89,6 +89,7 @@ object NotificationPolicy {
         var cursor = state.cursor
         for (event in events) {
             if (event.id <= cursor) continue
+            if (event.kind == "catalog_cursor") { cursor = event.id; continue }
             val key = pendingKey(event)
             if (key !in pending && pending.size >= maxPending) return NotificationPage(
                 state.copy(cursor = cursor, pending = pending.values.toList(), draining = true,

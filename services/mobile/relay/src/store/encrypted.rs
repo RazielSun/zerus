@@ -167,16 +167,29 @@ pub struct EncryptedSubmission {
     hash: String,
     encoded: String,
     computer_id: Option<String>,
+    catalog_generation: Option<String>,
 }
 impl EncryptedSubmission {
     pub fn new(mut body: Value, sender: zerus_mobile_crypto::DevicePublic) -> Result<Self> {
-        protocol::fields(&body, &["envelope"], &["computer_id"])?;
+        protocol::fields(&body, &["envelope"], &["computer_id", "catalog_generation"])?;
+        let catalog_generation = body
+            .get("catalog_generation")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_owned)
+                    .ok_or(Error::BAD)
+            })
+            .transpose()?;
         let computer_id = body
             .get("computer_id")
             .map(|v| protocol::uuid(v, false).map(str::to_owned))
             .transpose()?;
         let envelope: EncryptedEnvelope =
             serde_json::from_value(body["envelope"].take()).map_err(|_| Error::BAD)?;
+        if catalog_generation.is_some() && envelope.header.kind != PayloadKind::Snapshot {
+            return Err(Error::BAD);
+        }
         drop(body);
         crypto(envelope.verify_sender(&sender))?;
         let hash = crypto(envelope.digest())?;
@@ -186,10 +199,11 @@ impl EncryptedSubmission {
             hash,
             encoded,
             computer_id,
+            catalog_generation,
         })
     }
 }
-async fn bind_route(
+pub(super) async fn bind_route(
     store: &Store,
     t: &mut Tx,
     c: &Credential,
@@ -484,6 +498,12 @@ impl Store {
         let state = workspace(&mut t, &c.workspace).await?;
         self.authorized_tx(&mut t, c).await?;
         verify(&mut t, c, e, PayloadKind::Snapshot, &state).await?;
+        if let Some(generation) = &body.catalog_generation {
+            let lease=t.one("SELECT started FROM encrypted_catalog_readers WHERE workspace_id=? AND device_id=? AND expires>? FOR SHARE",args![&c.workspace,&e.recipient_device_id,now()]).await?.ok_or(Error::CONFLICT)?;
+            if generation != &format!("{:016x}", f(&lease, "started").to_bits()) {
+                return Err(Error::CONFLICT);
+            }
+        }
         let computer_id = body.computer_id.as_deref().unwrap_or(&c.id);
         let route = &e.route_id;
         protocol::uuid(&json!(route), false)?;
@@ -544,8 +564,12 @@ impl Store {
             args![now(), &c.id, route],
         )
         .await?;
-        self.append_event(&mut t, &c.workspace, computer_id, "", "snapshot", None)
-            .await?;
+        // Wake a waiting GET without asking background event consumers
+        // (including older phones) to start another catalog subscription.
+        if body.catalog_generation.is_none() {
+            self.append_event(&mut t, &c.workspace, computer_id, "", "snapshot", None)
+                .await?;
+        }
         let topic = format!("workspace:{}", c.workspace);
         t.notify(&topic).await?;
         t.commit().await?;
@@ -558,7 +582,33 @@ impl Store {
         after: &str,
         limit: usize,
     ) -> Result<Value> {
-        self.authorized(c).await?;
+        self.catalog_page(c, after, limit, None, "", &mut None)
+            .await
+    }
+    pub(crate) async fn catalog_page(
+        &self,
+        c: &Credential,
+        after: &str,
+        limit: usize,
+        view: Option<&str>,
+        known: &str,
+        lease: &mut Option<f64>,
+    ) -> Result<Value> {
+        let mask = super::catalog::view(view)?;
+        let mut revisions = std::collections::HashSet::new();
+        if !known.is_empty() {
+            if view.is_none() || known.len() > 48 * 65 {
+                return Err(Error::BAD);
+            }
+            for item in known.split(',') {
+                if item.len() != 64
+                    || !item.bytes().all(|b| b.is_ascii_hexdigit())
+                    || !revisions.insert(item)
+                {
+                    return Err(Error::BAD);
+                }
+            }
+        }
         let cursor: Vec<String> = if after.is_empty() {
             vec![String::new(); 3]
         } else {
@@ -572,24 +622,67 @@ impl Store {
             }
             parsed
         };
+        let started = match *lease {
+            Some(started) => started,
+            None => {
+                let started = self.subscribe_catalog(c, mask).await?;
+                *lease = Some(started);
+                started
+            }
+        };
         let mut t = self.db.begin().await?;
-        let rows=t.all("SELECT r.node_id,r.route_id,r.computer_id,r.last_seen,COALESCE(e.body_bytes,0) AS body_bytes FROM encrypted_routes r JOIN nodes n ON n.id=r.node_id LEFT JOIN encrypted_snapshots e ON e.node_id=r.node_id AND e.route_id=r.route_id AND e.device_id=? WHERE r.workspace_id=? AND n.revoked=0 AND (r.computer_id,r.node_id,r.route_id)>(?,?,?) ORDER BY r.computer_id,r.node_id,r.route_id LIMIT ?",args![&c.id,&c.workspace,&cursor[0],&cursor[1],&cursor[2],limit+1]).await?;
+        self.authorized_tx(&mut t, c).await?;
+        let rows=t.all("SELECT r.node_id,r.route_id,r.computer_id,r.last_seen,COALESCE(e.updated,0.0) AS updated, COALESCE(p.updated,0.0) AS publisher, COALESCE(e.body_bytes,0) AS body_bytes FROM encrypted_routes r JOIN nodes n ON n.id=r.node_id LEFT JOIN encrypted_catalog_publishers p ON p.node_id=r.node_id LEFT JOIN encrypted_snapshots e ON e.node_id=r.node_id AND e.route_id=r.route_id AND e.device_id=? WHERE r.workspace_id=? AND n.revoked=0 AND (r.computer_id,r.node_id,r.route_id)>(?,?,?) ORDER BY r.computer_id,r.node_id,r.route_id LIMIT ?",args![&c.id,&c.workspace,&cursor[0],&cursor[1],&cursor[2],limit+1]).await?;
         let mut computers = Vec::new();
         let mut bytes = 0;
         let mut more = rows.len() > limit;
+        let mut pending = false;
         for row in rows.iter().take(limit) {
-            if bytes + i(row, "body_bytes") > 2 * MIB as i64 {
-                more = true;
-                break;
+            let online = f(row, "last_seen") > now() - self.db.cfg.online_timeout as f64;
+            let waiting =
+                online && f(row, "publisher") > now() - 90.0 && f(row, "updated") < started;
+            let revision_for = |snapshot: &Value| {
+                digest(format!(
+                    "{}/{}/{}/{:x}/{}",
+                    c.id,
+                    row["node_id"],
+                    row["route_id"],
+                    f(snapshot, "updated").to_bits(),
+                    i(snapshot, "body_bytes")
+                ))
+            };
+            let mut revision = revision_for(row);
+            let same =
+                !waiting && i(row, "body_bytes") > 0 && revisions.contains(revision.as_str());
+            let mut item = json!({"computer_id":row["computer_id"],"gateway_id":row["node_id"],"route_id":row["route_id"],"online":online,"envelope":null});
+            if !same && !waiting && i(row, "body_bytes") > 0 {
+                if bytes + i(row, "body_bytes") > 2 * MIB as i64 {
+                    more = true;
+                    break;
+                }
+                let encrypted=t.one("SELECT body,updated,body_bytes FROM encrypted_snapshots WHERE node_id=? AND route_id=? AND device_id=?",args![&row["node_id"],&row["route_id"],&c.id]).await?.ok_or(Error::UNAVAILABLE)?;
+                // Postgres reads may straddle a concurrent upload. Never
+                // associate changed bytes with a previous cache revision.
+                if bytes + i(&encrypted, "body_bytes") > 2 * MIB as i64 {
+                    more = true;
+                    break;
+                }
+                revision = revision_for(&encrypted);
+                item["envelope"] =
+                    serde_json::from_str(s(&encrypted, "body")).map_err(|_| Error::UNAVAILABLE)?;
+                bytes += i(&encrypted, "body_bytes");
             }
-            let encrypted=t.one("SELECT body FROM encrypted_snapshots WHERE node_id=? AND route_id=? AND device_id=?",args![&row["node_id"],&row["route_id"],&c.id]).await?;
-            let envelope = encrypted
-                .as_ref()
-                .map(|r| serde_json::from_str::<Value>(s(r, "body")))
-                .transpose()
-                .map_err(|_| Error::UNAVAILABLE)?;
-            computers.push(json!({"computer_id":row["computer_id"],"gateway_id":row["node_id"],"route_id":row["route_id"],"online":f(row,"last_seen")>now()-self.db.cfg.online_timeout as f64,"envelope":envelope}));
-            bytes += i(row, "body_bytes");
+            if view.is_some() && !waiting && i(row, "body_bytes") > 0 {
+                item["revision"] = json!(revision);
+                if same {
+                    item["unchanged"] = json!(true);
+                }
+            }
+            if waiting && view.is_some() {
+                item["pending"] = json!(true);
+            }
+            pending |= waiting;
+            computers.push(item);
         }
         t.commit().await?;
         let next = if more {
@@ -607,7 +700,11 @@ impl Store {
         } else {
             None
         };
-        Ok(json!({"next_after":next,"computers":computers}))
+        let mut page = json!({"next_after":next,"computers":computers});
+        if pending {
+            page["pending"] = json!(true);
+        }
+        Ok(page)
     }
     pub async fn encrypted_routes(&self, c: &Credential) -> Result<Value> {
         self.authorized(c).await?;
