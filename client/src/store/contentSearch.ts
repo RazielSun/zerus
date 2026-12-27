@@ -42,26 +42,35 @@ export const { contentSearch, searchItems, searchStatus, activateSearchItem, sea
   const scoped = createMemo(() => compileScopes({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() }));
   const accepts = (row: Session, group: string) => matchesFilter(row, stateFilter()) && scoped()(row, group)
     && (stateFilter() !== "archived" || archive.includes((row as { archivedAt?: number }).archivedAt ?? 0));
-  const built = createMemo(() => {
-    // Metadata rows in list order, then message hits as their hosts answered; searchRows groups them per session (zerus-5wmh.13.17.1).
-    const entries: SearchItem[] = []; let limited = false, metadataRows = 0;
-    const append = (item: Omit<SearchItem, "run" | "conversation">) => {
-      entries.push({ ...item, run: item.session.runId ?? "", conversation: item.session.conversationId ?? "" });
-    };
-    const query = search().trim(); if (!query) return { items: entries, limited };
+  const item = (row: Session, id: string, found?: FoundHit, matched?: string): SearchItem => ({
+    id, session: row, run: row.runId ?? "", conversation: row.conversationId ?? "", found, matched,
+  });
+  // A reply from another computer should only regroup the bounded matches,
+  // without scanning the entire session catalog again.
+  const metadataPage = createMemo(() => {
+    const items: SearchItem[] = [];
+    const query = search().trim(); if (!query) return { items, limited: false };
     const metadata = stateFilter() === "archived" ? archive.rows() : orderedRows();
     for (const row of metadata) {
       const group = (row as { group?: string }).group ?? groups[row.key]?.group ?? defaultProject();
-      if (accepts(row, group) && metadataMatches(row, query)) { if (metadataRows >= 300) { limited = true; continue; } metadataRows++; append({ id: `metadata:${row.key}`, session: row, matched: matchedIdentity(row, query) }); }
+      if (!accepts(row, group) || !metadataMatches(row, query)) continue;
+      if (items.length >= 300) return { items, limited: true };
+      items.push(item(row, `metadata:${row.key}`, undefined, matchedIdentity(row, query)));
     }
+    return { items, limited: false };
+  });
+  const built = createMemo(() => {
+    const page = metadataPage();
+    if (!search().trim()) return page;
+    const entries = [...page.items];
     for (const found of contentSearch.hits()) {
       const hit = found.hit;
       const row = hit.archive_id && hit.session ? archivedSession(found.computer, found.machine, { ...hit.session, group: hit.group }) : liveRow(found.computer, hit);
       const group = hit.archive_id ? hit.group : row ? groups[row.key]?.group ?? defaultProject() : "";
-      if (identityMatches(row, hit) && accepts(row, group)) append({ id: `${row.key}\n${hit.message_id}`, session: row, found });
+      if (identityMatches(row, hit) && accepts(row, group)) entries.push(item(row, `${row.key}\n${hit.message_id}`, found));
     }
     const grouped = searchRows(entries);
-    return { items: grouped.rows, limited: limited || grouped.limited };
+    return { items: grouped.rows, limited: page.limited || grouped.limited };
   });
   const searchItems = () => built().items;
   const searchStatus = createMemo(() => {

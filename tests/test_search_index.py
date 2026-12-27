@@ -390,6 +390,53 @@ class SearchIndex(unittest.TestCase):
             self.assertNotEqual(reply["index_coverage"]["state"], "unavailable")
             writer.rollback()
 
+    def test_many_medium_histories_share_one_checked_map_without_hiding_fresh_changes(self):
+        _, binding, transcript = self.fixture()
+        self.warm_source()
+        index = self.state / "content-search-v1/index.sqlite3"
+        self.hold_worker_launch(index)
+        bundle = index.parent / "codex-scan-bundle-v1"
+        noise = (json.dumps(dict(type="response_item", payload=dict(
+            type="function_call_output", output="PRIVATE_TOOL" + "x" * 64000))) + "\n") * 10
+        record = json.loads(binding.read_text())
+        event = json.loads(transcript.read_text())
+        files = []
+        for n in range(12):
+            name = record["name"] + str(n)
+            conversation = str(uuid.uuid4())
+            path = self.root / (conversation + ".jsonl")
+            files.append(path)
+            marker = json.dumps(dict(type="session_meta", payload=dict(id=conversation))) + "\n"
+            path.write_bytes((marker + noise + json.dumps(event) + "\n").encode())
+            target = self.state / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+            target.write_text(json.dumps(dict(record, name=name, run_id=str(uuid.uuid4()),
+                                               conversation_id=conversation, transcript=str(path))))
+
+        def verify(query):
+            fast = self.indexed(query, limit=20)["fallback"]
+            skipped = fast["discovery"].pop("skipped_parse_bytes")
+            plain = self.invoke(["--query", query, "--limit", "20"])
+            self.assertEqual(fast, plain)
+            return skipped, len(fast["results"])
+
+        self.assertEqual(verify("needle"), (0, 13))
+        saved = bundle.read_bytes()
+        self.assertLessEqual(len(saved), 576 << 10)
+        for value in [b"PRIVATE_TOOL", b"needle", str(files[0]).encode(), record["name"].encode()]:
+            self.assertNotIn(value, saved)
+        self.assertEqual(verify("public"), (12 * len(noise), 13))
+        self.assertEqual(bundle.read_bytes(), saved)
+        # A corrupt entry cannot suppress a message or poison its neighbors.
+        bundle.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+        self.assertEqual(verify("public"), (11 * len(noise), 13))
+        event["payload"]["message"] = "fresh correction"
+        with files[0].open("a") as out:
+            out.write(json.dumps(event) + "\n")
+        self.assertEqual(verify("needle"), (11 * len(noise), 12))
+        self.assertEqual(verify("correction"), (12 * len(noise), 1))
+        bundle.write_bytes(saved[:-1])
+        self.assertEqual(verify("correction"), (0, 1))
+
     def test_fresh_scan_maps_skip_only_validated_noise_across_queries_and_corrections(self):
         identity, _, transcript = self.fixture()
         self.warm_source()

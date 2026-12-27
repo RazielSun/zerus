@@ -132,10 +132,14 @@ change times. A changed input or damaged map requires an ordinary scan.
 If the version changes during a skip, the affected transcript is unavailable
 for that pass. No result or query text is stored in the maps.
 
-Only windows of at least 4 MiB qualify. A request probes at most eight maps
-in the private index directory. Each of the 256 slots holds at most 2,048
-spans of at least 8 KiB and one checksum, up to 32,800 bytes in total per slot.
-Slot collisions cost a cold scan. A busy publisher can defer the map write.
+The first eight windows of at least 4 MiB use individual maps in the private
+index directory. Each of the 256 slots holds at most 2,048 spans of at least
+8 KiB and one checksum, up to 32,800 bytes per slot. Slot collisions cost a
+cold scan. Other windows of at least 512 KiB share one file of at most 576 KiB
+and 500 maps under the same span and checksum limits. A scan reads this file
+at most once. When it builds new shared maps it publishes them together with
+the maps reused during this scan in one atomic replacement. A busy publisher
+can defer the write. Smaller windows always use the ordinary scan.
 Skipped spans still count against the original per-file and total transcript
 budgets, preserving the order and set of covered histories. The optional
 `fallback.discovery.skipped_parse_bytes` counter reports logical bytes skipped
