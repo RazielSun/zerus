@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { jumpButton, searchHitItems } from "./search-hit";
+import { jumpButton, searchContext, searchHitItems } from "./search-hit";
 import type { SearchHit } from "../../store/content-search-model";
 import type { ActivityItem } from "./types";
 
@@ -28,4 +28,19 @@ describe("a shown search hit", () => {
     expect(jumpButton({ following: true, unseen: 0, searchShown: true })).toEqual({ enabled: true, caption: "Back to latest activity" });
     expect(jumpButton({ following: false, unseen: 2, searchShown: true })).toEqual({ enabled: true, caption: "Back to latest activity" });
   });
+});
+
+it("uses the exact loaded message for context and skips child, peer and tool records", () => {
+  const item = { ...hit({ type: "AgentMessage", detail: "result" }), message_id: "match" };
+  const events = [{ type: "UserPromptSubmit", detail: "earlier" }, { type: "AgentMessage", agent_id: "child", detail: "foreign" },
+    { type: "AgentMessage", message_id: "match", detail: "result" }, { type: "PostToolUse", detail: "tool" },
+    { type: "UserPromptSubmit", origin: "peer_message", detail: "peer" }, { type: "UserPromptSubmit", detail: "later" }];
+  expect(searchContext(events, item)).toEqual({ before: { mine: true, text: "earlier" }, after: { mine: true, text: "later" } });
+  expect(searchContext(events.slice(3), item)).toBeUndefined();
+  expect(searchContext([...events, events[2]], item)).toBeUndefined();
+});
+
+it("renders a sanitized tool result as a tool rather than an agent reply", () => {
+  const item = hit({ type: "AgentMessage", detail: "result" });
+  expect(searchHitItems({ ...item, category: "output" })[0].kind).toBe("tool");
 });

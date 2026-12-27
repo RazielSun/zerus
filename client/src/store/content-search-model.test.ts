@@ -183,7 +183,7 @@ it("distinguishes partial history, preparation, capacity and a failed index by m
   ["partial", "indexing", "at_capacity", "index_unavailable"].forEach((search_notice, i) =>
     f.answer(i, [hit(String(i))], { contents_unavailable: true, truncated: true, search_notice }));
   await tick();
-  expect(f.search.errors()).toEqual(["machine-0: some history unavailable", "machine-1: indexing history…",
+  expect(f.search.errors()).toEqual(["machine-0: some history unavailable", "machine-1: History index incomplete",
     "machine-2: search index at capacity", "machine-3: search index unavailable"]);
   expect(f.search.hits()).toHaveLength(4);
   f.search.dispose();

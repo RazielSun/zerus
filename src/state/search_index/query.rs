@@ -17,15 +17,17 @@ enum SourceProof {
     Unavailable,
 }
 
-pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>) -> Result<Value> {
+pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>, scope: &search::Scope) -> Result<Value> {
     if query.chars().count() < 2 || !(1..=100).contains(&limit) {
         return Err("Indexed search requires 2..256 characters and a limit of 1..100".into());
     }
+    let prefix = scope.cursor_prefix()?;
+    let cursor = cursor.map(|c| c.strip_prefix(&prefix).ok_or("Search scope changed")).transpose()?;
     lower_own_priority();
     let state = root();
     let mut store = match Store::open(&state.join("content-search-v1")) {
         Ok(store) => store,
-        Err(_) if cursor.is_none() => return fallback_only(query, limit),
+        Err(_) if cursor.is_none() => return fallback_only(query, limit, scope),
         Err(_) => return Err("Search index unavailable; start a new search".into()),
     };
     let cancel = AtomicBool::new(false);
@@ -38,20 +40,28 @@ pub(in crate::state) fn read(query: &str, limit: usize, cursor: Option<&str>) ->
         bytes: 8 << 20,
         deadline: Instant::now() + Duration::from_millis(500),
     };
-    let mut reply = match store.publish(&state, query, limit, cursor, &budget, &cancel) {
+    let mut reply = match store.publish_scoped(&state, query, limit, cursor, &budget, &cancel, scope) {
         Ok(reply) => reply,
-        Err(_) if cursor.is_none() => return fallback_only(query, limit),
+        Err(_) if cursor.is_none() => return fallback_only(query, limit, scope),
         Err(error) => return Err(error),
     };
-    if reply["index_coverage"]["state"] != "ready" {
-        reply["fallback"] = bounded_fallback(query, limit, true)?;
+    if let Some(next) = reply["next_cursor"].as_str() {
+        reply["next_cursor"] = json!(format!("{prefix}{next}"));
+    }
+    // A dense global term may exhaust the candidate prefix before the
+    // requested source or category. Keep its bounded fresh path available.
+    if reply["index_coverage"]["state"] != "ready"
+        || (cursor.is_none() && !prefix.is_empty() && !reply["next_cursor"].is_null())
+        || scope.target.is_some()
+    {
+        reply["fallback"] = bounded_fallback(query, limit, true, scope)?;
         reply["truncated"] = json!(true);
     }
     Ok(reply)
 }
 
-fn bounded_fallback(query: &str, limit: usize, maps: bool) -> Result<Value> {
-    let mut reply = search::legacy(query, limit, maps)?;
+fn bounded_fallback(query: &str, limit: usize, maps: bool, scope: &search::Scope) -> Result<Value> {
+    let mut reply = search::legacy(query, limit, maps, scope)?;
     let Some(results) = reply["results"].as_array_mut() else {
         return Err("Invalid legacy search response".into());
     };
@@ -69,18 +79,25 @@ fn bounded_fallback(query: &str, limit: usize, maps: bool) -> Result<Value> {
     }
     Ok(reply)
 }
-fn fallback_only(query: &str, limit: usize) -> Result<Value> {
+fn fallback_only(query: &str, limit: usize, scope: &search::Scope) -> Result<Value> {
     Ok(
         json!({"abi":QUERY_ABI,"query":query,"results":[],"next_cursor":null,
         "index_coverage":{"state":"unavailable"},"truncated":true,"unavailable_sessions":0,
-        "fallback":bounded_fallback(query,limit,false)?}),
+        "fallback":bounded_fallback(query,limit,false,scope)?}),
     )
 }
 
 impl Store {
     /// Bounded query/proof entry point for a future owned worker. It enumerates
     /// no catalog, starts no task, and retains only this page's verified targets.
-    pub fn publish(
+    #[cfg(test)]
+    pub fn publish(&mut self, state: &Path, query: &str, limit: usize, cursor: Option<&str>,
+        budget: &Budget, cancel: &AtomicBool) -> Result<Value> {
+        self.publish_scoped(state, query, limit, cursor, budget, cancel, &search::Scope::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_scoped(
         &mut self,
         state: &Path,
         query: &str,
@@ -88,6 +105,7 @@ impl Store {
         cursor: Option<&str>,
         budget: &Budget,
         cancel: &AtomicBool,
+        scope: &search::Scope,
     ) -> Result<Value> {
         if !(1..=100).contains(&limit)
             || budget.files > 128
@@ -142,6 +160,7 @@ impl Store {
             let Some(hit) = page.hits.into_iter().next() else {
                 continue;
             };
+            if !scope.includes(&hit) { continue; }
             // Unsupported adapters retain native/legacy reads. They cannot
             // acquire a retirement tombstone merely for lacking a fingerprint.
             if !["codex", "claude", "kimi"].contains(&hit.target.agent.as_str()) {

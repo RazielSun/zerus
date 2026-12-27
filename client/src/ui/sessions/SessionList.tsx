@@ -1,3 +1,5 @@
+import { searchPin, searchFilter, searchMetadata } from "../../store/searchScope";
+import { SearchControls } from "./SearchControls";
 import { speeds, speedLabel } from "./speed";
 import { useSessionViews } from "../../extensions/sessionViews";
 import { availableMessengers } from "../../extensions/messaging";
@@ -56,7 +58,7 @@ import { accessibleText as creationText } from "./creations-ui";
 import { creationCount, creationFooter, creationStatusMenu } from "../../store/creations";
 import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
-  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, nativeStateFilter, search, setSearch, stripMode, setStripMode, STRIP_WIDTH,
+  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, nativeStateFilter, search, setSearch, typeSearch, stripMode, setStripMode, STRIP_WIDTH,
   setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, speedFilter, setSpeedFilter, folderFilter, setFolderFilter, setPage,
   multi, peek, setPeek, setSubagentOpen, sessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
@@ -700,7 +702,7 @@ export function SessionList() {
       return;
     }
     publishDemand({
-      window: { filter: nativeStateFilter(), query: search().trim(), accounts: [...accountFilterSet()], folder: folderFilter() },
+      window: { filter: nativeStateFilter(), query: searchMetadata() ? search().trim() : "", accounts: [...accountFilterSet()], folder: folderFilter() },
       machines: machineFilter(), projects: projectFilter(), limit: demandLimit(),
     });
   });
@@ -800,7 +802,15 @@ export function SessionList() {
     leaveTimer = window.setTimeout(check, 350);
   };
   const onKeyEsc = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || menu() ||
+        document.querySelector("dialog[open], .menu[role=dialog]")) return;
+    if (search() || searchPin() || searchFilter() !== "chat") {
+      const target = e.target as Element;
+      if (!target.closest?.(".sp-search") && target.closest?.("input,textarea,[contenteditable=true],.xterm,[data-shortcut-context=none]")) return;
+      e.preventDefault();
+      setSearch("");
+      return;
+    }
     if (peek()) { hoverOpened = false; setPeek(false); }
     // Esc ends a bulk selection, unless a menu or dialog takes it first.
     else if (multiCount() && !menu() && !document.querySelector("dialog[open]")) clearMulti();
@@ -905,17 +915,17 @@ export function SessionList() {
           <button class="icon-btn hd" data-tip={tr("Session and machine actions")} onClick={(e) => openMenu(e, batchMenu())}><Icon name="more" size={18} /></button>
         </header>
         <div class="sp-search">
-          <TextInput class="field" type="search" maxLength={256} placeholder={stateFilter() === "archived" ? tr("Search archive names and IDs…") : tr("Search sessions, IDs and messages…")} value={search()}
-            onInput={(e) => setSearch(e.currentTarget.value)} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
+          <TextInput class="field" type="search" maxLength={256} placeholder={searchPin() ? tr("Find in current session") : stateFilter() === "archived" ? tr("Search archive names and IDs…") : tr("Search sessions, IDs and messages…")} value={search()}
+            onInput={(e) => typeSearch(e.currentTarget.value)} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setSearch("");
-              else if (e.key === "ArrowDown" && search().trim()) {
+              if (e.key === "ArrowDown" && search().trim()) {
                 e.preventDefault(); const results = document.querySelector<HTMLElement>(".content-search-list");
                 results?.focus(); results?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
               }
             }} aria-label={tr("Search sessions")} />
-          <Show when={stateFilter() !== "archived"}><SpeedFilter /></Show>
+          <Show when={!searchPin() && stateFilter() !== "archived"}><SpeedFilter /></Show>
         </div>
+        <Show when={!searchPin()}>
         <div class="sp-filters" role="toolbar" aria-label={tr("State filter")}>
           <For each={FILTERS}>
             {(f) => (
@@ -948,6 +958,8 @@ export function SessionList() {
         <Show when={folderFilter()}>{(folder) => <div class="filter-chips"><button class="fchip-sel" title={`${native(folder().path, folder().style)}${tr("\nClear folder filter")}`} onClick={clearFolderScope}>{tr("Folder: %1", leaf(folder().path, folder().style))}<Icon name="x" size={11} /></button></div>}</Show>
 
         <Show when={stateFilter() === "archived"}><ArchiveBar /></Show>
+        </Show>
+        <Show when={search().trim() || searchPin() || searchFilter() !== "chat"}><SearchControls /></Show>
         <Show when={search().trim()} fallback={
           <div class="sp-scroll" classList={{ organizing: !!dragItem(), "keep-scroll": stateFilter() !== "archived" }} ref={list.ref} tabindex="0" onKeyDown={onKey} role="tree"
             onDragOver={(e) => organizeOver(e, list)} onDrop={(e) => organizeDrop(e)} onDragLeave={(e) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node)) setDrop(undefined); }}

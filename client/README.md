@@ -1753,7 +1753,24 @@ it. The Working clocks stop too, as Qt stops its timers when a window hides.
 
 ## Session content search
 
-Session search shows immediate name, metadata and identity matches. With two
+Ctrl+F (Command+F on macOS) or the search button in the detail header pins
+the current computer, session name, run, conversation and archive. With no
+selection it opens the ordinary cross-session search. Ctrl+Shift+F or All
+sessions releases the pin without clearing the text. Escape clears the text,
+source filter, pin and preview. Menus, dialogs, IME composition and separate
+editors retain their own Escape handling.
+
+Conversation includes public prompts and replies. Mine and Replies narrow
+that selection. More includes all activity, tool calls, output, messages
+between agents, events and unknown sources. The filter uses recorded roles,
+event kinds and sender envelopes. Plain provider messages without a recipient
+cannot prove who read them. Results group by session. Identical complete tool
+calls can expand into individual hits. The preview steps through visible
+matches and shows public neighbours only around a unique matching message ID
+and body in the loaded Activity window.
+
+Global Conversation and All activity also show immediate name, metadata and
+identity matches. With two
 or more characters, it starts local public-message reads after 150 ms without
 an edit and remote reads after 350 ms. Incoming replies reuse the first 300
 metadata matches until the query, filters or catalog change. Live and
@@ -1772,12 +1789,21 @@ search until a bounded cold-history read is available (tracked separately in
 `zerus-5wmh.66.2.2.1.5`). Cold, incomplete and live coverage retains the fresh
 legacy fallback, with exact-message deduplication preferring the fresh copy.
 
+A peer advertising `content-search-scope-v1` accepts typed filters before the
+hit limit. Older peers keep bounded, explicitly partial filtering for global
+search and cannot receive a pinned query. The footer tracks on-demand index
+passes separately for each searched computer, with at most two status reads
+in flight. Partial results opens these details. File progress counts paths,
+not time. A time estimate requires measured tail progress during the same
+pass. A paused queue can continue from its cursor with the next search or
+Continue indexing. Finishing a pass offers a refresh without moving results.
+
 Four cancellable CLI reads run at most, one per computer, including children
 of a retired query until they exit. Other computers can use free lanes while a
 replacement query waits for the previous read on its computer. Replies are
 limited to 8 MiB and 100 hits per computer, with 32 computers, 200 retained
 content hits and 500 visible metadata/content rows overall, plus one selected
-archive/excerpt. Exceeding coverage shows “Limited history searched”; offline,
+archive/excerpt. Partial results flags a bounded search. Offline,
 unsupported or failed computers stay explicit. There are no transcript caches
 per session. The indexed CLI exposes query-bound continuation cursors; Next
 retains one checked result window per computer and marks an unconsumed cursor

@@ -14,6 +14,7 @@ import * as dashboard from "../../store/dashboard";
 import { machineEditor } from "../../store/machineEditor";
 import { notices } from "../../store/notices";
 import { installShortcutRouter, handlerFor } from "../../store/shortcuts";
+import { searchPin, searchFilter, setSearchFilter } from "../../store/searchScope";
 import { setSearchCursor } from "../../store/contentSearch";
 import { detailTab, page, selectedKey, setDetailTab, setPage, setSearch, setSelectedKey } from "../../store/ui";
 import { rowOut } from "../../store/testing";
@@ -24,7 +25,7 @@ import { installWindowCommands } from "./window-commands";
 // chord through the shortcut router, as a key press in the window reaches it.
 
 const id = (i: number) => `\nrun:${i}`;
-const rows = [rowOut("", 1), rowOut("", 2, { status: "attention" }), rowOut("", 3), rowOut("", 4, { status: "attention" })];
+const rows = [rowOut("", 1), rowOut("", 2, { status: "attention", run_id: "2", conversation_id: "chat-two" }), rowOut("", 3), rowOut("", 4, { status: "attention" })];
 
 let undo: (() => void)[] = [];
 beforeAll(() => applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: rows }));
@@ -201,6 +202,20 @@ describe("window commands from the keyboard", () => {
     spies.renameDisabled = true;
     press({ key: "F2", code: "F2" });
     expect(spies.rename).toHaveBeenCalledTimes(1);
+  });
+
+  it("pins Ctrl+F to the exact selected row and keeps the text when widening", () => {
+    sessionsPage();
+    setSelectedKey(id(2)); setSearch("older query"); setSearchFilter("mine");
+    press({ key: "f", code: "KeyF", ctrl: true });
+    expect(searchPin()?.target.run_id).toBe("2");
+    setSelectedKey(id(3));
+    expect(searchPin()?.target.run_id).toBe("2");
+    press({ key: "f", code: "KeyF", ctrl: true, shift: true });
+    expect(searchPin()).toBeUndefined();
+    expect(searchFilter()).toBe("mine");
+    setSearch("");
+    expect(searchFilter()).toBe("chat");
   });
 
   it("Ctrl+F focuses the session search and selects its text", () => {

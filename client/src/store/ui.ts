@@ -1,3 +1,4 @@
+import { resetSearchScope } from "./searchScope";
 import { stableBlocks, countBlocks, countRow } from "./countBlocks";
 import { batch, mapArray, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -116,7 +117,10 @@ export function takeLatestRequest(): boolean {
   return true;
 }
 export const [subagentOpen, setSubagentOpen] = createSignal<string | undefined>();
-export const [search, setSearch] = createSignal(params.get("q") ?? "");
+export const [search, typeSearch] = createSignal(params.get("q") ?? "");
+export function setSearch(text: string) {
+  batch(() => { resetSearchScope(); typeSearch(text); });
+}
 export const [expandedChildren, setExpandedChildren] = createStore<Record<string, boolean>>({});
 const rowDensity = createRowDensity({
   sectionDensity,

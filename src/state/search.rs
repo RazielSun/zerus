@@ -13,6 +13,9 @@ use std::time::Duration;
 
 mod history;
 mod skip;
+mod scope;
+pub(super) use scope::Scope;
+use scope::Filter;
 pub(super) use history::{registered as registered_history, transcript_row};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -29,6 +32,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let mut query = None;
     let mut limit = 80;
     let mut indexed = false;
+    let mut scope = None;
     let mut cursor = None;
     let mut index = 0;
     while index < args.len() {
@@ -41,6 +45,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             .get(index + 1)
             .ok_or("usage: hgs search --query <text> [--limit 1..200]")?;
         match args[index].as_str() {
+            "--scope" if scope.is_none() => scope = Some(Scope::parse(value)?),
             "--query" if query.is_none() => query = Some(value.as_str()),
             "--cursor" if cursor.is_none() => cursor = Some(value.as_str()),
             "--limit" => limit = value.parse::<usize>().map_err(|_| "invalid search limit")?,
@@ -58,20 +63,24 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if search_index::request_worker(&root()) && cursor.is_none() {
         search_index::wait_small(&root());
     }
+    let scope = scope.unwrap_or_default();
     let value = if indexed {
-        search_index::indexed(query, limit, cursor)?
+        search_index::indexed(query, limit, cursor, &scope)?
     } else {
         if cursor.is_some() {
             return Err("search cursors require --indexed".into());
         }
-        legacy(query, limit, false)?
+        legacy(query, limit, false, &scope)?
     };
     println!("{}", value);
     Ok(0)
 }
 
-pub(super) fn legacy(query: &str, limit: usize, maps: bool) -> Result<Value> {
-    let sources = search_index::legacy_sources(&root())?;
+pub(super) fn legacy(query: &str, limit: usize, maps: bool, scope: &Scope) -> Result<Value> {
+    let sources = match &scope.target {
+        Some(target) => search_index::target_sources(&root(), target)?,
+        None => search_index::legacy_sources(&root())?,
+    };
     let mut cache = if maps { skip::Cache::open(&root()) } else { skip::Cache::default() };
     let mut reply = search_with_bytes(
         &root(),
@@ -80,6 +89,7 @@ pub(super) fn legacy(query: &str, limit: usize, maps: bool) -> Result<Value> {
         limit,
         MAX_TOTAL_BYTES.saturating_sub((sources.bytes + sources.metadata_io) as u64),
         &mut cache,
+        scope.filter,
     )?;
     if !sources.complete {
         reply["truncated"] = json!(true);
@@ -132,6 +142,7 @@ pub(super) fn journal_hit_id(record: &Value, event: &mut Value, pattern: &Regex)
 }
 
 struct Search {
+    filter: Filter,
     pattern: Regex,
     results: Vec<Value>,
     limit: usize,
@@ -153,6 +164,8 @@ impl Search {
 
     fn accept(&mut self, record: &Value, mut event: Value, role: &str) -> Option<String> {
         let original = string(&event, "detail");
+        let category = scope::category(role, string(&event, "type"), original);
+        if !self.filter.includes(category) { return None; }
         let found = self.pattern.find(original)?;
         let snippet = excerpt(original, found.start(), found.end(), 220)
             .split_whitespace()
@@ -194,7 +207,7 @@ impl Search {
         let result = json!({"name":record["name"],"run_id":record["run_id"],
             "conversation_id":record["conversation_id"],
             "archive_id":record.get("archive_id").cloned().unwrap_or(json!("")),
-            "agent":record["agent"],"cwd":record["cwd"],"at":at,"role":role,
+            "agent":record["agent"],"cwd":record["cwd"],"at":at,"role":role,"category":category,
             "session": if string(record,"archive_id").is_empty(){Value::Null}else{json!({
                 "name":record["name"],"cmd":record["agent"],"project":string(record,"name").split('/').nth(1),
                 "tag":string(record,"name").splitn(3,'/').nth(2),"run_id":record["run_id"],"conversation_id":record["conversation_id"],
@@ -384,7 +397,7 @@ impl Search {
 
 #[cfg(test)]
 fn search(directory: &Path, bindings: Vec<Value>, query: &str, limit: usize) -> Result<Value> {
-    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES, &mut skip::Cache::default())
+    search_with_bytes(directory, bindings, query, limit, MAX_TOTAL_BYTES, &mut skip::Cache::default(), Filter::All)
 }
 
 fn search_with_bytes(
@@ -394,13 +407,14 @@ fn search_with_bytes(
     limit: usize,
     bytes: u64,
     cache: &mut skip::Cache,
+    filter: Filter,
 ) -> Result<Value> {
     let pattern = RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
         .map_err(|error| error.to_string())?;
     let mut search = Search {
-        pattern,
+        filter, pattern,
         results: Vec::new(),
         limit,
         bytes_left: bytes,
@@ -507,11 +521,13 @@ fn public_role(role: &zerus_content_search::Role) -> &'static str {
 
 /// Reuse the legacy excerpt and archive navigation shape for typed index data.
 pub(super) fn indexed_hit(pattern: Regex, hit: zerus_content_search::Hit, record: &Value) -> Option<Value> {
+    let category = scope::indexed_category(&hit);
     let partial = hit.part.as_ref().is_some_and(|part|
         part.offset > 0 || hit.message.text.len() < part.total);
     let message = hit.message;
     let role = public_role(&message.role);
     let mut formatter = Search {
+        filter: Filter::All,
         pattern, results: Vec::new(), limit: 1, bytes_left: 0,
         rows_left: 0, truncated: false, unavailable: BTreeSet::new(),
     };
@@ -522,6 +538,7 @@ pub(super) fn indexed_hit(pattern: Regex, hit: zerus_content_search::Hit, record
         role,
     );
     let mut result = formatter.results.pop()?;
+    result["category"] = json!(category);
     if partial { result["content_truncated"] = json!(true); }
     Some(result)
 }
@@ -614,7 +631,8 @@ fn equivalent_excerpt(left: &str, right: &str) -> bool {
 }
 
 pub(super) fn journal_role(event: &Value) -> &'static str {
-    if string(event, "agent_id").is_empty() && !event["origin"].is_string() {
+    if string(event, "agent_id").is_empty() && !event["origin"].is_string()
+        && matches!(string(event, "turn_origin"), "" | "user") {
         match string(event, "type") {
             "UserPromptSubmit" | "UserPromptQueued" | "TurnStarted" | "QuestionAnswered" => {
                 return "user"
@@ -1050,7 +1068,7 @@ mod tests {
             db.execute("INSERT INTO events VALUES(?,?,'conversation',?)",
                 rusqlite::params![seq,name,payload.to_string()]).unwrap();
         }
-        let mut search = Search {pattern:Regex::new("needle").unwrap(), results:Vec::new(),
+        let mut search = Search {filter: Filter::All, pattern:Regex::new("needle").unwrap(), results:Vec::new(),
             limit:10, bytes_left:0, rows_left:2, truncated:false, unavailable:BTreeSet::new()};
         let mut reader = activity_pages::Journal::legacy(temp.path(), &[first.clone(),second.clone()]).unwrap().unwrap();
         search.journal(&first,&mut reader).unwrap();

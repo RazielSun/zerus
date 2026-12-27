@@ -14,6 +14,45 @@ fn guard(state: &Path, name: &str) -> Result<Option<storage::Guard>> {
     }
 }
 
+// A persisted "running" report alone survives a crash. Only a contended
+// worker lock proves current work. Return aggregates, never paths or errors.
+pub(super) fn status(state: &Path, store: &Store, status: &Value, requested: bool) -> Result<Value> {
+    let report = labels::read_file(&state.join("content-search-v1/worker.json"), 4096)
+        .ok().flatten().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .unwrap_or_default();
+    // Avoid racing a newly spawned owner for its first lock.
+    let running = !requested && report["state"] == "running" && guard(state, "worker.lock")?.is_none();
+    let catalog = &status["catalog"];
+    let pending = catalog["pending_paths"].as_u64().unwrap_or(0);
+    let outstanding = pending > 0 || catalog["decoder_pending"] == true
+        || catalog["replay_pending"] == true || catalog["fts_migration_pending"] == true;
+    let phase = if running { "running" }
+        else if requested { "starting" }
+        else if report["state"] == "unavailable" { "unavailable" }
+        else if outstanding || report["state"] == "pending" || report["state"] == "running" { "paused" }
+        else { "complete" };
+    let started = report["started"].as_f64().filter(|n| *n > 0.);
+    let end = if running && report["state"] == "running" { Some(now()) } else { report["finished"].as_f64() };
+    let elapsed = started.zip(end).map(|(a,b)| (b - a).max(0.) as u64);
+    // Only estimate when the whole remaining queue fits this bounded probe
+    // and every path already has a known cursor. Never stat history files.
+    let remaining: Option<u64> = if (1..=500).contains(&pending) {
+        store.index.connection().query_row(
+            "WITH batch AS (SELECT source FROM catalog_queue INDEXED BY catalog_pending
+                WHERE done=0 ORDER BY id LIMIT 501),
+            files AS (SELECT json_extract(cursor,'$.stamp.len') AS total,
+                json_extract(cursor,'$.offset') AS consumed
+                FROM batch LEFT JOIN input_cursors USING(source) WHERE length(CAST(cursor AS BLOB)) <= 65536)
+            SELECT CASE WHEN count(total)=?1 AND count(consumed)=?1
+                THEN sum(max(0,total-consumed)) END FROM files",
+            [pending], |row| row.get(0)).ok().flatten()
+    } else { None };
+    Ok(json!({"state":phase,"started":started,"elapsed_seconds":elapsed,
+        "remaining_bytes":remaining,"pass_seconds":PASS_SECONDS}))
+}
+
+const PASS_SECONDS: u64 = 120;
+
 #[cfg(test)]
 pub(in crate::state) fn request(_: &Path) -> bool { false }
 #[cfg(not(test))]
@@ -94,7 +133,7 @@ fn workload(
     let mut store = None;
     let mut schedule = Schedule::default();
     let cancel = AtomicBool::new(false);
-    let until = launched + Duration::from_secs(120);
+    let until = launched + Duration::from_secs(PASS_SECONDS);
     let mut background = false;
     for slice in 0..8192 {
         if Instant::now() >= until {

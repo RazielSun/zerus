@@ -22,6 +22,35 @@ pub(in crate::state) fn legacy_sources(state: &Path) -> Result<Sources> {
     discover(state, &budget)
 }
 
+// A pinned history must not compete with the first 500 catalog entries.
+pub(in crate::state) fn target_sources(state: &Path, target: &Identity) -> Result<Sources> {
+    let budget = Budget {
+        files: 128, directory_entries: 2000, records: 1, bytes: 4 << 20,
+        deadline: Instant::now() + Duration::from_millis(500),
+    };
+    let mut progress = Progress::default();
+    if let Ok(metadata::Record::Ready(record)) = binding(
+        state, target, &mut progress, &budget, &mut metadata::Reader::foreground(state), 0,
+    ) {
+        if !AGENTS.contains(&string(&record, "agent")) {
+            return Err("Unsupported search provider".into());
+        }
+        return Ok(Sources { records: vec![record], entries: progress.directory_entries,
+            bytes: progress.bytes, metadata_io: progress.metadata_io, complete: true });
+    }
+    // Native stores and legacy layouts may only be present in discovery.
+    let mut sources = legacy_sources(state)?;
+    sources.records.retain(|record| string(record, "name") == target.name
+        && string(record, "run_id") == target.run_id
+        && string(record, "conversation_id") == target.conversation_id
+        && string(record, "archive_id") == target.archive_id);
+    sources.complete = sources.records.len() == 1;
+    sources.bytes += progress.bytes;
+    sources.metadata_io += progress.metadata_io;
+    sources.entries += progress.directory_entries;
+    Ok(sources)
+}
+
 // OpenCode has no content adapter yet. Its live namespace cannot disappear
 // from a supposedly complete answer. Inspect at most one entry per namespace.
 pub(super) fn unsupported_native(state: &Path) -> bool {

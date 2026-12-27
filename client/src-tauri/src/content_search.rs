@@ -78,6 +78,7 @@ pub async fn content_search(
     app: State<'_, crate::commands::AppState>,
     computer: String,
     query: String,
+    scope: Option<content_search::Scope>,
     generation: u64,
 ) -> Result<content_search::Reply, String> {
     if crate::actions::blocked() {
@@ -89,11 +90,12 @@ pub async fn content_search(
     let pump = app.pump();
     let source = pump.archive_generation(&id);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut reply = content_search::read(
+        let mut reply = content_search::read_scoped(
             &zerus_client_core::default_hgs(),
             &id,
             &query,
             &permit.cancel,
+            scope.as_ref(),
         )
         .map_err(|error| error.to_string())?;
         if permit.cancel.load(Ordering::Relaxed) || source != pump.archive_generation(&id) {
@@ -104,6 +106,45 @@ pub async fn content_search(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+// Progress polling cannot occupy an interactive search permit. Bound the
+// native work even if several windows request updates simultaneously.
+#[tauri::command]
+pub async fn content_search_index(
+    computer: String,
+    resume: bool,
+) -> Result<content_search::IndexStatus, String> {
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+    static RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    if crate::actions::blocked() {
+        return Err(crate::screens::REPLAY_NEEDS_HGS.into());
+    }
+    struct Lane(String);
+    impl Drop for Lane {
+        fn drop(&mut self) {
+            if let Ok(mut running) = RUNNING.lock() {
+                running.remove(&self.0);
+            }
+        }
+    }
+    let lane = {
+        let mut running = RUNNING.lock().map_err(|_| "Search status unavailable")?;
+        if running.len() >= 2 || !running.insert(computer.clone()) {
+            return Err("Search status busy".into());
+        }
+        Lane(computer)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = ComputerId::from(lane.0.as_str());
+        let result = content_search::index_status(&zerus_client_core::default_hgs(), &id, resume)
+            .map_err(|e| e.to_string());
+        drop(lane);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+import { handlerFor, shortcutTooltip } from "../../store/shortcuts";
 import { SessionEffort } from "./SessionEffort";
 import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
@@ -170,6 +171,10 @@ function Header() {
             <button type="button" class="icon-btn" data-tip={entry().label} aria-label={entry().label}
               onClick={() => resume()?.action()}><Icon name="play" size={16} /></button>
           }</Show>
+          <button class="icon-btn" data-tip={shortcutTooltip(tr("Find in current session"), "session.search")}
+            aria-label={tr("Find in current session")} onClick={(event) => handlerFor("session.search", event.currentTarget)?.()}>
+            <Icon name="search" size={16} />
+          </button>
           <button class="icon-btn" data-tip={folders().folder.hint} aria-label={tr("Open session folder in file manager")} disabled={folders().folder.disabled} onClick={() => folders().folder.action?.()}><Icon name="folder-open" size={16} /></button>
           <button class="icon-btn" data-tip={tr("Open shell in session folder")} aria-label={tr("Open shell in session folder")} disabled={folders().shell.disabled} onClick={() => folders().shell.action?.()}><Icon name="square-terminal" size={16} /></button>
           <button class="icon-btn" data-tip={identity().caption} aria-label={identity().caption} disabled={!identity().value} onClick={copyId}><Icon name="copy" size={15} /></button>

@@ -29,6 +29,8 @@ pub struct Hit {
     pub message_id: String,
     pub at: f64,
     pub role: String,
+    #[serde(default)]
+    pub category: String,
     pub snippet: String,
     pub event: Value,
     #[serde(default)]
@@ -274,6 +276,34 @@ fn decode_channel(query: &str, value: Value) -> Result<Reply, ReadError> {
         {
             return Err(invalid());
         }
+        if hit.category.is_empty() {
+            let text = hit.event["detail"].as_str().unwrap_or("").trim_start();
+            hit.category = match hit.role.as_str() {
+                "user"
+                    if [
+                        "<zerus-message",
+                        "<teammate-message",
+                        "<agent-message",
+                        "<task-notification>",
+                    ]
+                    .iter()
+                    .any(|tag| text.starts_with(tag)) =>
+                {
+                    "peer"
+                }
+                "user" if !hit.content_truncated => "mine",
+                "assistant" => "reply",
+                _ => match hit.event["type"].as_str() {
+                    Some("PreToolUse") => "tool",
+                    Some("PostToolUse" | "PostToolUseFailure") => "output",
+                    _ => "unknown",
+                },
+            }
+            .into();
+        }
+        if !CATEGORIES.contains(&hit.category.as_str()) {
+            return Err(invalid());
+        }
         if hit.archive_id.is_empty() {
             if hit
                 .session
@@ -343,42 +373,208 @@ fn decode_channel(query: &str, value: Value) -> Result<Reply, ReadError> {
     }
     Ok(reply)
 }
+const SCOPE_MARKER: &str = "content-search-scope-v1";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub filter: String,
+    pub target: Option<Target>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub name: String,
+    pub run_id: String,
+    pub conversation_id: String,
+    pub archive_id: String,
+}
+const CATEGORIES: [&str; 7] = ["mine", "reply", "tool", "output", "peer", "log", "unknown"];
+
+impl Scope {
+    fn encode(&self) -> Result<String, ReadError> {
+        if !(CATEGORIES.contains(&self.filter.as_str())
+            || matches!(self.filter.as_str(), "chat" | "all"))
+            || self.target.as_ref().is_some_and(|t| {
+                t.name.trim().is_empty()
+                    || [&t.name, &t.run_id, &t.conversation_id, &t.archive_id]
+                        .iter()
+                        .any(|id| !printable(id, 1024))
+            })
+        {
+            return Err(invalid());
+        }
+        let value = serde_json::to_string(self).map_err(|_| invalid())?;
+        if value.len() > 4096 {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+
+    fn accepts(&self, hit: &Hit) -> bool {
+        self.target.as_ref().is_none_or(|t| {
+            hit.name == t.name
+                && hit.run_id == t.run_id
+                && hit.conversation_id == t.conversation_id
+                && hit.archive_id == t.archive_id
+        }) && (self.filter == "all"
+            || hit.category == self.filter
+            || (self.filter == "chat" && matches!(hit.category.as_str(), "mine" | "reply")))
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct IndexStatus {
+    pub progress: Progress,
+    pub coverage: Coverage,
+    pub catalog: Catalog,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Progress {
+    pub state: String,
+    pub started: Option<f64>,
+    pub elapsed_seconds: Option<u64>,
+    pub remaining_bytes: Option<u64>,
+    pub pass_seconds: u64,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Coverage {
+    pub messages: u64,
+    pub unavailable_sources: u64,
+    pub evicted: bool,
+    pub used_bytes: u64,
+    pub file_cap_bytes: u64,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Catalog {
+    pub pending_paths: u64,
+    pub queued_paths: u64,
+    pub discovery: String,
+    pub decoder_pending: bool,
+    pub replay_pending: bool,
+    pub fts_migration_pending: bool,
+    pub unsupported_native: bool,
+}
+
+fn execute(
+    hgs: &Path,
+    inv: &Invocation,
+    cap: usize,
+    cancel: &AtomicBool,
+) -> Result<Exit, ReadError> {
+    run_cancellable(hgs, inv, &[], cap, cancel).map_err(|error| match error {
+        Stopped::Cancelled => ReadError::Superseded,
+        Stopped::TooLarge(error) => ReadError::TooLarge { limit: error.cap },
+    })
+}
+
+// Older hgs builds can interpret an unknown verb as a launch.
+fn capabilities(
+    hgs: &Path,
+    request: &Invocation,
+    computer: &ComputerId,
+    cancel: &AtomicBool,
+) -> Result<(bool, bool), ReadError> {
+    let mut help = request.clone();
+    help.args.truncate(usize::from(!computer.is_local()));
+    help.args.push("--help".into());
+    match execute(hgs, &help, 128 << 10, cancel)? {
+        Exit::Code {
+            code: 0, stdout, ..
+        } if String::from_utf8_lossy(&stdout).contains(MARKER) => {
+            let text = String::from_utf8_lossy(&stdout);
+            Ok((text.contains(INDEX_MARKER), text.contains(SCOPE_MARKER)))
+        }
+        Exit::Code { code: 0, .. } => Err(ReadError::Unsupported),
+        exit => {
+            crate::reads::decode(&Read::Recovery, exit)?;
+            Err(ReadError::Unsupported)
+        }
+    }
+}
+
+pub fn index_status(
+    hgs: &Path,
+    computer: &ComputerId,
+    resume: bool,
+) -> Result<IndexStatus, ReadError> {
+    let cancel = AtomicBool::new(false);
+    let mut request = invocation(computer, "index")?;
+    if !capabilities(hgs, &request, computer, &cancel)?.1 {
+        return Err(ReadError::Unsupported);
+    }
+    request.args.truncate(usize::from(!computer.is_local()) + 1);
+    request.args.push(
+        if resume {
+            "--index-resume"
+        } else {
+            "--index-status"
+        }
+        .into(),
+    );
+    let value = crate::reads::decode(&Read::Recovery, execute(hgs, &request, 32 << 10, &cancel)?)?;
+    if value["abi"] != "content-search-index-v1" {
+        return Err(invalid());
+    }
+    let status: IndexStatus = serde_json::from_value(value).map_err(|_| invalid())?;
+    if !matches!(
+        status.progress.state.as_str(),
+        "cold" | "starting" | "running" | "paused" | "complete" | "unavailable"
+    ) || !matches!(
+        status.catalog.discovery.as_str(),
+        "" | "complete" | "incomplete" | "pending" | "stale"
+    ) || status.catalog.pending_paths > status.catalog.queued_paths
+    {
+        return Err(invalid());
+    }
+    Ok(status)
+}
+
 pub fn read(
     hgs: &Path,
     computer: &ComputerId,
     query: &str,
     cancel: &AtomicBool,
 ) -> Result<Reply, ReadError> {
+    read_scoped(hgs, computer, query, cancel, None)
+}
+pub fn read_scoped(
+    hgs: &Path,
+    computer: &ComputerId,
+    query: &str,
+    cancel: &AtomicBool,
+    scope: Option<&Scope>,
+) -> Result<Reply, ReadError> {
     let mut request = invocation(computer, query)?;
-    let run = |inv: &Invocation, cap| {
-        run_cancellable(hgs, inv, &[], cap, cancel).map_err(|error| match error {
-            Stopped::Cancelled => ReadError::Superseded,
-            Stopped::TooLarge(error) => ReadError::TooLarge { limit: error.cap },
-        })
-    };
-    let mut help = request.clone();
-    help.args.truncate(usize::from(!computer.is_local()));
-    help.args.push("--help".into());
-    // Older CLIs must never interpret an unknown read verb as a launch.
-    let indexed = match run(&help, 128 << 10)? {
-        Exit::Code {
-            code: 0, stdout, ..
-        } if String::from_utf8_lossy(&stdout).contains(MARKER) => {
-            String::from_utf8_lossy(&stdout).contains(INDEX_MARKER)
-        }
-        Exit::Code { code: 0, .. } => return Err(ReadError::Unsupported),
-        exit => {
-            crate::reads::decode(&Read::Recovery, exit)?;
-            return Err(ReadError::Unsupported);
-        }
-    };
+    let encoded = scope.map(Scope::encode).transpose()?;
+    let (indexed, scoped) = capabilities(hgs, &request, computer, cancel)?;
     if indexed {
         request
             .args
             .insert(usize::from(!computer.is_local()) + 1, "--indexed".into());
     }
-    let value = crate::reads::decode(&Read::Recovery, run(&request, MAX_REPLY)?)?;
-    decode(query, value)
+    if let Some(value) = encoded {
+        if scoped {
+            request.args.extend(["--scope".into(), value]);
+        } else if scope.is_some_and(|s| s.target.is_some()) {
+            return Err(ReadError::Unsupported);
+        }
+    }
+    let value = crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
+    let mut reply = decode(query, value)?;
+    if let Some(scope) = scope {
+        if !scoped && scope.filter != "all" {
+            reply.truncated = true;
+            reply.contents_unavailable = true;
+            reply.search_notice = Some(SearchNotice::Partial);
+        }
+        reply.results.retain(|hit| scope.accepts(hit));
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

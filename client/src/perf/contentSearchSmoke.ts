@@ -26,10 +26,10 @@ export async function contentSearchSmoke(allowed: boolean) {
     // One row per matching message (zerus-5wmh.13.17.1): rows are unique, and a session has at most one metadata row.
     require(new Set(searchItems().map((item) => item.id)).size === searchItems().length, "a row appeared more than once");
     require(searchItems().filter((item) => !item.found).every((item, _, metadata) => metadata.filter((other) => other.session.key === item.session.key).length === 1), "a session had two metadata rows");
-    require(searchStatus().includes("Limited history searched") && searchStatus().includes(": contents unavailable"), "partial coverage was hidden");
+    require(searchStatus().includes("Limited history searched") && contentSearch.errors().length > 0, "partial coverage was hidden");
     await until(() => document.querySelectorAll(".content-search-row mark").length >= 2, "excerpts were not highlighted");
     const metadata = [...document.querySelectorAll(".content-search-meta")].map((node) => node.textContent ?? "");
-    require(metadata.some((text) => text.startsWith("Archive / Agent / ")) && metadata.some((text) => text.startsWith("Agent / ")),
+    require(metadata.some((text) => text.startsWith("Archive / Agent reply / ")) && metadata.some((text) => text.startsWith("Agent reply / ")),
       "live/archive result metadata differs from the approved mockup format");
     const cardsAligned = () => {
       const cards = document.querySelectorAll<HTMLElement>(".content-search-row");

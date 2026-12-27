@@ -287,3 +287,22 @@ coverage counters and physical file-cap/eviction behavior. Run with:
 ```sh
 RUSTUP_TOOLCHAIN=1.100.1 CARGO_BUILD_JOBS=8 cargo test --manifest-path crates/content-search/Cargo.toml -- --nocapture
 ```
+
+## Desktop filters and progress
+
+The host checks `--scope` JSON on search requests. The `filter` field accepts
+`chat`, `mine`, `reply`, `peer`, `tool`, `output`, `log`, `unknown` or `all`.
+An optional `target` binds `name`, `run_id`, `conversation_id` and `archive_id`.
+The host filters candidate hits before spending proof slots and checks the
+same categories in fresh reads before retaining the newest hits. The native
+DeepSeek adapter still owns its upstream bounded window. Scope changes
+invalidate a continuation. Omitting scope preserves all-activity search.
+The candidate, proof and reply budgets still apply. Categories are display
+metadata and provide no sender authentication or permissions.
+
+`hgs search --index-status` returns the last pass and current worker state.
+A lock probe distinguishes a running pass from a stale report. The optional
+remaining byte count covers at most 500 pending paths with known cursor
+lengths. No request walks history files for an estimate. A search or
+`hgs search --index-resume` requests another normal finite pass. Completion
+does not establish that unavailable or evicted sources are searchable.

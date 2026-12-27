@@ -215,6 +215,68 @@ class SearchIndex(unittest.TestCase):
                 return
         self.fail("source did not catch up within 12 bounded passes: " + json.dumps(reply))
 
+    def test_filters_precede_limits_on_fresh_and_indexed_paths_and_bind_cursors(self):
+        identity, archive, transcript = self.archive_fixture()
+        identity["archive_id"] = archive.stem
+        events = [dict(type="event_msg", timestamp=i+1, payload=dict(type=kind, id=f"m{i}", message=body))
+                  for i, (kind, body) in enumerate([
+                      ("user_message", "needle from me"),
+                      ("agent_message", "needle answer"),
+                      ("user_message", '<zerus-message from="peer">needle question</zerus-message>'),
+                  ])]
+        transcript.write_text("".join(json.dumps(event) + "\n" for event in events))
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT);
+                CREATE INDEX events_session ON events(name,conversation,seq);
+            """)
+            for i in range(110):
+                event = dict(type="PreToolUse" if i == 0 else "PostToolUse", tool="Read",
+                             detail=f"needle result {i}", at=i+10, message_id=f"result-{i}")
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",
+                           (i+1, identity["name"], identity["conversation_id"], json.dumps(event)))
+        self.warm_source(messages=113)
+        self.hold_worker_launch(self.state / "content-search-v1/index.sqlite3")
+
+        def args(source, target=identity):
+            return ["--indexed", "--query", "needle", "--limit", "1",
+                    "--scope", json.dumps(dict(filter=source, target=target))]
+
+        for category, expected in (("chat", "m1"), ("mine", "m0"), ("reply", "m1"),
+                                   ("peer", "m2"), ("tool", "result-0"), ("output", "result-109")):
+            reply = self.invoke(args(category))
+            for channel in (reply, reply["fallback"]):
+                self.assertEqual([r["message_id"] for r in channel["results"]], [expected], category)
+                self.assertEqual(channel["results"][0]["category"], "reply" if category == "chat" else category)
+        cursor = reply["next_cursor"]
+        self.assertTrue(cursor)
+        self.assertNotEqual(self.invoke(args("mine") + ["--cursor", cursor], check=False).returncode, 0)
+        self.assertEqual(self.invoke(args("output") + ["--cursor", cursor])["results"][0]["message_id"],
+                         "result-108")
+        stale = self.invoke(args("all", dict(identity, run_id=str(uuid.uuid4()))))
+        self.assertFalse(stale["results"])
+        self.assertFalse(stale["fallback"]["results"])
+        self.assertFalse(stale["fallback"]["discovery"]["complete"])
+        self.assertNotEqual(self.invoke(args("invalid"), check=False).returncode, 0)
+
+    def test_progress_does_not_infer_work_from_a_stale_report(self):
+        self.fixture()
+        self.warm_source()
+        report = self.state / "content-search-v1/worker.json"
+        report.write_text(json.dumps(dict(state="running", started=10, error="never publish this")))
+        report.chmod(0o600)
+        status = self.invoke("--index-status")
+        self.assertEqual(status["progress"]["state"], "paused")
+        self.assertNotIn("never publish", json.dumps(status))
+        self.assertIsNone(status["progress"]["elapsed_seconds"])
+        self.assertIn(self.invoke("--index-resume")["progress"]["state"], ["starting", "running", "complete"])
+        for _ in range(60):
+            time.sleep(.05)
+            if self.invoke("--index-status")["progress"]["state"] == "complete":
+                break
+        else:
+            self.fail("resumed worker did not drain its fixture")
+
     def test_indexed_archive_pages_use_exact_targets_and_reject_mismatched_cursors(self):
         identity, archived, transcript = self.archive_fixture()
         events = [dict(type="event_msg", timestamp=i, payload=dict(type="agent_message",
