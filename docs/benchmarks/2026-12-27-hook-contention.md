@@ -176,3 +176,44 @@ do not establish a general p95 improvement or bound the worst case.
 The scheduler test isolates the specific wait with a known deadline.
 Future runs should distinguish journal reader failures, refresh
 admission and publication lag before changing the lock protocol.
+
+## Contended Activity journal polls
+
+A separate Arch experiment reproduced a control-loop stall without
+changing any records. Use the private Watch setup above on ext4 with
+32 live sessions, 10,000 saved rows and 50,000 journal events. After
+the initial catalog, use a second connection to the fixture's Activity
+database in DELETE mode. Hold `BEGIN EXCLUSIVE` and roll it back from
+a timer. Send the next ping 25 ms after each pong, draining catalog
+frames. Allow another 3.2 seconds between holds with pings spaced
+50 ms apart. Do not run this experiment against a user database.
+
+Maximum ping in ms during each hold in a paired release run. The control
+uses the scheduler and writer changes above. The probe uses short journal
+polls. The host also had unrelated builds in progress.
+
+| Hold ms | Control | Short polls |
+| ---: | ---: | ---: |
+| 200 | 2.7 | 0.7 |
+| 650 | 357.3 | 6.6 |
+| 1300 | 483.9 | 6.0 |
+| 1300 | 477.7 | 10.4 |
+| 650 | 407.0 | 2.1 |
+
+The pulse can miss a short hold entirely. A longer hold exposed consecutive
+250 ms SQLite waits while opening, checking the sequence bounds and
+polling again. The new reader gives version and bounds hints 10 ms
+each. A busy hint leaves both cursors intact for one retry on the same
+connection. A second busy poll discards the reader. A new reader must
+observe both hints before triggering recovery. Pending Activity pages
+stay requested. Actual page reads retain the original timeout.
+
+This tests responsiveness to controls. Data under an exclusive write
+still has to wait for commit. Full recovery is still required on reopen.
+The synthetic hold does not identify which SQLite error occurred in the
+earlier 4608 ms group. The Activity and Git integration tests commit
+events under a sustained lock and check delivery after release.
+
+On Mac the same experiment with the unmodified reader at `cd58a5c42`
+also produced slow replies. Maximum ping reached 576.2 and 303.5 ms
+during the two 1300 ms holds.

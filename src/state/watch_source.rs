@@ -80,6 +80,8 @@ pub(crate) fn processes(name: &str) -> Result<Value> {
     Ok(json!({"run_id": inspection["run_id"], "processes": inspection["processes"], "process_work": inspection["process_work"]}))
 }
 
+const ACTIVITY_WAIT: Duration = Duration::from_millis(250);
+
 /// A read-only connection to the Activity journal, once it exists. It never
 /// creates the file or its schema, and holds no lock between statements.
 pub(crate) fn journal() -> Option<Connection> {
@@ -93,14 +95,27 @@ pub(crate) fn journal() -> Option<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    db.busy_timeout(Duration::from_millis(250)).ok()?;
+    db.busy_timeout(ACTIVITY_WAIT).ok()?;
     Some(db)
 }
 
+// Watch polls on its control thread. A contended hint can wait for the
+// next pulse. Keep the existing timeout for actual Activity reads on the
+// same single-threaded connection, including after a failed poll.
+fn journal_hint<T>(db: &Connection, read: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    db.busy_timeout(Duration::from_millis(10))?;
+    let result = read(db);
+    db.busy_timeout(ACTIVITY_WAIT)?;
+    result
+}
+
 /// Changes whenever another connection commits to the journal.
-pub(crate) fn data_version(db: &Connection) -> Result<i64> {
-    db.query_row("PRAGMA data_version", [], |row| row.get(0))
-        .map_err(|e| e.to_string())
+pub(crate) fn data_version(db: &Connection) -> rusqlite::Result<i64> {
+    journal_hint(db, |db| db.query_row("PRAGMA data_version", [], |row| row.get(0)))
+}
+
+pub(crate) fn poll_bounds(db: &Connection) -> rusqlite::Result<(i64, i64)> {
+    journal_hint(db, journal_bounds)
 }
 
 // MIN and MAX in one aggregate scan every retained event on each change.
@@ -621,6 +636,21 @@ mod tests {
         assert_eq!(single.take(1, |_| panic!("single pane")), None);
         let mut timeout = WatchScreens { pending: screens(1), until: Instant::now(), can_retry: false };
         assert_eq!(timeout.take(1, |_| panic!("first capture timed out")), None);
+    }
+
+    #[test]
+    fn polling_restores_the_activity_timeout_even_after_a_failed_hint() {
+        let db = Connection::open_in_memory().unwrap();
+        let timeout = || db.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0)).unwrap();
+        db.busy_timeout(ACTIVITY_WAIT).unwrap();
+        let original = timeout();
+        assert!(poll_bounds(&db).is_err());
+        assert_eq!(timeout(), original);
+        let short = journal_hint(&db, |_| Ok(timeout())).unwrap();
+        assert!(short < original);
+        assert_eq!(timeout(), original);
+        data_version(&db).unwrap();
+        assert_eq!(timeout(), original);
     }
 
     #[test]

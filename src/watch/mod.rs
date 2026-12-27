@@ -916,6 +916,7 @@ struct Watch<'a> {
     // Activity.
     journal: Option<rusqlite::Connection>,
     data_version: Option<i64>,
+    journal_busy: bool,
     journal_max: i64,
     subs: Vec<Subscription>,
     /// Summary refreshes run on threads through this; each gets a new token
@@ -1022,6 +1023,7 @@ impl<'a> Watch<'a> {
             probed_at: None,
             journal: None,
             data_version: None,
+            journal_busy: false,
             journal_max: 0,
             subs: Vec::new(),
             inspect: inspect_session,
@@ -2496,10 +2498,15 @@ impl<'a> Watch<'a> {
         if self.journal.is_some() {
             return;
         }
-        self.journal = source::journal();
-        if let Some(db) = &self.journal {
-            self.data_version = source::data_version(db).ok();
-            self.journal_max = source::bounds(db).map_or(0, |(_, max)| max);
+        if let Some(db) = source::journal() {
+            // A locked reader has no baseline yet. Do not invent a zero
+            // cursor or schedule repeated replacements while it is locked.
+            let Ok(version) = source::data_version(&db) else { return };
+            let Ok((_, max)) = source::poll_bounds(&db) else { return };
+            self.journal = Some(db);
+            self.data_version = Some(version);
+            self.journal_max = max;
+            self.journal_busy = false;
             // The initial cursor already includes rows committed before this
             // open. A catalog published without this reader can have missed
             // those replies, even if data_version never changes again.
@@ -2519,22 +2526,44 @@ impl<'a> Watch<'a> {
         }
     }
 
+    // Retry a transient lock once across pulses with the same connection,
+    // version and sequence. A longer outage still requires the complete
+    // reopen path, including Git subscriptions and Activity cursors.
+    fn busy_journal(&mut self) -> Journal {
+        if !self.journal_busy {
+            self.journal_busy = true;
+        } else {
+            self.journal = None;
+            self.journal_busy = false;
+        }
+        Journal::Unchanged
+    }
+
     /// The journal names with new rows. Subscriptions with new rows read them.
     fn poll_journal(&mut self) -> Journal {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let busy = |e: &rusqlite::Error| matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked));
         self.open_journal();
         let Some(db) = &self.journal else { return Journal::Unchanged };
         let version = match source::data_version(db) {
             Ok(version) => version,
+            Err(error) if busy(&error) => return self.busy_journal(),
             Err(_) => {
                 self.journal = None;
                 return Journal::Unchanged;
             }
         };
         if Some(version) == self.data_version {
+            self.journal_busy = false;
             return Journal::Unchanged;
         }
-        let Ok((_, max)) = source::bounds(db) else { return Journal::Unknown };
+        let max = match source::poll_bounds(db) {
+            Ok((_, max)) => max,
+            Err(error) if busy(&error) => return self.busy_journal(),
+            Err(_) => return Journal::Unknown,
+        };
         // A busy bounds read must retry this version on the next pulse.
+        self.journal_busy = false;
         self.data_version = Some(version);
         if max < self.journal_max {
             // A replaced journal: every cursor is meaningless now.
@@ -2616,6 +2645,9 @@ impl<'a> Watch<'a> {
 
     /// Journal rows after the subscription's cursor, as `inspect` shapes them.
     fn read_events(&mut self, index: usize) {
+        // Keep a pending page requested until the next successful poll.
+        // A failed read here would clear sub.more even after a rollback.
+        if self.journal_busy { return; }
         let Some(db) = &self.journal else { return };
         let sub = &mut self.subs[index];
         sub.more = false;
@@ -3547,6 +3579,43 @@ mod tests {
             assert_eq!(processes.pulse(now + Duration::from_millis(millis)).len(), 1);
             assert!(processes.unsubscribe("run:r"));
         }
+    }
+
+    #[test]
+    fn a_busy_journal_retries_the_same_cursor_once_before_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, _received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        let path = dir.path().join("events.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=DELETE;
+            CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO events VALUES(5,'first');").unwrap();
+        let reader = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version = source::data_version(&reader).unwrap();
+        watch.data_version = Some(version);
+        watch.journal_max = 5;
+        watch.journal = Some(reader);
+        db.execute_batch("BEGIN EXCLUSIVE; INSERT INTO events VALUES(6,'second');").unwrap();
+        assert!(matches!(watch.poll_journal(), Journal::Unchanged));
+        assert_eq!((watch.data_version, watch.journal_max), (Some(version), 5));
+        assert!(watch.journal_busy && watch.journal.is_some());
+        db.execute_batch("COMMIT").unwrap();
+        assert!(matches!(watch.poll_journal(), Journal::Names(names)
+            if names == BTreeSet::from(["second".into()])));
+        assert_eq!(watch.journal_max, 6);
+        assert!(!watch.journal_busy);
+        assert!(matches!(watch.poll_journal(), Journal::Unchanged));
+
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        for retained in [true, false] {
+            assert!(matches!(watch.poll_journal(), Journal::Unchanged));
+            assert_eq!(watch.journal.is_some(), retained);
+            assert_eq!(watch.journal_max, 6);
+        }
+        db.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]

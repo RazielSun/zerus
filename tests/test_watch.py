@@ -483,6 +483,32 @@ exec '''))
         stream.quiet(lambda f: f['t'] in ('events', 'state'), 2)
         self.assertEqual(stream.close(), 0)
 
+    def test_activity_follows_an_exclusive_journal_writer_across_polls(self):
+        first = self.journal('UserPromptSubmit', detail='Synthetic prompt')
+        stream, *_ = self.start()
+        stream.send(op='subscribe', topic='activity', session=self.session())
+        stream.next(lambda f: f['t'] == 'events' and f['cursor'] == first)
+        stream.next(lambda f: f['t'] == 'state' and f['topic'] == 'activity')
+        db = sqlite3.connect(self.state / 'events.sqlite3')
+        try:
+            with db:
+                db.execute('BEGIN EXCLUSIVE')
+                payload = dict(type='Stop', at=time.time(), agent_id='', tool='', detail='Committed after polling')
+                reply = db.execute('INSERT INTO events(name, conversation, payload) VALUES (?, ?, ?)',
+                                   (self.name, self.conversation_id, json.dumps(payload))).lastrowid
+                stream.quiet(lambda f: f['t'] in ('events', 'gap', 'error'), 1.0)
+                stream.send(op='ping', id='writer-active')
+                stream.next(lambda f: f['t'] == 'pong' and f['id'] == 'writer-active')
+        finally:
+            db.close()
+        events = stream.next(lambda f: f['t'] == 'events', timeout=5)
+        self.assertEqual(events['cursor'], reply)
+        self.assertEqual(events['events'], self.inspect_events(first))
+        following = self.journal('UserPromptSubmit', detail='Next prompt')
+        events = stream.next(lambda f: f['t'] == 'events', timeout=5)
+        self.assertEqual([event['seq'] for event in events['events']], [following])
+        self.assertEqual(stream.close(), 0)
+
     def transcript_line(self, text, phase='commentary', at='2026-10-27T12:00:00Z'):
         return json.dumps(dict(type='response_item', timestamp=at, payload=dict(
             type='message', role='assistant', phase=phase, content=[dict(type='output_text', text=text)]))) + '\n'
@@ -949,8 +975,8 @@ exec '''))
                            detail=str(repo / 'tracked'))
             db.execute('INSERT INTO events(name, conversation, payload) VALUES (?, ?, ?)',
                        (name, saved['conversation_id'], json.dumps(payload)))
-            # The real reader's 250 ms SQLite budget expires while the write
-            # is uncommitted; reopening must not baseline away this hook.
+            # The lock outlasts the poll retry. Reopening must not
+            # baseline away this hook.
             stream.quiet(lambda f: False, 1.5)
         db.close()
         # A conservative recheck may already have seen the edit while the
