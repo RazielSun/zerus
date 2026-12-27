@@ -1,6 +1,6 @@
 import { VoiceFeed } from "./voice-draft";
 import { Dropdown } from "../lib/Dropdown";
-import { Show, createEffect, createMemo, createSignal, on, onCleanup, useContext } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, useContext } from "solid-js";
 import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import { recordingLauncher } from "../../extensions/recording";
@@ -78,6 +78,8 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
 export function VoicePreview(props: { voice: SessionVoice }) {
   const voice = props.voice, shown = voice.shown;
   const feed = useContext(VoiceFeed);
+  const countdownId = createUniqueId();
+  const counting = () => shown()?.countdown != null;
   if (feed) onCleanup(feed.attach(voice));
   let player: HTMLMediaElement | undefined;
   let objectUrl = "", generation = 0, busy = false;
@@ -142,21 +144,21 @@ export function VoicePreview(props: { voice: SessionVoice }) {
         </Show>
         <Show when={shown()?.preview}>
           <div class="cmp-voice-preview">
-            <Show when={shown()?.countdown != null} fallback={<span class="muted">{shown()?.preview}</span>}>
-              <VoiceCountdown voice={voice}/>
-            </Show>
+            <span class="muted">{shown()?.preview}</span>
             <button type="button" class="btn small" disabled={!shown()?.play_enabled || (shown()?.state !== "preview" && shown()?.state !== "uncertain")} onClick={() => { void play(); }}>{playing() ? trc("media playback", "Pause") : trc("media playback", "Play")}</button>
             <Dropdown class="field" aria-label={tr("Voice provider")} title={shown()?.provider_tooltip} value={shown()?.provider ?? -1} disabled={!shown()?.provider_enabled}
               onChange={(value) => { void voice.input({ kind: "choose_provider", index: Number(value) }); }} options={[...(shown()?.provider == null ? [{ value: -1, label: shown()?.provider_placeholder }] : []), ...((shown()?.providers ?? []) ?? []).map((provider, i) => ({ value: i, label: voiceProviderLabel(provider) }))]} />
             <button type="button" class="btn small" title={tr("Refresh available voice providers without recording again")} disabled={!shown()?.refresh_enabled} onClick={() => { void voice.input({ kind: "refresh" }); }}>{shown()?.refresh_label}</button>
             <button type="button" class="btn small" disabled={!shown()?.discard_enabled} onClick={() => { void voice.input({ kind: "discard" }); }}>{shown()?.discard_label}</button>
-            <Show when={shown()?.countdown != null} fallback={
-              <button type="button" class="btn small primary" disabled={!shown()?.send_enabled}
-                onClick={e=>{ if (e.detail <= 1) void voice.input({kind:"send"}); }}>{shown()?.send_label}</button>
-            }>
-              <button type="button" class="btn small" title={tr("Stop sending and keep the recording")}
-                onClick={voice.stopCountdown}><Icon name="square" size={14}/>{trc("voice countdown", "Stop")}</button>
-            </Show>
+            <button type="button" class="btn small vm-action" classList={{primary:!counting(), "vm-countdown":counting()}}
+              disabled={!counting() && !shown()?.send_enabled}
+              aria-describedby={counting() ? countdownId : undefined}
+              title={counting() ? tr("Stop sending and keep the recording") : undefined}
+              onClick={e=>{ if (counting()) voice.stopCountdown(); else if (e.detail <= 1) void voice.input({kind:"send"}); }}>
+              <Show when={counting()} fallback={shown()?.send_label}>
+                <VoiceCountdown voice={voice} descriptionId={countdownId}/>
+              </Show>
+            </button>
           </div>
         </Show>
       </div>

@@ -349,12 +349,19 @@
   }
   .act-col .act-msg.media header { min-height: 32px; margin-bottom: 0; flex-wrap: nowrap; }
   .act-msg.media header b, .act-msg.media .act-time { flex: none; }
-  .vm-more { flex: none; margin-inline-start: auto; width: 32px; height: 32px; }
-  .vm-trash { flex: none; margin-inline-start: auto; width: 32px; height: 32px; }
-  .vm-trash + .vm-more { margin-inline-start: 0; }
+  .vm-more, .vm-trash { flex: none; margin-inline-start: auto; width: 32px; height: 32px; }
+  .vm-more + .vm-trash { margin-inline-start: 0; }
   .vm-trash:hover, .tchip.rec-trash:hover { color: var(--z-color-danger); }
-  .vm-countdown { display: inline-flex; gap: 5px; align-items: center; flex: none; color: var(--z-color-text-2); font-size: var(--fs-sm); }
-  .vm-clock { position: relative; display: grid; place-items: center; width: 28px; height: 28px; color: var(--z-color-accent); font-weight: 650; }
+  .btn.vm-countdown {
+    gap: 10px; font-size: var(--fs-sm); font-weight: 600;
+    background: color-mix(in srgb, var(--z-color-accent) 10%, var(--z-color-surface));
+    border-color: color-mix(in srgb, var(--z-color-accent) 64%, var(--z-color-border));
+  }
+  .btn.vm-countdown:hover {
+    background: color-mix(in srgb, var(--z-color-accent) 18%, var(--z-color-surface));
+    border-color: var(--z-color-accent);
+  }
+  .vm-clock { position: relative; display: grid; place-items: center; flex: none; width: 26px; height: 26px; color: var(--z-color-accent); font-weight: 650; }
   /* Each clipped semicircle rotates away in 1.5s, without painting each frame. */
   .vm-clock::before, .vm-clock-half, .vm-clock-half::before { position: absolute; inset: 0; border-radius: 50%; }
   .vm-clock::before, .vm-clock-half::before { content: ""; border: 2px solid currentColor; }
@@ -366,21 +373,13 @@
   @keyframes voice-countdown { to { transform: rotate(180deg); } }
   :root[data-reduce-motion="1"] .vm-clock-half::before { animation: none; }
   @media (prefers-reduced-motion: reduce) { .vm-clock-half::before { animation: none; } }
-  @container voice-message (max-width: 380px) {
-    .act-msg.media header:has(.vm-countdown) .act-time { display: none; }
-  }
-  @container voice-message (max-width: 300px) {
-    .act-msg.media header:has(.vm-countdown) b { position: absolute; clip-path: inset(100%); }
-  }
-  @container voice-message (max-width: 210px) {
-    .vm-countdown-label { display:none; }
-  }
   .vm-warning { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.24; }
   .act-msg.media .vm-state time { flex: none; }
   .act-msg.media header .vm-state { max-height: 32px; }
   .act-msg.media .confirm-body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .act-msg.media .vm-row:not(.video) { margin-top: 3px; }
-  .vm-row .vm-action { flex: none; margin-inline-start: auto; min-height: 32px; width: 115px; justify-content: center; }
+  .btn.vm-action { flex: none; min-height: 38px; width: 116px; }
+  .vm-row .vm-action { margin-inline-start: auto; }
   .vm-row .vm-action span { min-width: 0; white-space: normal; line-height: 1.15; }
   .act-msg.media .vm-tbtn { margin-inline-start: auto; }
   .act-msg.media header .act-time { color: var(--z-color-muted); }

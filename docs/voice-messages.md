@@ -52,8 +52,9 @@ on this device. The setting preserves the existing preview preference.
   a three-second countdown.
 
 The countdown starts after saving the draft and obtaining any required
-confirmation. Its ring and Stop button appear with the recording. **Stop**,
-Escape or starting playback during the countdown leaves a preview without
+confirmation. The ring and remaining seconds appear inside **Stop** in the
+same place as **Send**. Clicking anywhere on the button, including the number,
+pressing Escape or starting playback leaves a preview without
 transmitting the audio. During capture, **Stop and preview** and Escape also
 keep a preview. The trash button stops capture or the countdown before asking
 for confirmation. **Keep draft** retains a preview without restarting
