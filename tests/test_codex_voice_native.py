@@ -1,6 +1,7 @@
 """Real terminal, App Server, hooks and voice worker with isolated synthetic accounts."""
 
 import base64
+from contextlib import contextmanager
 import json
 import os
 import subprocess
@@ -50,7 +51,7 @@ class VoiceTerminal(native.StartupFixture):
         record = self.binding(self.name)
         request = dict(
             expected_run_id=self.run_id,
-            expected_conversation_id=record["conversation_id"],
+            expected_conversation_id=record.get("conversation_id") or "",
             request_id=str(uuid.uuid4()),
         )
         request.update(payload)
@@ -71,7 +72,7 @@ class VoiceTerminal(native.StartupFixture):
         self.assertNotIn("codex_voice", self.binding(self.name))
         self.assertNotIn("direct", self.voice(action="profiles"))
 
-    def test_terminal_and_audio_share_one_thread(self):
+    def enable_direct_fixture(self):
         path = self.native_home / "config.toml"
         path.write_text(
             path.read_text().replace("gpt-6.1-sol", "gpt-6.3-astra").replace('model_provider="fixture"', "")
@@ -81,28 +82,14 @@ class VoiceTerminal(native.StartupFixture):
         self.script("codex", "#!/usr/bin/env python3\nbinary=" + repr(binary) + "\n" + MODEL_FIXTURE)
         self.assertFalse(json.loads(self.hgs("voice", "codex-direct", "status"))["codex_direct"])
         self.hgs("voice", "codex-direct", "enable")
+
+    def test_terminal_and_audio_share_one_thread(self):
+        self.enable_direct_fixture()
         native.NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
         self.assertIn("codex_voice", self.binding(self.name))
         profiles = self.voice(action="profiles")
         self.assertIn("direct", profiles)
-        # Hold a single test worker through teardown. This prevents detached
-        # service activation in the fixture.
-        worker = subprocess.Popen([str(HGS), "voice", "worker"], env=self.env)
-        try:
-
-            def running():
-                import fcntl
-
-                try:
-                    with (self.root / "state/voice/worker.lock").open("rb") as lock:
-                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                except FileNotFoundError:
-                    return False
-                except BlockingIOError:
-                    return True
-                return False
-
-            self.until("worker", running)
+        with self.voice_worker():
             pcm = b"\x04\x00" * 16000
             message = str(uuid.uuid4())
             submit = dict(
@@ -177,6 +164,105 @@ class VoiceTerminal(native.StartupFixture):
             self.assertEqual(self.voice(**submit)["message"]["state"], "submitted")
             submit.update(request_id=str(uuid.uuid4()))
             self.assertEqual(self.voice(**submit)["rejection"]["code"], "route_unavailable")
+
+    @contextmanager
+    def voice_worker(self):
+        # Hold a single test worker through teardown. This prevents detached
+        # service activation in the fixture.
+        worker = subprocess.Popen([str(HGS), "voice", "worker"], env=self.env)
+        try:
+
+            def running():
+                import fcntl
+
+                try:
+                    with (self.root / "state/voice/worker.lock").open("rb") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except FileNotFoundError:
+                    return False
+                except BlockingIOError:
+                    return True
+                return False
+
+            self.until("worker", running)
+            yield
         finally:
             worker.terminate()
             worker.wait(timeout=10)
+
+    def first_voice(self, direct):
+        self.launch_with_hook_trust()
+        self.until("ready first prompt", lambda: self.inspect().get("first_voice_can_send"))
+        session = self.binding(self.name)["session_id"]
+        first = dict(first_session_id=session, expected_conversation_id="")
+        profiles = self.voice(action="profiles", **first)
+        self.assertIn("voice_first_v1", profiles["features"])
+        if direct:
+            self.assertIn("direct", profiles)
+            speech = profiles["direct"]
+        else:
+            computer = json.loads(self.hgs("swarm", "__mobile-peer-identity", "--json"))
+            speech = dict(machine_id=computer["machine_id"], profile_id="fixture")
+        message = str(uuid.uuid4())
+        pcm = b"\x04\x00" * 16000
+        submit = dict(
+            **first, action="submit", request_id=message, speech=speech,
+            audio=dict(format="pcm_s16le", sample_rate=16000, channels=1,
+                       data_base64=base64.b64encode(pcm).decode()),
+        )
+        with self.voice_worker():
+            accepted = self.voice(**submit)["message"]
+            self.assertEqual(accepted["conversation_id"], "")
+            self.assertEqual(accepted["first_session_id"], session)
+            self.voice(**submit)
+            conversation = self.until("native first voice turn",
+                                      lambda: self.binding(self.name).get("conversation_id"))
+
+            def delivered():
+                reply = self.voice(action="status", message_id=message, **first)["message"]
+                if reply["state"] in ("failed", "uncertain"):
+                    self.fail(str(reply))
+                return reply if reply["state"] == "submitted" else None
+
+            result = self.until("bound recording", delivered)
+            self.assertEqual(result["conversation_id"], conversation)
+            self.assertEqual(self.voice(action="status", message_id=message)["message"]["state"], "submitted")
+            self.assertEqual(self.voice(**submit)["message"]["state"], "submitted")
+            rows = self.inspect()["voice_messages"]
+            self.assertEqual([row["message_id"] for row in rows], [message])
+            self.assertEqual(rows[0]["voice"]["conversation_id"], conversation)
+            if direct:
+                self.assertTrue(result["direct_audio"])
+                self.assertIn("provider_message_id", result["native_binding"])
+                self.until("audio at model", lambda: self.server.raw_requests)
+                clips = [part["audio_url"] for req in self.server.raw_requests
+                         for item in req["input"] if item.get("role") == "user"
+                         for part in item["content"] if part["type"] == "input_audio"]
+                self.assertEqual([base64.b64decode(clip.split(",")[1])[44:] for clip in clips], [pcm])
+            else:
+                self.assertEqual(result["transcript"], "First voice fixture")
+                self.assertEqual(sum(r["texts"][-1:] == ["First voice fixture"]
+                                     for r in self.server.requests), 1)
+
+    def test_direct_audio_as_first_message(self):
+        self.enable_direct_fixture()
+        self.first_voice(True)
+
+    def test_recognized_voice_as_first_message(self):
+        import threading
+        from test_speech import Server, load
+
+        config = self.root / "cfg"
+        config.mkdir(exist_ok=True)
+        settings = config / "speech.json"
+        settings.write_text(json.dumps({"schema": 1, "state_dir": str(self.root / "asr"),
+            "profiles": [{"id": "fixture", "name": "Fixture", "adapter": "fixture",
+                          "model": "fixture", "language": "en", "text": "First voice fixture"}]}))
+        with Server(load(settings), test_mode=True) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.first_voice(False)
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)

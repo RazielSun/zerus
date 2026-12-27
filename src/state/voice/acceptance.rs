@@ -111,9 +111,11 @@ impl Store {
             }
             // A durable accepted message wins over route failures and stale
             // refusal receipts, including an old envelope arriving after retry.
-            return Ok(Admission::Accepted(
-                serde_json::from_str(&body).map_err(err)?,
-            ));
+            let existing = serde_json::from_str(&body).map_err(err)?;
+            if request.get("first_session_id").is_some() && !first::owns_receipt(&existing, target) {
+                return Err(VOICE_TARGET_CHANGED.into());
+            }
+            return Ok(Admission::Accepted(existing));
         }
         if let Some((_, reply)) = old_operation {
             let proof: Value = serde_json::from_str(&reply).map_err(err)?;
@@ -157,6 +159,11 @@ impl Store {
             }
         } else if request.get("rejection").is_some() {
             return Err("Voice retry refusal is not known on this computer".into());
+        }
+        if request.get("first_session_id").is_some()
+            && (!first::eligible(target) || !first::same_run(job, target))
+        {
+            return Err(VOICE_TARGET_CHANGED.into());
         }
         let accepted = if route_unavailable {
             Err("Speech route is unavailable".into())
@@ -207,10 +214,13 @@ impl Store {
             .checked_add(1)
             .filter(|value| *value <= i64::MAX as u64)
             .ok_or("Voice refusal generation exhausted")?;
-        let proof = json!({"schema":1,"state":"rejected_before_acceptance","request_id":operation,"message_id":id,
+        let mut proof = json!({"schema":1,"state":"rejected_before_acceptance","request_id":operation,"message_id":id,
             "run_id":request["expected_run_id"],"conversation_id":request["expected_conversation_id"],
             "intent":rejection::intent(request)?,"payload_sha256":native_digest,"generation":generation,
             "retry_token":uuid::Uuid::new_v4().to_string(),"code":code,"detail":detail});
+        if let Some(session) = request.get("first_session_id") {
+            proof["first_session_id"] = session.clone();
+        }
         let proof = proof_for(&proof, request)?;
         tx.execute("INSERT INTO voice_refusals VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET proof=excluded.proof",
             params![id,native_digest,job.to_string(),proof.to_string()]).map_err(err)?;
@@ -262,6 +272,62 @@ mod tests {
         value["request_id"] = json!(uuid::Uuid::new_v4().to_string());
         value["rejection"] = proof.clone();
         value
+    }
+
+    #[test]
+    fn first_prompt_is_scoped_before_admission_and_through_refusal_and_binding() {
+        let (_dir, mut store, mut target, mut request, mut job, audio) = fixture();
+        let session = json!(uuid::Uuid::new_v4().to_string());
+        let run = json!(uuid::Uuid::new_v4().to_string());
+        target["session_id"] = session.clone();
+        target["run_id"] = run.clone();
+        target["conversation_id"] = Value::Null;
+        target["run_identity_version"] = json!(1);
+        target["supervisor"] = json!({});
+        target["startup_kind"] = json!("new");
+        request["expected_run_id"] = run.clone();
+        request["expected_conversation_id"] = json!("");
+        assert!(prepare_request(&request).is_err());
+        request["first_session_id"] = session.clone();
+        assert!(prepare_request(&request).is_ok());
+        assert!(validate_request(&request).is_err()); // Mobile remains conversation-only.
+        job["first_session_id"] = session.clone();
+        job["run_id"] = run;
+        job["conversation_id"] = json!("");
+        for (field, wrong) in [
+            ("agent", json!("claude")), ("session_id", json!(uuid::Uuid::new_v4().to_string())),
+            ("startup_kind", json!("resume")), ("fork_parent_id", json!("parent")),
+            ("input_pending_at", json!(1.)), ("conversation_id", json!("another")),
+            ("run_id", json!(uuid::Uuid::new_v4().to_string())),
+        ] {
+            let mut changed = target.clone();
+            changed[field] = wrong;
+            assert!(!belongs(&job, &changed) || !first::eligible(&changed));
+            assert!(store.admit(&request, &changed, &job, &audio, &[], false).is_err(), "{field}");
+        }
+        let proof = refusal(store.admit(&request, &target, &job, &audio, &[], true).unwrap());
+        let retry = retry(&request, &proof);
+        assert!(prepare_request(&retry).is_ok());
+        let mut wrong = retry.clone();
+        wrong["first_session_id"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(prepare_request(&wrong).is_err());
+        assert!(matches!(store.admit(&retry, &target, &job, &audio, &[], false), Ok(Admission::Accepted(_))));
+        let key = first::storage_key(&target);
+        assert_eq!(store.jobs(Some(&key), false).unwrap().len(), 1);
+        assert!(store.jobs(Some(""), false).unwrap().is_empty());
+        let mut second = job.clone();
+        second["id"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(store.insert(&second, "another", &audio).is_err());
+        settle(&mut job, Some(&json!({"status":"submitted","submitted_at":1.})), false);
+        assert_eq!(job["state"], "awaiting_conversation");
+        assert!(!cancel_job(&mut job));
+        job["conversation_id"] = json!("bound");
+        job["state"] = json!("submitted");
+        assert!(store.save(&mut job).unwrap());
+        assert!(store.jobs(Some(&key), false).unwrap().is_empty());
+        assert_eq!(store.jobs(Some("bound"), false).unwrap(), [job.clone()]);
+        target["conversation_id"] = json!("different");
+        assert!(store.admit(&retry, &target, &job, &audio, &[], false).is_err());
     }
 
     #[test]

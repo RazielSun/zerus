@@ -1382,3 +1382,66 @@ fn direct_audio_requires_consent_and_cannot_replace_the_preferred_transcriber() 
     let legacy = direct_preview(Preferences::default(), providers());
     assert_eq!(legacy.shown().providers.len(), 2);
 }
+
+#[test]
+fn first_recording_requires_exact_session_and_survives_preview_reload() {
+    let first = Target {
+        key: "local\ncodex/p/new".into(),
+        session: "codex/p/new".into(),
+        session_id: id(51),
+        run: id(52),
+        conversation: String::new(),
+        first_message: true,
+        ..target()
+    };
+    for unavailable in [
+        Target { first_message: false, ..first.clone() },
+        Target { session_id: String::new(), ..first.clone() },
+        Target { run: String::new(), ..first.clone() },
+    ] {
+        let mut d = Driver::new(unavailable, preferences());
+        assert!(!d.shown().voice_enabled);
+        assert!(d.composer.press().is_empty());
+    }
+    let mut d = Driver::new(first.clone(), preferences());
+    assert!(d.shown().voice_enabled);
+    let effects = d.composer.press();
+    d.take(effects);
+    let (token, Call::Voice { payload, .. }) = d.call() else { panic!() };
+    assert_eq!(payload["first_session_id"], first.session_id);
+    assert_eq!(payload["expected_conversation_id"], "");
+    let mut services = providers();
+    services["features"] = json!(["voice_first_v1"]);
+    d.answer(token, Ok(services.clone()));
+    d.composer.started();
+    d.composer.stop_recording(false);
+    let effects = d.composer.recorded(pcm(1), None);
+    d.take(effects);
+    let draft = d.save(true);
+    assert_eq!(draft.form_state["first_session_id"], first.session_id);
+    for changed in [
+        Target { session_id: id(53), ..first.clone() },
+        Target { run: id(54), ..first.clone() },
+        Target { first_message: false, conversation: id(55), ..first.clone() },
+    ] {
+        let mut d = Driver::with_draft(changed, preferences(), Some(draft.clone()));
+        d.profiles(services.clone());
+        assert!(!d.shown().send_enabled);
+        assert!(d.composer.send().is_empty());
+    }
+    let mut d = Driver::with_draft(first.clone(), preferences(), Some(draft));
+    d.profiles(services);
+    d.save(true); // The refreshed provider selection.
+    assert!(d.shown().send_enabled);
+    let effects = d.composer.send();
+    d.take(effects);
+    d.expire();
+    d.save(true);
+    let (token, Call::Voice { payload, .. }) = d.call() else { panic!() };
+    assert_eq!(payload["first_session_id"], first.session_id);
+    assert_eq!(payload["expected_run_id"], first.run);
+    assert_eq!(payload["expected_conversation_id"], "");
+    d.answer(token, Ok(json!({"schema":1,"message":{"id":payload["request_id"],
+        "run_id":first.run,"conversation_id":"","first_session_id":id(53)}})));
+    assert_eq!(d.composer.state(), State::Uncertain);
+}

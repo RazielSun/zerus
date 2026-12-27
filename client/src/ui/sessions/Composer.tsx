@@ -153,6 +153,7 @@ export function Composer() {
     const view = v(), row = s(), d = details();
     voice.follow(view ? { handle: view.handle, key: view.key, visible: !pageHidden() && !subagentOpen() && view.input_visible,
       revision: JSON.stringify([view.loaded, view.sending, view.waiting, view.attaching, view.available, view.block_reason, view.inspect_error, row.runId, row.conversationId, d?.run_id, d?.conversation_id,
+        row.sessionId, view.first_voice_ready,
         flag("speech/video_mode"), flag("speech/preview_before_send")]) } : undefined);
   });
   const act = createMemo(() => actionEntries(s(), details()));

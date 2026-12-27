@@ -185,7 +185,7 @@ pub fn valid_proof(value: &Value) -> bool {
                 "code",
                 "detail",
             ],
-            &[],
+            &["first_session_id"],
         )
         && value["schema"] == 1
         && value["state"] == "rejected_before_acceptance"
@@ -193,7 +193,10 @@ pub fn valid_proof(value: &Value) -> bool {
         && uuid(&value["message_id"])
         && uuid(&value["retry_token"])
         && text(&value["run_id"], 128)
-        && text(&value["conversation_id"], 256)
+        && match value.get("first_session_id") {
+            Some(id) => uuid(id) && value["conversation_id"] == "",
+            None => text(&value["conversation_id"], 256),
+        }
         && hex(&value["payload_sha256"])
         && valid_intent(&value["intent"])
         && value["generation"]
@@ -216,6 +219,7 @@ pub fn validate_retry(payload: &Value) -> Result<()> {
         || proof["message_id"] != payload["message_id"]
         || proof["run_id"] != payload["expected_run_id"]
         || proof["conversation_id"] != payload["expected_conversation_id"]
+        || proof.get("first_session_id") != payload.get("first_session_id")
         || proof["intent"] != intent(payload)?
     {
         return Err(
@@ -233,6 +237,7 @@ pub fn result_valid(result: &Value, payload: &Value) -> bool {
         && proof["message_id"] == *message_id(payload)
         && proof["run_id"] == payload["expected_run_id"]
         && proof["conversation_id"] == payload["expected_conversation_id"]
+        && proof.get("first_session_id") == payload.get("first_session_id")
         && (payload.get("audio").is_none()
             || intent(payload).is_ok_and(|intent| proof["intent"] == intent))
 }

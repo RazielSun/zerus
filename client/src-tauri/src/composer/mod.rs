@@ -408,6 +408,9 @@ pub struct ComposerView {
     pub offers_native_queue: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ordinary_send_block: Option<String>,
+    #[cfg(feature = "media")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub first_voice_ready: bool,
     /// Interface prose; the webview translates it (`client/src/text.ts`).
     pub send_label: zerus_client_core::text::Text,
     /// The session takes messages: no block reason (`setAvailability`).
@@ -2235,6 +2238,9 @@ impl Composers {
             }),
             offers_outbox: matches!(manual_send, Some(outbox::ManualSend::Wait | outbox::ManualSend::TryNativeQueue)),
             offers_native_queue: matches!(manual_send, Some(outbox::ManualSend::TryNativeQueue)),
+            #[cfg(feature = "media")]
+            first_voice_ready: matches!(manual_send, Some(outbox::ManualSend::Direct))
+                && context.as_ref().is_some_and(|ctx| voice::first_ready(ctx, composer)),
             ordinary_send_block: match manual_send {
                 Some(outbox::ManualSend::Blocked(reason)) => Some(reason),
                 _ => None,

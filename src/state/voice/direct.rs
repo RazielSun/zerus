@@ -219,7 +219,8 @@ pub(super) fn profile(target: &Value) -> Option<Value> {
         return None;
     }
     let reply = contact(target, "profile").ok()?;
-    (reply["thread"] == target["conversation_id"]
+    let first = first::eligible(target) && reply["first_prompt"] == true && uuid(&reply["thread"]);
+    ((first || reply["thread"] == target["conversation_id"])
         && reply["route"]["direct"] == target["codex_voice"]["generation"]
         && rejection::direct_route(&reply["route"]))
     .then(|| reply["route"].clone())
@@ -286,13 +287,19 @@ struct Offer {
 }
 
 impl Offer {
-    fn reserve(target: &Value, route: &Value, id: &str) -> Result<Option<Self>> {
+    fn reserve(target: &Value, route: &Value, id: &str, first_prompt: bool) -> Result<Option<Self>> {
         let store = Store::open()?;
         let Some(mut job) = store.get(id)? else {
             return Ok(None);
         };
+        let first = first::unbound(&job);
+        let matches = if first {
+            first_prompt && first::same_run(&job, target)
+        } else {
+            belongs(&job, target)
+        };
         if job["state"] != "direct_pending"
-            || !belongs(&job, target)
+            || !matches
             || job["run_id"] != target["run_id"]
             || job["speech"] != *route
             || !enabled()
@@ -318,11 +325,13 @@ impl Offer {
         let Ok(current) = input::direct_ready(
             string(&job, "name"),
             string(&job, "run_id"),
-            string(&job, "conversation_id"),
+            string(target, "conversation_id"),
+            first,
         ) else {
             return Ok(None);
         };
         if !belongs(&job, &current)
+            || (first && !first::eligible(&current))
             || current["codex_voice"] != target["codex_voice"]
             || current["pid"] != target["pid"]
         {
@@ -331,12 +340,17 @@ impl Offer {
         let earlier: bool = store.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation=?1 AND (created,id)<(?2,?3)
              AND state NOT IN ('submitted','failed','cancelled','uncertain'))",
-            params![string(&job,"conversation_id"),job["created_at"].as_f64(),id], |r|r.get(0)
+            params![first::storage_key(&job),job["created_at"].as_f64(),id], |r|r.get(0)
         ).map_err(err)?;
         if earlier || !enabled() {
             return Ok(None);
         }
         recovery::cancel_for_input(&current)?;
+        // Only this supervisor knows the thread returned by thread/start.
+        // Commit it with the sole offer, before the first byte can be sent.
+        if first {
+            job["conversation_id"] = target["conversation_id"].clone();
+        }
         job["state"] = json!("direct_offered");
         job["offered_at"] = json!(now());
         job["boundary"] = boundary(&current);

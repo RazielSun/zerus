@@ -18,6 +18,7 @@ fn matches_receipt(reply: &Value, request: &Value) -> bool {
         && m["audio"]["index"] == 0
         && m["run_id"] == request["expected_run_id"]
         && m["conversation_id"] == request["expected_conversation_id"]
+        && request.get("first_session_id").is_none_or(|id| *id == m["first_session_id"])
         && m["revision"].is_u64()
         && m["created_at"].is_number()
 }
@@ -44,7 +45,7 @@ pub(crate) async fn voice_delivery(
     if current.run != run
         || run.is_empty()
         || current.conversation != conversation
-        || conversation.is_empty()
+        || (conversation.is_empty() && !current.first_message)
         || uuid::Uuid::parse_str(&id).is_err()
     {
         return Err(changed.into());
@@ -57,6 +58,9 @@ pub(crate) async fn voice_delivery(
         &conversation,
     );
     payload.insert("message_id".into(), json!(id));
+    if current.first_message {
+        payload.insert("first_session_id".into(), json!(current.session_id));
+    }
     let payload = Value::Object(payload);
     let call = Call::Voice {
         host: current.host.clone(),

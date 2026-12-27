@@ -14,6 +14,8 @@ mod video;
 mod rejection;
 #[path = "voice/acceptance.rs"]
 mod acceptance;
+mod first;
+pub(super) use first::eligible as first_eligible;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod direct;
 
@@ -42,6 +44,9 @@ fn bounded(value: &Value, max: usize, empty: bool) -> bool {
     })
 }
 pub(crate) fn validate_request(value: &Value) -> Result<()> {
+    if value.get("first_session_id").is_some() {
+        return Err("First voice messages require a compatible desktop client".into());
+    }
     if value["speech"].get("direct").is_some() {
         return Err("Direct audio requires a compatible desktop client".into());
     }
@@ -55,6 +60,14 @@ fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
         "expected_run_id",
         "expected_conversation_id",
     ];
+    let first = object.contains_key("first_session_id");
+    if first {
+        fields.push("first_session_id");
+        if !uuid(&value["first_session_id"]) || value["expected_conversation_id"] != ""
+            || !uuid(&value["expected_run_id"]) {
+            return Err(VOICE_TARGET_CHANGED.into());
+        }
+    }
     match string(value, "action") {
         "submit" => {
             fields.extend(["speech", "audio"]);
@@ -72,7 +85,7 @@ fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
         || !bounded(
             &value["expected_conversation_id"],
             256,
-            string(value, "action") == "profiles",
+            first || string(value, "action") == "profiles",
         )
     {
         return Err("Invalid voice request fields or exact conversation identity".into());
@@ -235,13 +248,14 @@ impl Store {
             .map_err(err)?;
         let n = tx
             .execute(
-                "UPDATE messages SET body=?,state=?,revision=?,change_seq=?,waveform_version=? WHERE id=? AND revision=?",
+                "UPDATE messages SET body=?,state=?,revision=?,change_seq=?,waveform_version=?,conversation=? WHERE id=? AND revision=?",
                 params![
                     job.to_string(),
                     string(job, "state"),
                     previous + 1,
                     sequence,
                     waveform_version(job),
+                    first::storage_key(job),
                     string(job, "id"),
                     previous
                 ],
@@ -290,7 +304,7 @@ impl Store {
             return Err("Voice storage is full on this conversation computer".into());
         }
         let pending:i64=tx.query_row("SELECT count(*) FROM messages WHERE state NOT IN ('submitted','failed','cancelled','uncertain')",[],|r|r.get(0)).map_err(err)?;
-        if pending >= 32 {
+        if pending >= 32 || first::pending(tx, job)? {
             return Err("Voice processing queue is full on this conversation computer".into());
         }
         let sequence: i64 = tx
@@ -308,7 +322,7 @@ impl Store {
                 string(job, "state"),
                 job["created_at"].as_f64(),
                 1,
-                string(job, "conversation_id"),
+                first::storage_key(job),
                 job.to_string(),
                 audio,
                 sequence,
@@ -484,6 +498,7 @@ fn public(job: &Value) -> Value {
         "id",
         "run_id",
         "conversation_id",
+        "first_session_id",
         "created_at",
         "revision",
         "state",
@@ -504,6 +519,7 @@ fn public(job: &Value) -> Value {
         if job["state"]=="direct_pending" { value["state"]=json!("waiting_agent"); }
         if job["state"]=="direct_offered" { value["state"]=json!("delivering"); }
     }
+    if job["state"] == "awaiting_conversation" { value["state"] = json!("delivering"); }
     value
 }
 fn record(name: &str) -> Result<Value> {
@@ -525,8 +541,14 @@ fn checked(name: &str, request: &Value) -> Result<Value> {
         VOICE_TARGET_CHANGED,
     )?;
     let value = record(name)?;
+    let matches_target = if let Some(session) = request.get("first_session_id") {
+        value["session_id"] == *session && value["agent"] == "codex"
+            && (request["action"] != "profiles" || first::eligible(&value))
+    } else {
+        value["conversation_id"] == request["expected_conversation_id"]
+    };
     if value["run_id"] != request["expected_run_id"]
-        || value["conversation_id"] != request["expected_conversation_id"]
+        || !matches_target
         || value["state"] == "archived"
     {
         return Err(VOICE_TARGET_CHANGED.into());
@@ -534,8 +556,10 @@ fn checked(name: &str, request: &Value) -> Result<Value> {
     Ok(value)
 }
 fn belongs(job: &Value, record: &Value) -> bool {
-    !string(record, "conversation_id").is_empty()
-        && job["conversation_id"] == record["conversation_id"]
+    if string(record, "conversation_id").is_empty() {
+        return first::unbound(job) && first::same_run(job, record);
+    }
+    job["conversation_id"] == record["conversation_id"]
         && job["agent"] == record["agent"]
         && job["agent_home"] == record["agent_home"]
         && job["account_id"] == record["account_id"]
@@ -546,7 +570,7 @@ fn failure(job: &mut Value, code: &str, message: &str) {
     job["error"] = json!(message);
 }
 fn cancel_job(job: &mut Value) -> bool {
-    if TERMINAL.contains(&string(job, "state")) || job["state"] == "delivering" || job["state"] == "direct_offered" {
+    if TERMINAL.contains(&string(job, "state")) || job["state"] == "delivering" || job["state"] == "direct_offered" || job["state"] == "awaiting_conversation" {
         return false;
     }
     job["state"] = json!("cancelled");
@@ -596,6 +620,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             profiles["features"] = json!(["voice_video","voice_rejection_v1","voice_direct_v1"]);
             profiles["direct"] = route;
         }
+        if request.get("first_session_id").is_some() {
+            profiles["features"].as_array_mut().unwrap().push(json!("voice_first_v1"));
+        }
         println!("{}", profiles);
         return Ok(0);
     }
@@ -619,6 +646,10 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         let mut job = json!({"id":id,"name":args[0],"run_id":target["run_id"],"conversation_id":target["conversation_id"],"agent":target["agent"],"backend":target["backend"],"agent_home":target["agent_home"],"account_id":target["account_id"],
             "created_at":now(),"revision":1,"state":"queued","speech":request["speech"],"attempt":0,
             "audio":{"request_id":id,"index":0,"name":"voice.wav","mime":"audio/wav","bytes":audio.len(),"duration_ms":(pcm.len()*1000/32000).max(1),"waveform":waveform(&pcm)}});
+        if let Some(session) = request.get("first_session_id") {
+            job["first_session_id"] = session.clone();
+            job["conversation_id"] = json!("");
+        }
         // An older worker must never mistake this for an ASR or text job.
         if direct {
             job["state"] = json!("direct_pending");
@@ -649,7 +680,12 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
                 return Err("Voice message was not found".into());
             }
         };
-        if !belongs(&job, &target) {
+        let owned = if request.get("first_session_id").is_some() {
+            first::owns_receipt(&job, &target)
+        } else {
+            belongs(&job, &target)
+        };
+        if !owned {
             return Err("Voice message belongs to another conversation".into());
         }
         if request["action"] == "cancel" && cancel_job(&mut job) && !store.save(&mut job)? {
@@ -678,7 +714,7 @@ pub(super) fn messages(record: &Value, agent: Option<&str>) -> Vec<Value> {
         return vec![];
     }
     let jobs = Store::open()
-        .and_then(|s| s.jobs(Some(string(record, "conversation_id")), false))
+        .and_then(|s| s.jobs(Some(&first::storage_key(record)), false))
         .unwrap_or_default();
     let mut rows = Vec::new();
     let mut bytes = 0;
@@ -718,7 +754,7 @@ pub(super) fn history_page(
         return Ok((vec![], after, true));
     }
     let (jobs, next, complete) =
-        Store::open()?.changes(string(record, "conversation_id"), after)?;
+        Store::open()?.changes(&first::storage_key(record), after)?;
     Ok((
         jobs.iter()
             .filter(|j| belongs(j, record))
@@ -861,6 +897,10 @@ pub(super) fn bind_native(record: &Value, message_id: &str, binding: &Value) -> 
 }
 
 fn current(job: &Value) -> Result<Value> {
+    if first::unbound(job) {
+        return first::record_for(job).filter(|r| first::eligible(r))
+            .ok_or_else(|| VOICE_TARGET_CHANGED.into());
+    }
     let matches = |r: &Value| belongs(job, r) && r["run_id"] == job["run_id"];
     if let Ok(r) = record(string(job, "name")) {
         if matches(&r) {
@@ -964,6 +1004,10 @@ fn settle(job: &mut Value, receipt: Option<&Value>, interrupted: bool) {
         job["native_receipt_status"] = receipt["status"].clone();
         job["native_submitted_at"] = receipt["submitted_at"].clone();
         if receipt["status"] == "submitted" {
+            if first::unbound(job) {
+                job["state"] = json!("awaiting_conversation");
+                return;
+            }
             job["state"] = json!("submitted");
             // OpenCode's message ID is the exact native row of this message.
             let id = string(receipt, "native_message_id");
@@ -1089,6 +1133,9 @@ fn step(store: &Store, config: &crate::config::Config, mut job: Value) -> Result
         return direct::step(store, job);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         return Err("Direct audio is unsupported on this computer".into());
+    }
+    if job["state"] == "awaiting_conversation" {
+        return first::resolve(store, job);
     }
     if job["state"] == "delivering" {
         match receipt(&job) {
@@ -1313,7 +1360,7 @@ fn worker() -> Result<i32> {
                 job["agent"],
                 job["agent_home"],
                 job["account_id"],
-                job["conversation_id"]
+                first::storage_key(&job)
             ])
             .to_string();
             if !active.insert(key) {

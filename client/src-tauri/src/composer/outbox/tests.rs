@@ -1246,12 +1246,13 @@ fn watch_reconnecting() -> zerus_client_core::Batch {
 fn first_native_send_after_reconnect_needs_the_current_unbound_run() {
     let root = dir("first-native-after-reconnect");
     let (c, fake) = send_hub_on(&drafts(&root));
-    let target = target_session("codex");
+    let id = "11111111-1111-4111-8111-111111111111";
+    let target = SessionRef { session_id: Some(id.into()), ..target_session("codex") };
+    lock(&fake.row).session_id = target.session_id.clone();
     let view = present(&c, &fake, &target, "codex");
     {
         let mut row = lock(&fake.row);
         row.conversation_id = None;
-        row.session_id = Some("test-session".into());
         row.account_binding_reported = true;
         row.account_id = "fixture-account".into();
         row.phase = Some("unknown".into());
@@ -1259,11 +1260,12 @@ fn first_native_send_after_reconnect_needs_the_current_unbound_run() {
     c.observe(&watch_reconnecting());
     let mut first = details(&target, "codex", false, None);
     first["conversation_id"] = Value::Null;
-    first["session_id"] = json!("test-session");
+    first["session_id"] = json!(id);
     first["account_id"] = json!("fixture-account");
     first["phase"] = json!("unknown");
     first["activity"] = json!("unknown");
     first["first_message_can_send"] = json!(true);
+    first["first_voice_can_send"] = json!(true);
     for (field, value) in [("run_id", json!("older-run")), ("name", json!("codex/another")),
         ("session_id", json!("another-session")), ("account_id", json!("other-account")),
         ("agent", json!("kimi")), ("first_message_can_send", json!(false)),
@@ -1272,17 +1274,36 @@ fn first_native_send_after_reconnect_needs_the_current_unbound_run() {
         wrong[field] = value;
         c.observe(&state(wrong));
         assert!(c.current().unwrap().ordinary_send_block.is_some(), "{field}");
+        #[cfg(feature = "media")]
+        assert!(!c.voice_target(view.handle).unwrap().first_message, "{field}");
         assert!(lock(&fake.calls).is_empty());
     }
     c.observe(&state(first.clone()));
     assert!(c.current().unwrap().ordinary_send_block.is_none());
+    #[cfg(feature = "media")]
+    {
+        assert!(c.current().unwrap().first_voice_ready);
+        let voice = c.voice_target(view.handle).unwrap();
+        assert!(voice.available && voice.first_message && voice.conversation.is_empty());
+        assert_eq!(voice.session_id, id);
+        let mut older_host = first.clone();
+        older_host.as_object_mut().unwrap().remove("first_voice_can_send");
+        c.observe(&state(older_host));
+        assert!(!c.current().unwrap().first_voice_ready);
+        assert!(!c.voice_target(view.handle).unwrap().first_message);
+        c.observe(&state(first.clone()));
+    }
 
     // A row replacement after a valid read cannot reuse the old first prompt.
     lock(&fake.row).run_id = Some("replacement-run".into());
     assert!(c.current().unwrap().ordinary_send_block.is_some());
+    #[cfg(feature = "media")]
+    assert!(!c.voice_target(view.handle).unwrap().first_message);
     lock(&fake.row).run_id = Some("run-1".into());
     c.observe(&watch_reconnecting());
     assert!(c.current().unwrap().ordinary_send_block.is_some());
+    #[cfg(feature = "media")]
+    assert!(!c.voice_target(view.handle).unwrap().first_message);
     c.observe(&state(first));
     let current = c.current().unwrap();
     assert_eq!(current.ordinary_send_block, None);

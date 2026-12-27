@@ -1132,6 +1132,22 @@ class StartupFixture(test_pause.Harness):
     def inspect(self):
         return json.loads(self.hgs('inspect', self.name))
 
+    def launch_with_hook_trust(self):
+        self.launch(trust=True)
+        card = self.until('The native hook trust choice must stay explicit', lambda: next(
+            (q for q in self.inspect().get('pending_questions', []) if q.get('source') == 'codex_hooks_trust'), None))
+        self.assertFalse(self.inspect()['first_message_can_send'])
+        self.assertEqual(self.server.requests, [])
+        request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                       expected_conversation_id='', question_id=card['question_id'],
+                       expected_question_hash=card['question_hash'],
+                       answers=[dict(question_id='hooks_trust', selected_option_ids=['trust'], text='')])
+        result = subprocess.run([str(test_pause.HGS), 'answer', self.name, '--json'],
+                                input=json.dumps(request), env=self.env, text=True,
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
+        self.assertEqual(json.loads(result.stdout)['status'], 'answered')
+
     def deliver_first(self, text='Synthetic first native message.'):
         self.until('Fresh native composer must accept its first message',
                    lambda: self.inspect().get('first_message_can_send'))
@@ -1352,20 +1368,7 @@ class NativeCodexStartup(StartupFixture):
         self.deliver_first()
 
     def test_explicit_native_hook_trust_then_first_turn(self):
-        self.launch(trust=True)
-        card = self.until('The native hook trust choice must stay explicit', lambda: next(
-            (q for q in self.inspect().get('pending_questions', []) if q.get('source') == 'codex_hooks_trust'), None))
-        self.assertFalse(self.inspect()['first_message_can_send'])
-        self.assertEqual(self.server.requests, [])
-        request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
-                       expected_conversation_id='', question_id=card['question_id'],
-                       expected_question_hash=card['question_hash'],
-                       answers=[dict(question_id='hooks_trust', selected_option_ids=['trust'], text='')])
-        result = subprocess.run([str(test_pause.HGS), 'answer', self.name, '--json'],
-                                input=json.dumps(request), env=self.env, text=True,
-                                capture_output=True, timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
-        self.assertEqual(json.loads(result.stdout)['status'], 'answered')
+        self.launch_with_hook_trust()
         self.deliver_first()
 
     def test_resumed_and_restored_hook_review_blocks_input_until_the_person_answers(self):

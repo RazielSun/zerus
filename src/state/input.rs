@@ -21,9 +21,20 @@ pub(super) const SEND_TARGET_CHANGED: &str = "session identity changed; refresh 
 pub(in crate::state) mod acceptance;
 mod codex_queue;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn direct_ready(name: &str, run: &str, conversation: &str) -> Result<Value> {
-    let record = checked_ready(name,run,conversation)?;
-    if record["agent"] != "codex" || codex_queue::has_earlier(&record)? {
+pub(super) fn direct_ready(name: &str, run: &str, conversation: &str, first: bool) -> Result<Value> {
+    let record = if first { checked_settings(name, run, "")? } else { checked_ready(name,run,conversation)? };
+    // At the first prompt there is no transcript to open. Only the launch
+    // supervisor supplies the thread, and the same account queue must be empty.
+    let earlier = if first {
+        let account = codex_tasks::history::HistoryRoot::open(&record)?;
+        let pending = codex_sqlite::has_queued_input(account.path(), conversation,
+            std::time::Instant::now() + Duration::from_millis(350))?;
+        account.verify()?;
+        pending
+    } else {
+        codex_queue::has_earlier(&record)?
+    };
+    if record["agent"] != "codex" || earlier {
         return Err("Waiting for the Codex queue".into());
     }
     checked_send_terminal(&record)?;
@@ -184,7 +195,8 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
             .err()
             .unwrap_or_default()
     };
-    json!({"first_message_can_send":reason.is_empty(),"first_message_reason":reason})
+    json!({"first_message_can_send":reason.is_empty(),"first_message_reason":reason,
+        "first_voice_can_send":reason.is_empty() && voice::first_eligible(record)})
 }
 
 /// The record's checks before a task input, with their typed refusal

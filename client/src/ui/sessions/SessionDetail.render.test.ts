@@ -4121,6 +4121,29 @@ it("manages the selected Activity queue without borrowing the draft or counting 
   expect(document.activeElement).toBe(chip);
 });
 
+it("refreshes Voice when a new Codex run becomes ready before its first conversation", async () => {
+  const row = { ...fixtureRow("First recording"), conversation_id: undefined, caption: "Status unknown" };
+  const view = { ...sessionComposer(row), handle:77901, available:true, unavailable_reason:"", text:"" };
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });
+  const commands = vi.spyOn(bridge, "voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge, "voiceClose").mockResolvedValue();
+  onTestFinished(() => { for (const mock of [connect, commands, close]) mock.mockRestore(); });
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const button = () => host.querySelector<HTMLButtonElement>(".rec-slot")!;
+  expect(button().disabled).toBe(true);
+  commands.mockClear();
+  receive({ ...emptyBatch(), composer:{ ...view, rev:2, first_voice_ready:true } });
+  await flush();
+  expect(commands.mock.calls.some(([, , input]) => input.kind === "update")).toBe(true);
+  emit({ kind:"shown", shown:{ key:view.key, state:"idle", voice_enabled:true, voice_icon:"microphone" } as import("../../store/voice").VoiceShown });
+  expect(button().disabled).toBe(false);
+  button().click();
+  await flush();
+  expect(commands.mock.calls.filter(([, , input]) => input.kind === "press")).toHaveLength(1);
+});
+
 it("keeps recording across app switches and hands one Activity preview over to the native voice receipt", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
