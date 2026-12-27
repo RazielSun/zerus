@@ -2196,6 +2196,39 @@ sys.exit(result.returncode)
         self.assertFalse(self.inspect()['interrupted_message_can_send'])
         self.send(success=False)
 
+    def test_outbox_limits_codex_redraw_to_one_unviewed_automatic_resize(self):
+        body = json.dumps(self.payload(only_when_idle=True))
+        def field(name):
+            return self.tmux("display-message", "-p", "-t", self.pane, "#{" + name + "}").strip()
+
+        def refused(expected_height):
+            # A damaged terminal that never redraws itself.
+            self.screen("\x1b[2J\x1b[12;1Hp/\x1b[2mAsk Codex to do anything\x1b[0m\x1b[12;3H", "2:11")
+            result = subprocess.run([str(HGS), "send", self.name, "--when-idle", "--json"], env=self.env,
+                                    input=body, text=True, capture_output=True, timeout=10, check=True)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["status"], "waiting_for_idle", receipt)
+            self.assertTrue(receipt.get("terminal_wait"), receipt)
+            self.assertEqual(self.received(), b"")
+            self.assertEqual(int(field("pane_height")), expected_height)
+
+        with subprocess.Popen([str(self.bin / "tmux"), "-C", "attach", "-t", "=" + self.name],
+                              env=self.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as client:
+            self.wait_for(lambda: field("session_attached") == "1")
+            refused(int(field("pane_height")))
+            client.communicate(timeout=5)
+        self.wait_for(lambda: field("session_attached") == "0")
+        # A previous repair could already have left the window at 80 rows.
+        self.tmux("resize-window", "-t", self.pane, "-y", "80")
+        refused(80)
+        self.assertEqual(self.tmux("show-options", "-wv", "-t", self.pane, "window-size").strip(), "manual")
+        self.tmux("set-option", "-wu", "-t", self.pane, "window-size")
+        refused(81)
+        refused(81)
+        body = json.dumps(self.payload(only_when_idle=True))
+        refused(82)
+
     def test_desktop_outbox_recognizes_the_interrupted_codex_goal_footer(self):
         transcript = self.root / f'rollout-{self.conversation_id}.jsonl'
         header = {'type':'session_meta','payload':{'id':self.conversation_id}}

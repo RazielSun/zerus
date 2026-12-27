@@ -121,6 +121,7 @@ pub struct EntryView {
     pub previews: Vec<QueuePreview>,
     pub state: State,
     pub target_changed: bool,
+    pub terminal_wait: bool,
     pub can_check_terminal: bool,
     pub can_check_delivery: bool,
     pub delivery_in_composer: bool,
@@ -310,7 +311,14 @@ pub(super) fn view(
     entries: &[Entry],
     key: &str,
     context: Option<&super::send::Context>,
+    terminal_wait: Option<&str>,
 ) -> Vec<EntryView> {
+    let held = |entry: &Entry| {
+        terminal_wait == Some(entry.request_id.as_str())
+            && matches!(entry.state, State::Waiting | State::Reserved)
+            && entry.draft_key == key
+            && context.is_some_and(|ctx| in_context(entry, ctx) && ctx.row.state == "running")
+    };
     entries
         .iter()
         .enumerate()
@@ -329,6 +337,7 @@ pub(super) fn view(
                 image_size: zerus_client_core::attachments::image::dimensions(&file.bytes),
             }).collect(),
             state: entry.state,
+            terminal_wait: index == 0 && held(entry),
             target_changed: entry.draft_key != key
                 || context.is_some_and(|ctx| {
                     let active = target(ctx);
@@ -343,7 +352,8 @@ pub(super) fn view(
                         claude_delivery_head(entry, key, &ctx.session, &ctx.row, ctx.online, details)
                     })
                 }),
-            can_check_terminal: matches!(entry.state, State::Unknown | State::Failed)
+            can_check_terminal: (matches!(entry.state, State::Unknown | State::Failed)
+                    || (index == 0 && held(entry)))
                 && !opencode_outbox(entry)
                 && !dsh_outbox(entry)
                 && entry.draft_key == key
@@ -1409,6 +1419,13 @@ impl Composers {
                         "native_input_lock"
                     }
             });
+        // A pre-input refusal can carry a display hint. Neither that hint nor
+        // its absence changes the rules for retrying or retiring an original.
+        if outcome.is_some() {
+            c.terminal_wait = (busy && entry.target.name.starts_with("codex/")
+                && receipt.is_some_and(|r| r["terminal_wait"] == true))
+                .then(|| entry.request_id.clone());
+        }
         let mut entries = c.outbox.clone();
         if exact {
             entries.remove(0);

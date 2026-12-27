@@ -21,6 +21,8 @@ const queuedDate = (at?: number) =>
   at !== undefined && at > 0 && at < 253_402_300_800 ? new Date(at * 1000) : undefined;
 
 export const outboxStamp = (item: OutboxItem) => {
+  if (item.terminal_wait) return tr("Waiting for Terminal");
+  if (item.blockedBy?.state === "terminal") return tr("Waiting for the first message");
   switch (item.state) {
     case "waiting": return tr("Queued in Zerus");
     case "reserved": return tr("Checking delivery");
@@ -28,6 +30,8 @@ export const outboxStamp = (item: OutboxItem) => {
     case "failed": return tr("Not sent");
   }
 };
+
+const terminalHint = () => tr("Zerus could not confirm an empty Codex prompt. Check Terminal for a draft or dialog. Sending resumes automatically.");
 
 /** One time and one status slot for the lifetime of an outgoing message.
  * The queue actions still disappear as soon as the composer releases them. */
@@ -48,6 +52,8 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
   const hint = () => {
     if (cold()) return tr("Choose how to send this queued message.");
     if (compacting()) return tr("Waiting for compaction before sending this message.");
+    if (it.outbox?.terminal_wait) return terminalHint();
+    if (it.outbox?.blockedBy?.state === "terminal") return tr("Waiting for the first message");
     const match = it.codexBusyMatch;
     const transport = it.local ? it.local.stampHint ?? it.local.stamp : it.receiptHint;
     const input = match ? tr("Codex input at %1", match.at) : it.kimiInputAt ? tr("Kimi input at %1", it.kimiInputAt) : undefined;
@@ -59,6 +65,8 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
   const delivery = () => {
     const queue = it.outbox;
     if (queue?.state === "failed") return "failed";
+    if (queue?.terminal_wait) return "held";
+    if (queue?.blockedBy?.state === "terminal") return "waiting";
     if ("outbox" in props && queue?.state === "waiting") return "waiting";
     if (queue?.state === "unknown" || queue?.blockedBy || queue?.target_changed || it.local?.uncertain || it.receiptUnconfirmed) return "unknown";
     if (it.local?.error) return "failed";
@@ -79,7 +87,7 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
       <span ref={stamp} data-delivery={delivery()} data-undelivered={it.inbox?.state === "not_delivered" || undefined} class={it.receipt ? "act-receipt" : "act-stamp"} title={hint()}
         classList={{ failed: it.outbox?.state === "unknown" || it.outbox?.state === "failed" || !!it.local?.error || !!it.local?.uncertain,
           sent: !!it.local && delivery() === "sent" }}>
-        <Icon name={delivery() === "failed" ? "circle-alert" : delivery() === "unknown" ? "circle-question-mark"
+        <Icon name={delivery() === "failed" || delivery() === "held" ? "circle-alert" : delivery() === "unknown" ? "circle-question-mark"
           : delivery() === "sent" ? "check" : "clock"} size={11} />
         <Show when={cold()} fallback={<span class="ell">{text()}</span>}>
           <button type="button" class="act-cold-queue ell" disabled={composer.operationLocked()}
@@ -237,7 +245,10 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
     </Show>}>
       <p class="act-inbox-hint">{tr("This message belongs to the cleared context. Restore it as a draft or remove it.")}</p>
     </Show>
-    <Show when={!props.panel && !props.item.discard && props.item.blockedBy}>{(head) => (
+    <Show when={!cleared() && !props.item.discard && props.item.terminal_wait}>
+      <p class="act-inbox-hint">{terminalHint()}</p>
+    </Show>
+    <Show when={!props.panel && !props.item.discard && props.item.blockedBy?.state !== "terminal" && props.item.blockedBy}>{(head) => (
       <p class="act-inbox-hint">{head().state === "failed" ? tr("Review the first message before the others can be sent.")
         : tr("Waiting on the first queued message (delivery not confirmed): %1", head().preview || tr("Message with files"))}</p>
     )}</Show>

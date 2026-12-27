@@ -497,7 +497,7 @@
     background: color-mix(in srgb, currentColor 9%, transparent);
   }
   .queue-meta .act-stamp > svg { flex: none; }
-  .queue-meta .act-stamp[data-delivery="unknown"] { color: var(--z-color-warn); }
+  .queue-meta .act-stamp:is([data-delivery="unknown"],[data-delivery="held"]) { color: var(--z-color-warn); }
   .queue-meta .act-stamp[data-delivery="failed"] { color: var(--z-color-danger); }
   .queue-local[data-blocked] .act-stamp { color: var(--z-color-muted); }
   .queue-copy, .queue-edit { line-height: 1.55; font-size: var(--fs-base); }

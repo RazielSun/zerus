@@ -6,10 +6,10 @@ import { selected, subagentOpen, setSubagentOpen, setDetailTab } from "../../sto
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
 import { shownSearchPreview } from "./Activity";
-import type { Session } from "./types";
+import { terminalWait, type Session } from "./types";
 import { QUEUED_ORIGINAL_LIMIT, requestQueuedOriginalJump, sameQueueSelection, type QueuedOriginal, type QueuedOriginalJump } from "./queued-original-navigation";
 
-type IndexRow = { original: QueuedOriginal; text: string; state: WaitingMessage["state"] };
+type IndexRow = { original: QueuedOriginal; text: string; state: WaitingMessage["state"] | "terminal" | "earlier" };
 /** A bounded projection of the current native view, never retained delivery state. */
 export function inspectorQueueRows(session: Session | undefined, view: ComposerView | null | undefined,
   waiting: readonly WaitingMessage[], opening: boolean, child: string | undefined): IndexRow[] {
@@ -19,13 +19,16 @@ export function inspectorQueueRows(session: Session | undefined, view: ComposerV
     session_id: session.sessionId ?? null, archive_id: null });
   if (view.key !== key) return [];
   const bounded = waiting.slice(0, QUEUED_ORIGINAL_LIMIT);
+  const held = terminalWait(session, bounded[0]);
   return bounded.filter(row => !!row.request_id && !row.target_changed && row.run_id === session.runId
     && row.conversation_id === session.conversationId && bounded.filter(other => other.request_id === row.request_id).length === 1)
     .map(row => ({ original: { sessionKey: session.key, draftKey: key, handle: view.handle,
       runId: session.runId!, conversationId: session.conversationId!, requestId: row.request_id },
-      text: row.text ?? row.preview, state: row.state }));
+      text: row.text ?? row.preview, state: held && row === bounded[0] ? "terminal"
+        : held && row.state === "waiting" ? "earlier" : row.state }));
 }
-const stateLabel = (state: WaitingMessage["state"]) => state === "unknown" ? tr("Delivery not confirmed")
+const stateLabel = (state: IndexRow["state"]) => state === "terminal" ? tr("Waiting for Terminal")
+  : state === "earlier" ? tr("Waiting for the first message") : state === "unknown" ? tr("Delivery not confirmed")
   : state === "reserved" ? tr("Sending…") : state === "failed" ? tr("Not sent") : tr("Queued in Zerus");
 
 export function InspectorQueue() {

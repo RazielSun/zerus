@@ -259,12 +259,20 @@ export interface LocalItem {
   available: boolean[];
 }
 
+/** A queued refusal belongs only to the live original, including while its next check runs. */
+export function terminalWait(session: Session, head: import("../../types").WaitingMessage | undefined) {
+  return session.cmd === "codex" && session.state === "running" && head?.terminal_wait === true
+    && (head.state === "waiting" || head.state === "reserved") && !head.target_changed
+    && !!head.run_id && head.run_id === session.runId
+    && !!head.conversation_id && head.conversation_id === session.conversationId;
+}
+
 /** The open composer that owns the exact queued request's actions. */
 export type OutboxItem = import("../../types").WaitingMessage & {
   handle: number;
   binding?: import("../../types").QueueBinding;
   discard?: import("../../types").QueueBinding;
-  blockedBy?: { requestId: string; preview: string; state: "unknown" | "failed" };
+  blockedBy?: { requestId: string; preview: string; state: "unknown" | "failed" | "terminal" };
 };
 
 export interface InboxItem {
