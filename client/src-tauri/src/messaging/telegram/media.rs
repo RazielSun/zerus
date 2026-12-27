@@ -1,8 +1,8 @@
 //! Telegram file IDs are opaque and safe to queue. Download URLs include
 //! the bot credential and must never cross the provider boundary.
 use super::{
-    format, post_with_fallback, Address, Attachment, Part, PostFailure, RemoteFile, Result,
-    Telegram,
+    format, verify_message, with_link_retry, Address, Attachment, Attempt, Part, PostFailure,
+    RemoteFile, Result, SendError, SendResult, Telegram, UNSUPPORTED,
 };
 use serde_json::{json, Value};
 use zerus_client_core::attachments::{cache_name, sniff, MAX_ATTACHMENT_BYTES};
@@ -71,6 +71,28 @@ fn file_path(metadata: &Value) -> Result<&str> {
         .ok_or(DOWNLOAD)
 }
 
+// A bad caption must not turn a photo into a document. Each fallback
+// changes just the rejected part, at most once and only after a refusal.
+fn send_media(
+    mut inline: bool,
+    caption: Part<'_>,
+    mut send: impl FnMut(bool, &format::Formatted) -> SendResult,
+) -> std::result::Result<Value, PostFailure> {
+    let (sent, _) = with_link_retry(caption.text, |text, attempt| {
+        let formatted = format::render(Part { text, ..caption }, 1024, attempt)?;
+        match send(inline, &formatted) {
+            Err(SendError::Other(PostFailure::Rejected(UNSUPPORTED, _)))
+                if inline && attempt == Attempt::Original =>
+            {
+                inline = false;
+                send(inline, &formatted)
+            }
+            result => result,
+        }
+    })?;
+    Ok(sent)
+}
+
 impl Telegram {
     pub(super) fn fetch(&self, file: &RemoteFile) -> Result<Attachment> {
         check_size(file.size)?;
@@ -117,11 +139,10 @@ impl Telegram {
         files: &[Attachment],
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
-        use super::{verify_message, REJECTED, UNAVAILABLE, UNSUPPORTED};
+        use super::{REJECTED, UNAVAILABLE};
         if !(2..=ALBUM_LIMIT).contains(&files.len()) {
             return Err(PostFailure::Rejected(REJECTED, 60));
         }
-        let caption = format::render(caption);
         let converted: Vec<_> = files.iter().map(photo_copy).collect();
         let photos: Vec<_> = files
             .iter()
@@ -130,7 +151,10 @@ impl Telegram {
             .collect();
         // An album must contain one compatible media family. If Telegram
         // explicitly refuses a photo, keep the originals together as files.
-        let send = |inline: bool| {
+        let inline = photos
+            .iter()
+            .all(|p| matches!(p.mime.as_str(), "image/png" | "image/jpeg"));
+        let sent = send_media(inline, caption, |inline, caption| {
             let boundary = uuid::Uuid::new_v4().simple().to_string();
             let kind = if inline { "photo" } else { "document" };
             let mut media = Vec::with_capacity(files.len());
@@ -160,20 +184,13 @@ impl Telegram {
                 &Value::Array(media).to_string(),
             );
             body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-            self.request_bytes(
+            self.send_bytes(
                 "sendMediaGroup",
                 &format!("multipart/form-data; boundary={boundary}"),
                 &body,
                 TIMEOUT,
             )
-        };
-        let inline = photos
-            .iter()
-            .all(|p| matches!(p.mime.as_str(), "image/png" | "image/jpeg"));
-        let sent = match send(inline) {
-            Err(PostFailure::Rejected(UNSUPPORTED, _)) if inline => send(false)?,
-            result => result?,
-        };
+        })?;
         let items = sent
             .as_array()
             .filter(|a| a.len() == files.len())
@@ -207,7 +224,7 @@ impl Telegram {
             media.mime.as_str(),
             "image/png" | "image/jpeg" | "image/gif"
         );
-        post_with_fallback(chat, inline, |as_media| {
+        let sent = send_media(inline, caption, |as_media, caption| {
             let (method, field, upload) = match (as_media, media.mime.as_str()) {
                 (true, "image/gif") => ("sendAnimation", "animation", media),
                 (true, _) => ("sendPhoto", "photo", media),
@@ -215,13 +232,14 @@ impl Telegram {
             };
             let boundary = uuid::Uuid::new_v4().simple().to_string();
             let body = multipart(&boundary, chat, field, upload, caption);
-            self.request_bytes(
+            self.send_bytes(
                 method,
                 &format!("multipart/form-data; boundary={boundary}"),
                 &body,
                 TIMEOUT,
             )
-        })
+        })?;
+        verify_message(chat, &sent)
     }
 }
 
@@ -267,9 +285,8 @@ fn multipart(
     chat: Address,
     field: &str,
     file: &Attachment,
-    caption: Part<'_>,
+    caption: &format::Formatted,
 ) -> Vec<u8> {
-    let caption = format::render(caption);
     let mut body = Vec::with_capacity(file.bytes.len() + caption.text.len() + 1024);
     address_parts(&mut body, boundary, chat);
     if !caption.text.is_empty() {
@@ -352,14 +369,22 @@ mod tests {
             Address::Group(-5),
             "document",
             &file,
-            "Hello\n🚀".into(),
+            &format::render("Hello\n🚀".into(), 1024, Attempt::Original)
+                .ok()
+                .unwrap(),
         );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
         assert!(text.contains("name=\"caption\"\r\n\r\nHello\n🚀\r\n"));
         assert!(text.contains("name=\"document\"; filename=\"a___отчёт.md\"\r\n"));
         assert!(body.ends_with(b"\r\n\r\n\x00\xff\x01\r\n--bound--\r\n"));
-        let body = multipart("bound", Address::Group(-5), "photo", &file, "".into());
+        let body = multipart(
+            "bound",
+            Address::Group(-5),
+            "photo",
+            &file,
+            &format::Formatted::default(),
+        );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"photo\""));
         assert!(!text.contains("caption"));

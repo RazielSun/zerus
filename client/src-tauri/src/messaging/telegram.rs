@@ -25,6 +25,31 @@ const RATE_LIMIT: &str = "Telegram rate limit reached. Try again later.";
 const BACKLOG: &str = "Telegram still has pending updates. Try connecting again shortly.";
 // Only an explicit Bot API refusal can switch the representation of a post.
 const UNSUPPORTED: &str = "Telegram rejected this message format.";
+const INVALID_ENTITIES: &str = "Telegram rejected the text formatting.";
+// A refused URL may be private. Use it only to match the offending link
+// in this send, never in the delivery journal or an error shown to the user.
+enum SendError {
+    Link(String),
+    Other(PostFailure),
+}
+
+type SendResult = std::result::Result<Value, SendError>;
+
+impl From<PostFailure> for SendError {
+    fn from(error: PostFailure) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<SendError> for PostFailure {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Link(_) => Self::Rejected(INVALID_ENTITIES, 60),
+            SendError::Other(error) => error,
+        }
+    }
+}
+
 const MAX_UPDATES: usize = 100;
 
 // The registry keeps one thread per messenger across switch changes. Keep
@@ -178,7 +203,11 @@ impl Telegram {
     }
 
     fn request(&self, method: &str, body: Value) -> std::result::Result<Value, PostFailure> {
-        self.request_bytes(
+        self.send_json(method, body).map_err(Into::into)
+    }
+
+    fn send_json(&self, method: &str, body: Value) -> SendResult {
+        self.send_bytes(
             method,
             "application/json",
             body.to_string().as_bytes(),
@@ -193,6 +222,17 @@ impl Telegram {
         body: &[u8],
         timeout: Duration,
     ) -> std::result::Result<Value, PostFailure> {
+        self.send_bytes(method, content_type, body, timeout)
+            .map_err(Into::into)
+    }
+
+    fn send_bytes(
+        &self,
+        method: &str,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> SendResult {
         let endpoint = format!("{}/bot{}/{method}", self.origin, self.token);
         let mut response = self
             .agent
@@ -226,7 +266,7 @@ impl Telegram {
             return Ok(Value::Bool(true));
         }
         match answer(status, &bytes) {
-            Err(PostFailure::Rejected(UNSUPPORTED, delay))
+            Err(SendError::Other(PostFailure::Rejected(UNSUPPORTED, delay)))
                 if !matches!(
                     method,
                     "sendPhoto"
@@ -236,7 +276,7 @@ impl Telegram {
                         | "sendRichMessageDraft"
                 ) =>
             {
-                Err(PostFailure::Rejected(REJECTED, delay))
+                Err(PostFailure::Rejected(REJECTED, delay).into())
             }
             result => result,
         }
@@ -252,16 +292,35 @@ impl Telegram {
 }
 
 // Never replay an ambiguous response, even if it came with an HTTP error.
-fn answer(status: u16, bytes: &[u8]) -> std::result::Result<Value, PostFailure> {
+fn answer(status: u16, bytes: &[u8]) -> SendResult {
     use PostFailure::{Rejected, Unknown};
     let mut body: Value = serde_json::from_slice(bytes).map_err(|_| Unknown(UNAVAILABLE))?;
     if status == 200 && body["ok"] == true && !body["result"].is_null() {
         return Ok(body["result"].take());
     }
     if body["ok"] != false {
-        return Err(Unknown(UNAVAILABLE));
+        return Err(Unknown(UNAVAILABLE).into());
     }
     let code = body["error_code"].as_u64().unwrap_or(status.into());
+    if code == 400 {
+        // Album errors can wrap an individual item's refusal.
+        let description = body["description"].as_str().unwrap_or_default();
+        if let Some((url, _)) = description
+            .split_once("Entity URL '")
+            .and_then(|(_, rest)| rest.rsplit_once("' is invalid"))
+            .filter(|(url, _)| !url.is_empty())
+        {
+            return Err(SendError::Link(url.to_owned()));
+        }
+        let reason = description.to_ascii_lowercase();
+        if reason.contains("wrong http url")
+            || reason
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|word| matches!(word, "entity" | "entities"))
+        {
+            return Err(Rejected(INVALID_ENTITIES, 60).into());
+        }
+    }
     Err(match code {
         400 | 404 => Rejected(UNSUPPORTED, 60),
         401 | 403 => Rejected(REJECTED, 60),
@@ -274,7 +333,8 @@ fn answer(status: u16, bytes: &[u8]) -> std::result::Result<Value, PostFailure> 
                 .max(1),
         ),
         _ => Unknown(UNAVAILABLE),
-    })
+    }
+    .into())
 }
 
 fn group_permissions(me: &Value) -> Result<()> {
@@ -448,16 +508,61 @@ fn address(chat: Address, mut body: Value) -> Value {
     body
 }
 
-fn post_with_fallback(
-    chat: Address,
-    preferred: bool,
-    mut request: impl FnMut(bool) -> std::result::Result<Value, PostFailure>,
-) -> std::result::Result<(), PostFailure> {
-    let sent = match request(preferred) {
-        Err(PostFailure::Rejected(UNSUPPORTED, _)) if preferred => request(false)?,
-        result => result?,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    Original,
+    Corrected,
+    Plain,
+}
+
+fn message_prefix(text: &str) -> &str {
+    let source = format::fit(text, 4096);
+    if source.trim().is_empty() {
+        prefix(text, 4096)
+    } else {
+        source
+    }
+}
+
+fn with_link_retry(
+    source: &str,
+    mut send: impl FnMut(&str, Attempt) -> SendResult,
+) -> std::result::Result<(Value, usize), PostFailure> {
+    let cleaned = format::unlink(source, None);
+    if cleaned.trim().is_empty() && !source.trim().is_empty() {
+        return Err(PostFailure::Rejected(INVALID_ENTITIES, 60));
+    }
+    let initial = if cleaned == source {
+        Attempt::Original
+    } else {
+        Attempt::Corrected
     };
-    verify_message(chat, &sent)
+    let (result, rejected) = match send(&cleaned, initial) {
+        Err(SendError::Link(url)) => {
+            let fixed = format::unlink(&cleaned, Some(&url));
+            if fixed == cleaned {
+                (Err(SendError::Link(url)), None)
+            } else if fixed.trim().is_empty() {
+                return Err(PostFailure::Rejected(INVALID_ENTITIES, 60));
+            } else {
+                (send(&fixed, Attempt::Corrected), Some(url))
+            }
+        }
+        result => (result, None),
+    };
+    match result {
+        Err(
+            SendError::Link(_)
+            | SendError::Other(PostFailure::Rejected(INVALID_ENTITIES | UNSUPPORTED, _)),
+        ) if initial == Attempt::Corrected || rejected.is_some() => {
+            // Rich replies can exceed sendMessage's limit. Split the original
+            // first so the durable cursor advances by the exact source bytes.
+            let prefix = message_prefix(source);
+            let plain = format::unlink(prefix, rejected.as_deref());
+            Ok((send(&plain, Attempt::Plain)?, prefix.len()))
+        }
+        result => Ok((result?, source.len())),
+    }
 }
 
 fn verify_message(chat: Address, sent: &Value) -> std::result::Result<(), PostFailure> {
@@ -487,15 +592,35 @@ fn markdown(text: &str) -> bool {
         })
 }
 
+fn message_body(chat: Address, formatted: format::Formatted, update: bool) -> Value {
+    let mut body = address(
+        chat,
+        json!({"text":formatted.text, "link_preview_options":{"is_disabled":true}}),
+    );
+    if update {
+        body["disable_notification"] = json!(true);
+    }
+    if !formatted.entities.is_empty() {
+        body["entities"] = json!(formatted.entities);
+    }
+    body
+}
+
 fn send_text(
     chat: Address,
     part: Part<'_>,
-    mut request: impl FnMut(&str, Value) -> std::result::Result<Value, PostFailure>,
+    mut request: impl FnMut(&str, Value) -> SendResult,
 ) -> std::result::Result<usize, PostFailure> {
     let text = part.text;
-    let mut consumed = text.len();
-    post_with_fallback(chat, !part.update && markdown(text), |rich| {
-        if rich {
+    let rich = !part.update && markdown(text);
+    if rich {
+        let mut original = true;
+        let sent = with_link_retry(text, |text, attempt| {
+            original = attempt == Attempt::Original;
+            if attempt == Attempt::Plain {
+                let plain = format::render(Part { text, ..part }, 4096, attempt)?;
+                return request("sendMessage", message_body(chat, plain, part.update));
+            }
             let markdown = if part.heading {
                 let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
                 format!("**{heading}**\n{body}")
@@ -506,37 +631,29 @@ fn send_text(
                 "sendRichMessage",
                 address(chat, json!({"rich_message":{"markdown":markdown}})),
             )
-        } else {
-            let mut plain = prefix(text, 4096);
-            if part.update && plain.len() < text.len() {
-                let fit = format::fit(text, 4096);
-                if !fit.trim().is_empty() {
-                    plain = fit;
-                }
+        });
+        match sent {
+            Err(PostFailure::Rejected(UNSUPPORTED, _)) if original => (),
+            result => {
+                let (sent, consumed) = result?;
+                verify_message(chat, &sent)?;
+                return Ok(consumed);
             }
-            consumed = plain.len();
-            let part = Part {
-                text: plain,
-                ..part
-            };
-            let formatted = if part.update {
-                format::render(part)
-            } else {
-                format::plain(part)
-            };
-            let mut body = address(
-                chat,
-                json!({"text":formatted.text, "link_preview_options":{"is_disabled":true}}),
-            );
-            if part.update {
-                body["disable_notification"] = json!(true);
-            }
-            if !formatted.entities.is_empty() {
-                body["entities"] = json!(formatted.entities);
-            }
-            request("sendMessage", body)
         }
+    }
+    let (sent, consumed) = with_link_retry(message_prefix(text), |text, attempt| {
+        let part = Part { text, ..part };
+        let formatted = format::render(part, 4096, attempt)?;
+        // Older Bot API servers can accept equivalent formatting via entities.
+        if rich
+            && attempt == Attempt::Original
+            && formatted.entities.len() <= usize::from(part.heading)
+        {
+            return Err(PostFailure::Rejected(UNSUPPORTED, 60).into());
+        }
+        request("sendMessage", message_body(chat, formatted, part.update))
     })?;
+    verify_message(chat, &sent)?;
     Ok(consumed)
 }
 
@@ -624,7 +741,7 @@ impl Adapter for Telegram {
     }
 
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
-        send_text(chat, part, |method, body| self.request(method, body))
+        send_text(chat, part, |method, body| self.send_json(method, body))
     }
 
     fn card(
@@ -993,12 +1110,15 @@ mod tests {
                 429,
                 br#"{"ok":false,"error_code":429,"parameters":{"retry_after":33}}"#
             ),
-            Err(PostFailure::Rejected(_, 33))
+            Err(SendError::Other(PostFailure::Rejected(_, 33)))
         ));
-        assert!(matches!(answer(502, b""), Err(PostFailure::Unknown(_))));
+        assert!(matches!(
+            answer(502, b""),
+            Err(SendError::Other(PostFailure::Unknown(_)))
+        ));
         assert!(matches!(
             answer(200, br#"{"ok":true}"#),
-            Err(PostFailure::Unknown(_))
+            Err(SendError::Other(PostFailure::Unknown(_)))
         ));
     }
 
@@ -1117,7 +1237,232 @@ mod tests {
     }
 
     #[test]
-    fn rich_markdown_passes_through_and_only_a_refusal_allows_plain_fallback() {
+    fn progress_removes_only_the_refused_link_and_keeps_source_offsets() {
+        let part = Part {
+            text: "💭 Progress\n[Report](https://bad.example.test/) [OK](https://example.test/)",
+            heading: true,
+            update: true,
+        };
+        let chat = Address::Topic {
+            group: -9,
+            thread: 42,
+        };
+        let rejected =
+            br#"{"ok":false,"error_code":400,"description":"Bad Request: Entity URL 'https://bad.example.test/' is invalid: Wrong HTTP URL"}"#;
+        let mut calls = 0;
+        let sent = send_text(chat, part, |method, body| {
+            calls += 1;
+            assert_eq!(method, "sendMessage");
+            assert_eq!(body["message_thread_id"], 42);
+            assert_eq!(body["link_preview_options"]["is_disabled"], true);
+            assert_eq!(body["text"], "💭 Progress\nReport OK");
+            let entities = body["entities"].as_array().unwrap();
+            assert_eq!(entities[0]["type"], "bold");
+            assert_eq!(
+                entities.last().unwrap(),
+                &json!({"type":"text_link","url":"https://example.test/","offset":19,"length":2})
+            );
+            if calls == 1 {
+                assert_eq!(entities[1]["url"], "https://bad.example.test/");
+                return answer(400, rejected);
+            }
+            assert_eq!(entities.len(), 2);
+            Ok(json!({"chat":{"id":-9},"message_id":12,"message_thread_id":42}))
+        });
+        assert_eq!(sent.ok(), Some(part.text.len()));
+        assert_eq!(calls, 2);
+
+        for (status, response) in [
+            (502, b"".as_slice()),
+            (400, br#"{"description":"can't parse entities"}"#),
+            (400, br#"{"ok":false,"description":"Bad Request: can't parse entities"}"#),
+            (400, br#"{"ok":false,"description":"Bad Request: Entity URL 'https://unknown.example.test/' is invalid: Wrong HTTP URL"}"#),
+            (400, br#"{"ok":false,"description":"Chat not found"}"#),
+            (403, br#"{"ok":false,"description":"Forbidden"}"#),
+            (429, br#"{"ok":false,"parameters":{"retry_after":33}}"#),
+        ] {
+            let mut attempts = 0;
+            assert!(send_text(chat, part, |_, _| {
+                attempts += 1;
+                answer(status, response)
+            })
+            .is_err());
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn rich_retry_keeps_markdown_and_advances_by_the_original_bytes() {
+        let text = "**Result** [local](http://localhost:3000/) [bad](https://bad.example.test) [ok](https://example.test)";
+        let mut calls = 0;
+        let result = send_text(Address::Group(-9), text.into(), |method, body| {
+            calls += 1;
+            assert_eq!(method, "sendRichMessage");
+            let markdown = &body["rich_message"]["markdown"];
+            if calls == 1 {
+                assert_eq!(
+                    markdown,
+                    "**Result** local [bad](https://bad.example.test) [ok](https://example.test)"
+                );
+                return answer(400, br#"{"ok":false,"description":"Bad Request: Entity URL 'https://bad.example.test/' is invalid: Wrong HTTP URL"}"#);
+            }
+            assert_eq!(markdown, "**Result** local bad [ok](https://example.test)");
+            Ok(json!({"chat":{"id":-9},"message_id":123}))
+        });
+        assert_eq!(result.ok(), Some(text.len()));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn rich_retry_matches_a_malformed_url_then_tries_plain_once() {
+        let text = "**Result** [bad](https://example.test:99999) [ok](https://example.test)";
+        let mut calls = 0;
+        let result = send_text(Address::Group(-9), text.into(), |method, body| {
+            calls += 1;
+            if calls == 3 {
+                assert_eq!(method, "sendMessage");
+                assert_eq!(
+                    body,
+                    json!({"chat_id":-9,"text":"Result bad ok (https://example.test)","link_preview_options":{"is_disabled":true}})
+                );
+                return answer(400, br#"{"ok":false,"error_code":400}"#);
+            }
+            assert_eq!(method, "sendRichMessage");
+            if calls == 2 {
+                assert_eq!(
+                    body["rich_message"]["markdown"],
+                    "**Result** bad [ok](https://example.test)"
+                );
+            }
+            answer(400, br#"{"ok":false,"description":"Bad Request: Entity URL 'https://example.test:99999' is invalid: Wrong HTTP URL"}"#)
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn plain_after_link_correction_keeps_topic_heading_and_original_bytes() {
+        for update in [false, true] {
+            let text = "💭 Progress\n**Result** [bad](https://bad.example.test/) `a_b`";
+            let chat = Address::Topic {
+                group: -9,
+                thread: 42,
+            };
+            let mut calls = 0;
+            let result = send_text(
+                chat,
+                Part {
+                    text,
+                    heading: true,
+                    update,
+                },
+                |method, body| {
+                    calls += 1;
+                    assert_eq!(body["message_thread_id"], 42);
+                    assert_eq!(body["disable_notification"] == true, update);
+                    if calls == 1 {
+                        return answer(400, br#"{"ok":false,"description":"Bad Request: Entity URL 'https://bad.example.test/' is invalid: Wrong HTTP URL"}"#);
+                    }
+                    assert!(!body.to_string().contains("bad.example.test"));
+                    if calls == 2 {
+                        assert!(
+                            body.get("rich_message").is_some() || body.get("entities").is_some()
+                        );
+                        return answer(
+                            400,
+                            br#"{"ok":false,"description":"Bad Request: can't parse entities"}"#,
+                        );
+                    }
+                    assert_eq!(method, "sendMessage");
+                    assert_eq!(body["chat_id"], -9);
+                    assert_eq!(body["text"], "💭 Progress\nResult bad a_b");
+                    assert_eq!(body["link_preview_options"]["is_disabled"], true);
+                    assert!(body.get("entities").is_none());
+                    assert!(body.get("parse_mode").is_none());
+                    Ok(json!({"chat":{"id":-9},"message_id":12,"message_thread_id":42}))
+                },
+            );
+            assert_eq!(result.ok(), Some(text.len()));
+            assert_eq!(calls, 3);
+        }
+    }
+
+    #[test]
+    fn precleaned_rich_fallback_counts_a_utf16_limited_original_prefix() {
+        let text = format!(
+            "**Test** [local](http://localhost:3000/) {}",
+            "🚀".repeat(3000)
+        );
+        let mut calls = 0;
+        let result = send_text(Address::Group(-9), text.as_str().into(), |method, body| {
+            calls += 1;
+            assert!(!body.to_string().contains("localhost"));
+            if calls == 1 {
+                assert_eq!(method, "sendRichMessage");
+                return answer(
+                    400,
+                    br#"{"ok":false,"description":"Bad Request: can't parse entities"}"#,
+                );
+            }
+            assert_eq!(method, "sendMessage");
+            let prefix = prefix(&text, 4096);
+            assert_eq!(
+                body["text"],
+                format!("Test local {}", prefix.split_once(") ").unwrap().1)
+            );
+            assert!(body.get("entities").is_none());
+            Ok(json!({"chat":{"id":-9},"message_id":12}))
+        });
+        assert_eq!(result.ok(), Some(prefix(&text, 4096).len()));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn uncertain_or_non_format_errors_after_link_correction_are_never_replayed() {
+        for (status, response) in [
+            (502, b"".as_slice()),
+            (200, br#"{"ok":true,"result":{}}"#),
+            (400, br#"{"description":"can't parse entities"}"#),
+            (403, br#"{"ok":false,"description":"Forbidden"}"#),
+            (429, br#"{"ok":false,"parameters":{"retry_after":33}}"#),
+        ] {
+            let mut calls = 0;
+            let text = "**Test** [bad](https://bad.example.test/)";
+            let result = send_text(Address::Group(-9), text.into(), |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    return answer(400, br#"{"ok":false,"description":"Bad Request: Entity URL 'https://bad.example.test/' is invalid: Wrong HTTP URL"}"#);
+                }
+                answer(status, response)
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 2);
+        }
+    }
+
+    #[test]
+    fn a_generic_formatting_error_never_resends_raw_markdown() {
+        for text in ["**strong** [ok](https://example.test)", "| a | b |"] {
+            let mut attempts = 0;
+            let result = send_text(Address::Group(-9), text.into(), |method, _| {
+                attempts += 1;
+                assert_eq!(method, "sendRichMessage");
+                if text.starts_with('|') {
+                    answer(400, br#"{"ok":false,"error_code":400}"#)
+                } else {
+                    answer(
+                        400,
+                        br#"{"ok":false,"description":"Bad Request: can't parse entities"}"#,
+                    )
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn rich_markdown_passes_through_and_fallback_uses_entities() {
         let ack = || Ok(json!({"chat":{"id":-9},"message_id":123}));
         for text in [
             "**strong**",
@@ -1146,7 +1491,11 @@ mod tests {
             if calls.len() == 1 {
                 answer(400, br#"{"ok":false,"error_code":400}"#)
             } else {
-                assert_eq!(body["text"], prefix(&text, 4096));
+                assert_eq!(body["text"], "🚀".repeat(2044));
+                assert_eq!(
+                    body["entities"],
+                    json!([{"type":"pre","offset":0,"length":4088}])
+                );
                 ack()
             }
         });

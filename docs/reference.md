@@ -2991,7 +2991,13 @@ accounts go to the bound agent through ordinary session input. Everyone in the
 group can see new public messages, their attachments and agent replies.
 Telegram stores them in its cloud. Zerus uses Telegram Rich Markdown for
 formatted replies, including headings, links, lists, tables and code.
-If Telegram rejects the format, Zerus sends the text without formatting.
+In replies, progress updates and captions, links to single-label hosts
+such as `localhost` keep their labels without the destination. If Telegram
+rejects a specific link, Zerus retries once with that destination removed.
+The label, other links, formatting and attachments stay in place. If Telegram
+still rejects the corrected formatting, Zerus makes one final attempt in
+plain text with the same attachments and the remaining web addresses visible.
+An unclear delivery result never triggers another send.
 
 While a linked session shows **Working**, the bot refreshes Telegram's
 typing indicator about every four seconds. The reply clears the indicator.

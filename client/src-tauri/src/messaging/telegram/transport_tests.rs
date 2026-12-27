@@ -306,7 +306,7 @@ fn typing_is_a_transient_action_and_respects_the_provider_cooldown() {
 }
 
 #[test]
-fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
+fn owner_label_and_formatted_body_stay_bold_in_both_languages() {
     let (listener, api) = loopback();
     let server = std::thread::spawn(move || {
         let ok = br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#;
@@ -329,10 +329,13 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
                 markdown["rich_message"]["markdown"],
                 format!("**👤 {label}**\n**body**")
             );
-            let plain = exchange(&listener, "POST /bot1:fixture/sendMessage", 200, ok);
-            let fallback: Value = serde_json::from_slice(&plain).unwrap();
-            assert_eq!(fallback["entities"], entities);
-            assert_eq!(fallback["text"], format!("👤 {label}\n**body**"));
+            let body = exchange(&listener, "POST /bot1:fixture/sendMessage", 200, ok);
+            let fallback: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                fallback["entities"],
+                json!([entities[0], {"type":"bold", "offset":4+label.encode_utf16().count(), "length":4}])
+            );
+            assert_eq!(fallback["text"], format!("👤 {label}\nbody"));
             let body = exchange(&listener, "POST /bot1:fixture/sendDocument", 200, ok);
             let form = String::from_utf8_lossy(&body);
             assert!(form.contains(&format!("name=\"caption\"\r\n\r\n{text}\r\n")));
@@ -384,7 +387,7 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
 }
 
 #[test]
-fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thread() {
+fn forum_admin_check_creation_files_typing_and_formatted_fallback_keep_the_same_thread() {
     let (listener, api) = loopback();
     let server = std::thread::spawn(move || {
         let request = |method: &str, status, reply: &[u8]| {
@@ -715,6 +718,71 @@ fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
             .is_ok());
         server.join().unwrap();
     }
+}
+
+#[test]
+fn link_retries_keep_media_and_only_drop_formatting_after_a_second_refusal() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let ok = br#"{"ok":true,"result":{"message_id":12,"chat":{"id":-5}}}"#;
+        let album = br#"{"ok":true,"result":[{"message_id":12,"media_group_id":"x","chat":{"id":-5}},{"message_id":13,"media_group_id":"x","chat":{"id":-5}}]}"#;
+        for method in ["sendMediaGroup", "sendPhoto", "sendDocument"] {
+            let route = format!("POST /bot1:fixture/{method}");
+            for attempt in 1..=3 {
+                let body = if attempt == 1 {
+                    exchange(&listener, &route, 400, br#"{"ok":false,"error_code":400,"description":"Bad Request: failed to send message #1 with the error message \"Entity URL 'https://bad.example.test/' is invalid: Wrong HTTP URL\""}"#)
+                } else if attempt == 2 {
+                    exchange(&listener, &route, 400, br#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}"#)
+                } else {
+                    exchange(
+                        &listener,
+                        &route,
+                        200,
+                        if method == "sendMediaGroup" {
+                            album
+                        } else {
+                            ok
+                        },
+                    )
+                };
+                let form = String::from_utf8_lossy(&body);
+                assert_eq!(form.contains("caption_entities"), attempt < 3);
+                assert_eq!(form.contains("\"type\":\"bold\""), attempt < 3);
+                if attempt == 3 {
+                    assert!(form.contains("Report bad good (https://good.example.test/)"));
+                    assert!(!form.contains("parse_mode"));
+                }
+                assert!(form.contains("Report bad good"));
+                assert_eq!(form.contains("https://bad.example.test/"), attempt == 1);
+                assert!(form.contains("https://good.example.test/"));
+                assert!(form.contains("name=\"chat_id\"\r\n\r\n-5\r\n"));
+                if method == "sendMediaGroup" {
+                    assert_eq!(form.matches("\"type\":\"photo\"").count(), 2);
+                    assert_eq!(form.matches("Report").count(), 1);
+                }
+            }
+        }
+    });
+    let mut files = [0, 1].map(|i| Attachment {
+        name: format!("{i}.png"),
+        mime: "image/png".into(),
+        bytes: vec![i].into(),
+        reference: String::new(),
+    });
+    for count in [2, 1, 1] {
+        assert!(api
+            .post_files(
+                Address::Group(-5),
+                &files[..count],
+                "**Report** [bad](https://bad.example.test/) [good](https://good.example.test/)"
+                    .into()
+            )
+            .is_ok());
+        if count == 1 {
+            files[0].mime = "application/octet-stream".into();
+        }
+    }
+    server.join().unwrap();
 }
 
 #[test]

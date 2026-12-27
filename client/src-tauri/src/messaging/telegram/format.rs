@@ -1,8 +1,56 @@
 //! Telegram captions and progress use text plus UTF-16 entities. Keep the
 //! original Markdown outside this module for the durable delivery cursor.
-use super::{markdown, prefix, Part};
+use super::{markdown, prefix, Attempt, Part, PostFailure, INVALID_ENTITIES};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
+use std::borrow::Cow;
+
+// Keep the original label (including its Markdown), and leave code examples
+// and other links byte-for-byte intact. TDLib refuses single-label HTTP hosts.
+pub(super) fn unlink<'a>(source: &'a str, rejected: Option<&str>) -> Cow<'a, str> {
+    if !source.contains(['[', '<']) {
+        return Cow::Borrowed(source);
+    }
+    let normalized = rejected.and_then(|raw| tauri::Url::parse(raw).ok());
+    let mut events = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter();
+    let mut out = String::new();
+    let mut end = 0;
+    while let Some((event, range)) = events.next() {
+        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+            continue;
+        };
+        let url = tauri::Url::parse(&dest_url).ok();
+        let single_label = url.as_ref().is_some_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url
+                    .host_str()
+                    .is_some_and(|host| !host.contains(['.', ':']))
+        });
+        // Match malformed targets verbatim and allow URL normalization
+        // (e.g. Telegram appending a slash) only if both URLs parsed.
+        let refused =
+            rejected == Some(dest_url.as_ref()) || (normalized.is_some() && normalized == url);
+        if !single_label && !refused {
+            continue;
+        }
+        let start = range.start + 1;
+        let mut label_end = start;
+        for (event, inner) in events.by_ref() {
+            if event == Event::End(TagEnd::Link) {
+                break;
+            }
+            label_end = label_end.max(inner.end);
+        }
+        out.push_str(&source[end..range.start]);
+        out.push_str(&source[start..label_end]);
+        end = range.end;
+    }
+    if end == 0 {
+        return Cow::Borrowed(source);
+    }
+    out.push_str(&source[end..]);
+    Cow::Owned(out)
+}
 
 // Keep a link, emphasis or code block intact when it straddles the limit.
 // A caption may be empty: the ordinary text sender then gets the full reply.
@@ -90,8 +138,8 @@ impl Formatted {
         }
     }
 
-    fn markdown(&mut self, source: &str) {
-        let mut active = Vec::new();
+    fn markdown(&mut self, source: &str, plain: bool) {
+        let mut active = Vec::<Entity>::new();
         let mut events = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH)
             .into_offset_iter()
             .peekable();
@@ -106,7 +154,7 @@ impl Formatted {
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     let Some(url) = tauri::Url::parse(&dest_url)
                         .ok()
-                        .filter(|url| matches!(url.scheme(), "https" | "http") && url.has_host())
+                        .filter(|url| matches!(url.scheme(), "https" | "http"))
                     else {
                         // Keep paths and unsupported schemes readable as literal text.
                         for (event, inner) in events.by_ref() {
@@ -116,7 +164,14 @@ impl Formatted {
                         }
                         continue;
                     };
-                    ("text_link", Some(String::from(url)))
+                    (
+                        "text_link",
+                        Some(if plain {
+                            dest_url.to_string()
+                        } else {
+                            String::from(url)
+                        }),
+                    )
                 }
                 Event::End(
                     TagEnd::Strong
@@ -126,6 +181,17 @@ impl Formatted {
                     | TagEnd::Link,
                 ) => {
                     if let Some(span) = active.pop() {
+                        // A plain message has no text_link entity to carry the
+                        // destination. Keep the remaining URLs beside their labels.
+                        if let Some(url) = span
+                            .url
+                            .as_deref()
+                            .filter(|url| plain && !self.text.ends_with(*url))
+                        {
+                            self.push(" (");
+                            self.push(url);
+                            self.push(")");
+                        }
                         self.close(span, &active);
                     }
                     end = source[..range.end].trim_end_matches(['\r', '\n']).len();
@@ -174,23 +240,12 @@ impl Formatted {
     }
 }
 
-pub(super) fn render(part: Part<'_>) -> Formatted {
-    let formatted = format_part(part, true);
-    // Expanding tabs in indented blocks can grow a message that already
-    // fits exactly. Empty markup also must not produce an empty send.
-    if formatted.units > part.text.encode_utf16().count()
-        || (formatted.text.trim().is_empty() && !part.text.trim().is_empty())
-    {
-        return plain(part);
-    }
-    formatted
-}
-
-pub(super) fn plain(part: Part<'_>) -> Formatted {
-    format_part(part, false)
-}
-
-fn format_part(part: Part<'_>, rich: bool) -> Formatted {
+pub(super) fn render(
+    part: Part<'_>,
+    limit: usize,
+    attempt: Attempt,
+) -> std::result::Result<Formatted, PostFailure> {
+    let plain = attempt == Attempt::Plain;
     let mut out = Formatted::default();
     let mut source = part.text;
     if part.heading {
@@ -205,20 +260,32 @@ fn format_part(part: Part<'_>, rich: bool) -> Formatted {
         }
         source = rest;
     }
-    if rich && markdown(source) {
-        out.markdown(source);
+    if markdown(source) {
+        out.markdown(source, plain);
     } else {
         out.push(source);
     }
-    out.entities
-        .sort_by_key(|e| (e.offset, std::cmp::Reverse(e.length)));
-    out
+    // Expanding tabs in indented blocks can grow the rendered message.
+    if out.units > limit || (out.text.trim().is_empty() && !part.text.trim().is_empty()) {
+        return Err(PostFailure::Rejected(INVALID_ENTITIES, 60));
+    }
+    if plain {
+        out.entities.clear();
+    } else {
+        out.entities
+            .sort_by_key(|e| (e.offset, std::cmp::Reverse(e.length)));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn render(part: Part<'_>) -> Formatted {
+        super::render(part, 4096, Attempt::Original).ok().unwrap()
+    }
 
     #[test]
     fn progress_uses_italics_only_for_explicit_emphasis_outside_code() {
@@ -271,6 +338,41 @@ mod tests {
             json!([
                 {"type":"text_link","offset":0,"length":4,"url":"https://example.test/a"}
             ])
+        );
+    }
+
+    #[test]
+    fn single_label_hosts_keep_their_labels_and_other_links_or_styles() {
+        let cleaned = unlink("**Test** [local](http://localhost:3000/) [host](https://intranet/a) [site](https://example.test/) [ip](http://127.0.0.1:3000/) [v6](http://[::1]:3000/)", None);
+        let out = render(cleaned.as_ref().into());
+        assert_eq!(out.text, "Test local host site ip v6");
+        assert_eq!(out.entities[0].kind, "bold");
+        let links: Vec<_> = out
+            .entities
+            .iter()
+            .filter_map(|e| e.url.as_deref())
+            .collect();
+        assert_eq!(
+            links,
+            [
+                "https://example.test/",
+                "http://127.0.0.1:3000/",
+                "http://[::1]:3000/"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_matching_targets_are_removed_outside_code() {
+        let url = "https://bad.example.test/";
+        let source = "[**one**](https://bad.example.test) [two](https://bad.example.test/) [ok](https://bad.example.test/other) `[x](https://bad.example.test/)`";
+        assert_eq!(
+            unlink(source, Some(url)),
+            "**one** two [ok](https://bad.example.test/other) `[x](https://bad.example.test/)`"
+        );
+        assert_eq!(
+            unlink("[a *label*](http://localhost:3000/) [path](a.rs)", None),
+            "a *label* [path](a.rs)"
         );
     }
 
