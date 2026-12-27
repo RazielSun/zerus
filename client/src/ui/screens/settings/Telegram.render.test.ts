@@ -266,7 +266,7 @@ it("pairs and confirms an all-project forum before enabling automatic exports", 
   await vi.waitFor(() => expect(button("Choose group in Telegram")).toBeTruthy());
   const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
   expect(toggle()).toBeNull();
-  expect(document.querySelector('[role="combobox"]')).toBeNull();
+  expect(document.querySelector('.tg-groups [role="combobox"]')).toBeNull();
   expect(document.body.textContent).toContain("No group selected");
   expect(document.body.textContent).toContain("Select Telegram Group");
   button("Choose group in Telegram").click();
@@ -583,4 +583,16 @@ it("shows inherited users read-only until the owner confirms a session override"
   button("Confirm").click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "access", key: "binding", project: null,
     action: { kind: "customize" } }, target.selection);
+});
+
+it("shows the default collection timer and lets the owner require manual confirmation", async () => {
+  mock.mockResolvedValueOnce(connected).mockResolvedValue({ ...connected, collection_delay: "manual" });
+  mount();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("After 10 seconds"));
+  document.querySelector<HTMLElement>('[aria-label="Send collected messages"]')!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Only on confirmation"));
+  const manual = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(e => e.textContent?.includes("Only on confirmation"))!;
+  manual.click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "collection_delay", key: "account", delay: "manual" }, undefined);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Forwards and photos wait for Send now"));
 });

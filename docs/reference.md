@@ -2844,6 +2844,36 @@ with the original author when available. Telegram bots, anonymous senders,
 automatic channel posts and forwarded commands cannot grant access.
 A forwarded message from an unknown sender cannot borrow the author's access.
 
+#### Collecting forwards and albums
+
+Forward several messages or send a photo album to a linked chat. Zerus
+collects them into one request with captions, quoted sources and attachments
+in their original order. You can add your own question or a voice note.
+Each sender has a separate collection in each linked session.
+
+The bot replies with one silent card. It updates the counts and remaining
+time as you add material. Tap **Send now** to finish early, **Add more**
+to pause until you are ready, or **Cancel** to discard everything in this
+collection. Only the sender can use those buttons. You can also start or
+pause collection with `/collect`, submit with `/send` or discard with
+`/cancel`. The commands must come directly from your account.
+
+In **Settings → Telegram → Collect forwards**, choose 5, 10 (default) or
+30 seconds, or **Only on confirmation**. The choice applies to new
+collections on this desktop. Each addition restarts the timer. A single
+photo waits three seconds in automatic mode. A standalone text or voice
+note goes through immediately. Messages arriving together can be grouped.
+Telegram identifies albums, but separate forwards have no shared selection
+identifier. Start a manual collection if you plan to take longer between items.
+
+While you collect materials, Zerus can download attachments and transcribe
+voice notes using your enabled provider. Cancelling stops delivery to the
+agent. It cannot retract audio already sent to a speech provider. Collections
+survive a desktop restart. If a download fails, use **Retry download** on
+the card. The bot keeps errors visible. After Zerus accepts the request,
+the card briefly confirms receipt and disappears. If the result is uncertain,
+check Activity before sending again.
+
 #### Messaging
 
 While the desktop app runs, including in the tray, messages from authorized
@@ -2896,7 +2926,7 @@ and prevents pending transcripts from being sent.
 #### Files
 
 Send photos or files up to 10 MiB each, with or without a caption.
-Each Telegram file and its caption arrive as one session message.
+Each request can include up to 32 attachments totaling up to 20 MiB.
 Photos use the largest available size. Send an image as a document to
 preserve the original bytes. If the file cannot be downloaded, Zerus
 reports the failure and withholds the caption. The target agent must

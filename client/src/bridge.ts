@@ -1339,7 +1339,9 @@ export type ChatAccess = {
   members: { key: string; person: ChatPerson; manager: boolean; guest: boolean }[];
   ticket: string | null; candidate: ChatPerson | null;
 };
+export type CollectionDelay = "five" | "ten" | "thirty" | "manual";
 export type ChatCommand =
+  | { op: "collection_delay"; key: string; delay: CollectionDelay }
   | { op: "access"; key: string; project: string | null; action: AccessAction }
   | { op: "voice_options"; key: string }
   | { op: "voice"; key: string; choice: string | null }
@@ -1356,6 +1358,7 @@ export type ChatCommand =
   | { op: "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  collection_delay?: CollectionDelay;
   access?: ChatAccess;
   voice?: ChatSpeechProvider;
   voice_options?: { key: string; provider: ChatSpeechProvider }[];

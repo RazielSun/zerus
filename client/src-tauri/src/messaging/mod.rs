@@ -2,6 +2,7 @@
 //! disconnect, provider offsets and native requests, even with no Activity open.
 mod access;
 mod activity;
+mod collect;
 mod delivery;
 mod inbox;
 mod reply_files;
@@ -52,7 +53,10 @@ enum Event {
         person: Person,
     },
     Manage(access::Management),
+    Control(collect::Control),
     Message {
+        album: Option<String>,
+        photo: bool,
         date: i64,
         forward: Option<String>,
         chat: Address,
@@ -166,7 +170,15 @@ trait Adapter {
     fn poll(&self, offset: i64) -> Result<Vec<Incoming>>;
     /// Read the pending batch without acknowledging any group's input.
     fn pending_updates(&self) -> Result<Vec<Incoming>>;
-    fn voice_download(&self, file: RemoteFile) -> voice::Download;
+    fn card(
+        &self,
+        chat: Address,
+        id: Option<i64>,
+        card: &collect::Card,
+    ) -> std::result::Result<i64, PostFailure>;
+    fn delete_card(&self, chat: Address, id: i64) -> Result<()>;
+    fn answer_button(&self, id: &str, text: &str) -> Result<()>;
+    fn deferred_download(&self, file: RemoteFile) -> voice::Download;
     fn download(&self, file: &RemoteFile) -> Result<Attachment>;
     fn caption<'a>(&self, text: &'a str) -> &'a str;
     fn post_file(
@@ -228,6 +240,8 @@ struct Progress {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    batches: Vec<collect::Batch>,
     #[serde(default)]
     access: access::Session,
     key: String,
@@ -259,6 +273,10 @@ struct Binding {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    collection_delay: collect::Delay,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    receipts: VecDeque<collect::Receipt>,
     account: Option<Account>,
     offset: i64,
     #[serde(default)]
@@ -387,6 +405,10 @@ impl Pending {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CollectionDelay {
+        key: String,
+        delay: collect::Delay,
+    },
     Access {
         key: String,
         project: Option<String>,
@@ -486,6 +508,7 @@ impl From<&Binding> for ChatBinding {
 
 #[derive(Default, Serialize)]
 pub struct View {
+    collection_delay: collect::Delay,
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<access::Panel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -526,6 +549,8 @@ fn forget<A: Messenger>(key: &str) -> Result<()> {
 }
 
 struct Worker<A, H = Host> {
+    downloads: std::sync::Arc<tokio::sync::Semaphore>,
+    transfers: Option<collect::Transfers>,
     picker: Option<access::Picker>,
     voice_job: Option<voice::Job>,
     voice_options: Vec<voice::Consent>,
@@ -556,10 +581,13 @@ impl<A: Messenger> Worker<A> {
             || store.links.len() > LIMIT
             || store.links.iter().map(|l| l.inbox.len()).sum::<usize>() > MAX_INBOX
             || !store.valid_topics()
+            || !store.valid_collections()
         {
             return Err(STATE);
         }
         let mut worker = Self {
+            downloads: std::sync::Arc::new(tokio::sync::Semaphore::new(3)),
+            transfers: None,
             picker: None,
             voice_job: None,
             voice_options: Vec::new(),
@@ -580,6 +608,7 @@ impl<A: Messenger> Worker<A> {
         };
         worker.store.recover();
         worker.prune_access();
+        worker.retire_collections();
         if let Err(e) = worker.clean_credentials() {
             worker.fault = Some(e);
         }
@@ -656,6 +685,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     ..
                 }) if actor == owner || chat.id.thread().is_some() => (group, message),
                 Some(Event::Manage(c)) if chat.id.thread().is_some() => (c.chat, c.message),
+                Some(Event::Control(c)) if c.callback.is_none() => (c.chat, c.message),
                 _ => continue,
             };
             if group == chat.id {
@@ -700,6 +730,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             .retain(|old| old.chat.id != chat.id);
         self.store.links.push(Binding {
             access: Default::default(),
+            batches: Vec::new(),
             key: Uuid::new_v4().to_string(),
             chat,
             input_after,
@@ -723,6 +754,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if self.stopped {
             return Err(STATE);
         }
+        self.retire_collections();
         let ok = serde_json::to_vec(&self.store).is_ok_and(|bytes| {
             bytes.len() <= MAX_STORE_BYTES && fsx::write_private_durable(&self.file, &bytes).is_ok()
         });
@@ -757,6 +789,7 @@ impl<A: Messenger> Worker<A> {
         let account = self.store.account.as_ref();
         let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
         let mut v = View {
+            collection_delay: self.store.collection_delay,
             access: None,
             voice: account
                 .and_then(|a| a.voice.as_ref())
@@ -838,6 +871,7 @@ impl<A, H> Worker<A, H> {
         self.api.is_some()
             && (self.picker.is_some()
                 || self.pending.is_some()
+                || !self.store.receipts.is_empty()
                 || self.store.links.iter().any(|l| !l.paused))
     }
 
@@ -934,6 +968,13 @@ impl<A: Messenger> Worker<A> {
         let s = s.as_ref();
         let account = self.store.account.as_ref();
         match command {
+            Command::CollectionDelay { key, delay } => {
+                if s.is_some() || account.is_none_or(|a| a.key != key) {
+                    return Err(STALE);
+                }
+                self.store.collection_delay = delay;
+                self.persist()?;
+            }
             Command::Access {
                 key,
                 project,
@@ -1044,6 +1085,9 @@ impl<A: Messenger> Worker<A> {
                     return Err(STALE);
                 }
                 self.voice_options.clear();
+                for link in &self.store.links {
+                    self.clear_cards(link);
+                }
                 self.picker = None;
                 self.launches.clear();
                 self.auto_error = None;
@@ -1165,6 +1209,7 @@ impl<A: Messenger> Worker<A> {
                     A::open_chat(&self.store.links[i].chat)?;
                 } else {
                     let link = self.store.links.remove(i);
+                    self.clear_cards(&link);
                     self.clear_idle_poll_error();
                     if link.chat.id.thread().is_some() {
                         self.store.remember_topic(link);

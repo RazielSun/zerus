@@ -505,3 +505,99 @@ fn manual_forwards_keep_origin_but_never_pair_manage_or_impersonate() {
     p["message"]["forward_date"] = json!(23);
     assert!(decode(&p).is_none());
 }
+
+#[test]
+fn one_silent_topic_card_is_edited_acknowledged_and_deleted() {
+    use crate::messaging::collect::{Action, Card};
+    let (listener, api) = loopback();
+    let chat = Address::Topic {
+        group: -20,
+        thread: 19,
+    };
+    let ticket = "a".repeat(32);
+    let value = format!("z1:{ticket}:hold");
+    let query = json!({"id":"query","data":value,"from":{"id":7,"is_bot":false},"message":{
+        "chat":{"id":-20,"type":"supergroup","is_forum":true},"message_id":50,
+        "message_thread_id":19,"is_topic_message":true,"from":{"is_bot":true,"id":1}
+    }});
+    let source = json!({"chat":{"id":-20,"type":"supergroup","is_forum":true},"from":{"id":7,"is_bot":false},
+        "date":100,"message_id":49,"message_thread_id":19,"is_topic_message":true,"media_group_id":"album",
+        "photo":[{"file_id":"fixture","width":10,"height":10}]});
+    let updates = json!({"ok":true,"result":[{"update_id":4,"message":source},{"update_id":5,"callback_query":query}]});
+    let server = std::thread::spawn(move || {
+        let body = |name: &str, response: Value| -> Value {
+            let bytes = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{name}"),
+                200,
+                response.to_string().as_bytes(),
+            );
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let ok = json!({"ok":true,"result":true});
+        let poll = body("getUpdates", updates);
+        assert_eq!(
+            poll["allowed_updates"],
+            json!(["message", "callback_query"])
+        );
+        let send = body(
+            "sendMessage",
+            json!({"ok":true,"result":{"message_id":50,"chat":{"id":-20}}}),
+        );
+        assert_eq!(send["disable_notification"], true);
+        assert_eq!(send["reply_parameters"]["message_id"], 49);
+        assert_eq!(send["message_thread_id"], 19);
+        assert_eq!(
+            send["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+            value
+        );
+        let answer = body("answerCallbackQuery", ok.clone());
+        assert_eq!(answer["callback_query_id"], "query");
+        let edit = body("editMessageText", ok.clone());
+        assert_eq!(edit["chat_id"], -20);
+        assert_eq!(edit["message_id"], 50);
+        assert_eq!(edit["reply_markup"]["inline_keyboard"], json!([]));
+        assert_eq!(
+            body("deleteMessage", ok),
+            json!({"chat_id":-20,"message_id":50})
+        );
+    });
+    let items = api.poll(0).unwrap();
+    assert!(
+        matches!(&items[0].event,Some(Event::Message{album:Some(album),photo:true,..}) if album=="album")
+    );
+    let Some(Event::Control(c)) = &items[1].event else {
+        panic!()
+    };
+    assert!(matches!(c.action, Action::Hold) && c.chat == chat && c.actor == 7 && c.message == 50);
+    let card = Card {
+        reply_to: Some(49),
+        text: "Collecting".into(),
+        buttons: vec![vec![("Hold".into(), format!("z1:{ticket}:hold"))]],
+    };
+    assert_eq!(api.card(chat, None, &card).ok(), Some(50));
+    api.answer_button("query", "Paused").unwrap();
+    assert!(api
+        .card(
+            chat,
+            Some(50),
+            &Card {
+                reply_to: None,
+                text: "Done".into(),
+                buttons: vec![]
+            }
+        )
+        .is_ok());
+    api.delete_card(chat, 50).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn only_direct_collect_commands_are_controls() {
+    for verb in ["/collect", "/collect@test_bot", "/send", "/cancel"] {
+        let mut u = json!({"message":{"chat":{"type":"group","id":-9},"message_id":21,"date":100,"from":{"id":7,"is_bot":false},"text":verb}});
+        assert!(matches!(decode(&u), Some(Event::Control(_))));
+        u["message"]["forward_origin"] = json!({"type":"hidden_user"});
+        assert!(decode(&u).is_none());
+    }
+}

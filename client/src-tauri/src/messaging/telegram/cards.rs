@@ -1,0 +1,104 @@
+//! Inline keyboards act on the bot's own progress message. The opaque ticket
+//! alone never conveys authority to another participant, group or topic.
+use super::*;
+use crate::messaging::collect::{Action, Card, Control};
+
+pub(super) fn callback(query: &Value) -> Option<Event> {
+    let message = &query["message"];
+    let bot = &message["from"];
+    if bot["is_bot"] != true || query["from"]["is_bot"] != false {
+        return None;
+    }
+    let group = message["chat"]["id"].as_i64().filter(|v| *v < 0)?;
+    let chat = if message["is_topic_message"] == true {
+        Address::Topic {
+            group,
+            thread: message["message_thread_id"].as_i64().filter(|v| *v > 1)?,
+        }
+    } else {
+        Address::Group(group)
+    };
+    let (ticket, verb) = query["data"]
+        .as_str()?
+        .strip_prefix("z1:")?
+        .split_once(':')?;
+    if ticket.len() != 32 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(Event::Control(Control {
+        chat,
+        date: 0,
+        actor: query["from"]["id"].as_i64().filter(|v| *v > 0)?,
+        message: message["message_id"].as_i64()?,
+        action: match verb {
+            "send" => Action::Send,
+            "hold" => Action::Hold,
+            "cancel" => Action::Cancel,
+            "retry" => Action::Retry,
+            _ => return None,
+        },
+        callback: Some((
+            query["id"].as_str()?.to_owned(),
+            ticket.into(),
+            bot["id"].as_i64()?,
+        )),
+        bot: None,
+    }))
+}
+
+pub(super) fn command(m: &Value, chat: Address, actor: i64) -> Option<Event> {
+    let cmd = m["text"].as_str()?.trim();
+    let (verb, bot) = cmd
+        .split_once('@')
+        .map_or((cmd, None), |(v, b)| (v, Some(b.to_owned())));
+    let action = match verb {
+        "/collect" => Action::Hold,
+        "/send" => Action::Send,
+        "/cancel" => Action::Cancel,
+        _ => return None,
+    };
+    Some(Event::Control(Control {
+        chat,
+        actor,
+        date: m["date"].as_i64()?,
+        message: m["message_id"].as_i64()?,
+        action,
+        callback: None,
+        bot,
+    }))
+}
+
+impl Telegram {
+    pub(super) fn write_card(
+        &self,
+        chat: Address,
+        id: Option<i64>,
+        card: &Card,
+    ) -> std::result::Result<i64, PostFailure> {
+        let keyboard = card
+            .buttons
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(label, data)| json!({"text":label,"callback_data":data}))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut body = json!({"chat_id":chat.group(),"text":card.text,"reply_markup":{"inline_keyboard":keyboard}});
+        if let Some(id) = id {
+            body["message_id"] = json!(id);
+            self.request("editMessageText", body)?;
+            return Ok(id);
+        }
+        if let Some(message) = card.reply_to {
+            body["reply_parameters"] =
+                json!({"message_id":message,"allow_sending_without_reply":true});
+        }
+        body["disable_notification"] = json!(true);
+        let sent = self.request("sendMessage", address(chat, body))?;
+        sent["message_id"]
+            .as_i64()
+            .filter(|id| *id > 0 && sent["chat"]["id"] == chat.group())
+            .ok_or(PostFailure::Unknown(UNAVAILABLE))
+    }
+}

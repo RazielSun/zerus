@@ -43,6 +43,10 @@ pub(super) struct Reservation {
     run: String,
 }
 
+pub(super) fn same_run(note: &Note, run: &str) -> bool {
+    note.reservation.as_ref().is_some_and(|r| r.run == run)
+}
+
 pub(super) enum Step {
     Waiting,
     Ready(String),
@@ -93,6 +97,7 @@ pub(super) fn recognizer(host: Host, id: Identity, run: String) -> Recognize {
 // while this binding's head waits for its own result.
 pub(super) struct Job {
     binding: String,
+    pub batch: Option<String>,
     request: String,
     result: mpsc::Receiver<Result<String>>,
     cancelled: Arc<AtomicBool>,
@@ -106,7 +111,7 @@ impl Drop for Job {
 
 impl Job {
     pub(super) fn matches(&self, link: &Binding) -> bool {
-        !link.paused && self.binding == link.key && !link.inbox.is_empty()
+        !link.paused && self.binding == link.key && link.inbox.iter().any(|p| p.batch == self.batch)
     }
 }
 
@@ -114,11 +119,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     pub(super) fn voice_step(
         &mut self,
         i: usize,
+        index: usize,
         run: &str,
         key: &inbox::Key,
         mut note: Note,
     ) -> Result<Step> {
         let link = &self.store.links[i];
+        let batch = link.inbox[index].batch.clone();
+        if self
+            .voice_job
+            .as_ref()
+            .is_some_and(|job| !job.matches(link) || job.batch != batch)
+        {
+            return Ok(Step::Waiting);
+        }
         let Some(expected) = &note.consent else {
             return Ok(Step::Refused(OFF));
         };
@@ -192,7 +206,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             let Ok(saved) = key.seal_voice(&note) else {
                 return Ok(Step::Refused(UNSAFE));
             };
-            self.store.links[i].inbox[0] = saved;
+            self.store.links[i].inbox[index] = saved;
             self.persist()?;
             return Ok(Step::Ready(access::attributed(&note.header, note.text)));
         }
@@ -209,7 +223,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     self.api
                         .as_ref()
                         .ok_or(LOCKED)?
-                        .voice_download(file.clone()),
+                        .deferred_download(file.clone()),
                 );
                 note.reservation = Some(Reservation {
                     request: request.clone(),
@@ -218,7 +232,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 // prepare() already verified this run, including any resume.
                 // Keep subsequent polling on the cheap catalog check.
                 self.store.links[i].id.selection.run = run.to_owned();
-                self.store.links[i].inbox[0] = key.seal_voice(&note)?;
+                self.store.links[i].inbox[index] = key.seal_voice(&note)?;
                 self.persist()?;
                 request
             }
@@ -229,6 +243,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let cancelled = Arc::<AtomicBool>::default();
         let job = Job {
             binding,
+            batch,
             request: request.clone(),
             result,
             cancelled: cancelled.clone(),

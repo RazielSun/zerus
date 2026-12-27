@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
-import type { ChatForum, ChatSpeechProvider } from "../../../bridge";
+import type { ChatForum, ChatSpeechProvider, CollectionDelay } from "../../../bridge";
 import { telegram } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { automaticFor, createChatView } from "../../../store/externalChat";
@@ -107,6 +107,7 @@ function ConnectedBot(props: { chat: Chat }) {
         </Show>
       </Show>
       <Show when={!confirming() && !view()?.pending}>
+        <Forwarding chat={props.chat} />
         <VoiceNotes chat={props.chat} />
       </Show>
     </Group>
@@ -116,6 +117,30 @@ function ConnectedBot(props: { chat: Chat }) {
       </Show>
     </Show>
   </>;
+}
+
+function Forwarding(props: { chat: Chat }) {
+  const { busy, run, view } = props.chat;
+  const delay = () => view()?.collection_delay ?? "ten";
+  return <section class="tg-voice">
+    <div class="tg-line">
+      <div class="tg-copy">
+        <h3><Icon name="clock" size={17} />{tr("Collect forwards")}</h3>
+        <p>{delay() === "manual"
+          ? tr("Forwards and photos wait for Send now. Other messages are sent immediately unless a collection is open.")
+          : tr("Forwards and albums form one message. Each addition restarts the timer. A single photo waits 3 seconds.")}</p>
+        <p>{tr("Tap Add more in Telegram to pause the timer or use /collect to start a collection.")}</p>
+      </div>
+      <Dropdown aria-label={tr("Send collected messages")} value={delay()} disabled={busy()}
+        options={[
+          { value: "five", label: tr("After 5 seconds") },
+          { value: "ten", label: tr("After 10 seconds") },
+          { value: "thirty", label: tr("After 30 seconds") },
+          { value: "manual", label: tr("Only on confirmation") },
+        ]}
+        onChange={value => run({ op: "collection_delay", key: view()!.account!, delay: value as CollectionDelay })} />
+    </div>
+  </section>;
 }
 
 function VoiceNotes(props: { chat: Chat }) {
