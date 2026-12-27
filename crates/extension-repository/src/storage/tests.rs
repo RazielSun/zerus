@@ -10,6 +10,9 @@ fn sandbox() -> tempfile::TempDir {
 
 #[test]
 fn details_compare_a_private_descriptor_without_connecting_or_enrolling() {
+    // Public Ed25519 verification material for the descriptor round trip.
+    const PUBLISHER_PUBLIC_HEX: &str =
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
     let home = sandbox();
     let store = home.path().join("store");
     let lab = home.path().join(".zerus-extension-lab");
@@ -25,10 +28,9 @@ fn details_compare_a_private_descriptor_without_connecting_or_enrolling() {
     fs::create_dir(&lab).unwrap();
     fs::set_permissions(&lab, fs::Permissions::from_mode(0o700)).unwrap();
     let path = lab.join("connection.json");
-    let key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
     let descriptor = |bootstrap: &str, port: u16| {
         let bytes = serde_json::to_vec(&serde_json::json!({
-            "schema": 1, "port": port, "bootstrap": bootstrap, "publisherKey": key
+            "schema": 1, "port": port, "bootstrap": bootstrap, "publisherKey": PUBLISHER_PUBLIC_HEX
         }))
         .unwrap();
         fs::write(&path, &bytes).unwrap();
@@ -52,7 +54,7 @@ fn details_compare_a_private_descriptor_without_connecting_or_enrolling() {
     let current = details().unwrap();
     assert_eq!(current.port, Some(1246));
     assert_eq!(current.matches, Some(true));
-    assert_eq!(current.publisher_key.as_deref(), Some(key));
+    assert_eq!(current.publisher_key.as_deref(), Some(PUBLISHER_PUBLIC_HEX));
     assert!(current.checked.is_none());
     descriptor("1235", 1246);
     let other = details().unwrap();
