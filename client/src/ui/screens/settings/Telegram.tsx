@@ -196,9 +196,9 @@ function ProgressRules(props: { chat: Chat }) {
 
 function BadgeLegend() {
   const groups = [
-    ["global", trNoop("Shared group"), trNoop("For all projects")],
-    ["project", trNoop("Project group"), trNoop("For one project")],
-    ["session", trNoop("Session group"), trNoop("Only for this session")],
+    ["global", () => tr("Shared group"), () => tr("For all projects")],
+    ["project", () => tr("Project group"), () => tr("For one project")],
+    ["session", () => tr("Session group"), () => tr("Only for this session")],
   ] as const;
   return <>
     <Group class="tg-legend" title={trNoop("Card icons")}
@@ -207,7 +207,7 @@ function BadgeLegend() {
         <For each={groups}>{([scope, label, meaning]) =>
           <div class="tg-line">
             <span class="chat-badge" data-scope={scope}>{telegram.badge()}</span>
-            <div class="tg-copy"><strong>{tr(label)}</strong><p>{tr(meaning)}</p></div>
+            <div class="tg-copy"><strong>{label()}</strong><p>{meaning()}</p></div>
           </div>}
         </For>
       </div>
