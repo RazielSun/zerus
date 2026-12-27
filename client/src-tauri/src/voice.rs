@@ -278,6 +278,7 @@ fn apply_input(
     open.driver.input(Input::Update {
         target,
         input_visible: open.visible,
+        publish_view: matches!(input, VoiceInput::Update { .. }),
         preferences: Preferences {
             video_mode: settings.0.flag("speech/video_mode"),
             preview_before_send: settings.0.flag("speech/preview_before_send"),

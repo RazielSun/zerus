@@ -4,6 +4,7 @@ import { mediaPlayback } from "./mediaPlayback";
 
 const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const context = { handle: 1, key: "peer\ncodex/sample-project/review", visible: true };
+const stale = "The voice composer is not current.";
 const shown = (extra: Partial<VoiceShown> = {}) => ({ key: context.key, id: "recording-1", state: "preview", ...extra } as VoiceShown);
 function setup() {
   let receive!: (event: VoiceOut) => void, frame!: (bytes: Uint8Array) => void;
@@ -16,6 +17,87 @@ function setup() {
 }
 
 describe("the main session's voice driver", () => {
+  it("prioritizes the latest composer when the old selection fails during a switch", async () => {
+    const a = setup();
+    let reject!: (reason: string) => void;
+    vi.mocked(a.port.input).mockImplementationOnce(() => new Promise((_, no) => { reject=no; }));
+    a.store.follow(context); await tick();
+    a.store.follow({...context, key:"intermediate", handle:2});
+    const latest = {...context, key:"current", handle:3};
+    a.store.follow(latest);
+    reject(stale); await tick();
+    expect(vi.mocked(a.port.input).mock.calls.map(([,handle])=>handle)).toEqual([1,3]);
+    expect(a.store.error()).toBe("");
+    a.out({kind:"shown", shown:shown({key:latest.key, voice_enabled:true})});
+    a.out({kind:"shown", shown:shown({key:context.key, voice_enabled:false})});
+    expect(a.store.shown()?.voice_enabled).toBe(true);
+    await a.store.close();
+  });
+
+  it("rebinds an unchanged existing session and clears a transient error without user input", async () => {
+    vi.useFakeTimers();
+    try {
+      const a = setup();
+      vi.mocked(a.port.input).mockRejectedValueOnce(stale).mockRejectedValueOnce(new Error(stale));
+      a.store.follow(context); await tick();
+      expect(a.store.error()).toBe("Waiting for the session…");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(vi.mocked(a.port.input).mock.calls.map(([,handle,c])=>[handle,c.kind]))
+        .toEqual([[1,"update"],[1,"update"],[1,"update"]]);
+      expect(a.store.error()).toBe("");
+      expect(a.port.notice).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(a.port.input).toHaveBeenCalledTimes(3);
+      await a.store.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("bounds reconnect attempts, then accepts a fresh identical snapshot", async () => {
+    vi.useFakeTimers();
+    try {
+      const a = setup();
+      vi.mocked(a.port.input).mockRejectedValue(stale);
+      a.store.follow(context); await tick();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(a.port.input).toHaveBeenCalledTimes(6);
+      vi.mocked(a.port.input).mockResolvedValue(undefined);
+      a.store.follow({...context}); await tick();
+      expect(a.port.input).toHaveBeenCalledTimes(7);
+      expect(a.store.error()).toBe("");
+      await a.store.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels delayed updates on a new handle, a hidden view or close", async () => {
+    vi.useFakeTimers();
+    try {
+      const a = setup();
+      vi.mocked(a.port.input).mockRejectedValue(stale);
+      a.store.follow(context); await tick();
+      a.store.follow({...context, handle:2, visible:false}); await tick();
+      await vi.advanceTimersByTimeAsync(6000);
+      a.store.follow({...context, handle:2}); await tick();
+      await a.store.close();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(vi.mocked(a.port.input).mock.calls.map(([,handle])=>handle)).toEqual([1,2,2]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("refreshes only the binding after a stale action and surfaces unrelated errors", async () => {
+    const a = setup();
+    a.store.follow(context); await tick();
+    vi.mocked(a.port.input).mockRejectedValueOnce(stale);
+    await a.store.input({kind:"send"}); await tick();
+    expect(vi.mocked(a.port.input).mock.calls.map(([, , command]) => command.kind)).toEqual(["update","send","update"]);
+    expect(a.port.notice).toHaveBeenCalledExactlyOnceWith("The session changed before Zerus could apply the voice action.");
+    vi.mocked(a.port.input).mockRejectedValueOnce("Voice driver unavailable");
+    a.store.follow({...context, revision:"new"}); await tick();
+    expect(a.store.error()).toBe("Voice driver unavailable");
+    a.store.follow({...context, revision:"newer"}); await tick();
+    expect(a.store.error()).toBe("");
+    await a.store.close();
+  });
+
   it("expires exactly once, three seconds after the first view of this attempt", async () => {
     vi.useFakeTimers();
     try {

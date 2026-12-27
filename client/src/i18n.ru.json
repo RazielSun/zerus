@@ -6799,6 +6799,7 @@
   "The service recorded whether member data could be read": "Служба записала, удалось ли прочитать данные участников",
   "The service starts the next time you sign in to Windows. Save your work before signing out.": "Служба запустится при следующем входе в Windows. Перед выходом сохраните работу.",
   "The session ID is on the clipboard": "ID сессии скопирован в буфер обмена",
+  "The session changed before Zerus could apply the voice action.": "Сессия сменилась. Действие с записью отменено.",
   "The session changed. Open its actions again.": "Сессия изменилась. Откройте её действия снова.",
   "The session changed. Refresh it and try again.": "Сессия изменилась. Обновите её и попробуйте снова.",
   "The session folder is unknown": "Папка сессии неизвестна",
