@@ -119,7 +119,8 @@ pub fn run_limited(
 }
 
 /// One bounded exchange with an explicitly chosen external program. Only
-/// the listed environment is visible. Truncated or incomplete replies are
+/// the listed environment is visible. Linux and macOS also restrict the
+/// inherited descriptors to stdio. Truncated or incomplete replies are
 /// failures, even if a prefix could parse as a valid receipt.
 pub fn run_isolated_limited(
     program: &Path,
@@ -143,6 +144,8 @@ pub fn run_isolated_limited(
                 {
                     command.current_dir(parent);
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                custody::stdio_only(command)?;
                 spawn_helper(command, input)
             })),
             ..Pipes::default()

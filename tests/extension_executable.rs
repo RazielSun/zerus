@@ -241,6 +241,44 @@ fn budget_traps_and_invalid_outputs_never_produce_a_metric() {
 }
 
 #[test]
+fn a_desktop_handle_cannot_reach_the_worker_or_block_a_metric() {
+    use std::os::fd::AsRawFd;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let handle = fs::File::open(dir).unwrap();
+    let fd = handle.as_raw_fd();
+    assert!(fd > 2);
+    let binary = module("", "i32.const 6000");
+    fs::write(dir.join("bin"), &binary).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&binary));
+    let mut command = cmd(dir);
+    command.args([
+        "bin",
+        "--sha256",
+        &digest,
+        "--grant",
+        TEAM,
+        "--accepted",
+        "3",
+        "--remaining",
+        "2",
+    ]);
+    // SAFETY: simulate a toolkit handle only in the disposable CLI child.
+    // The real worker rejects any extra handle before parsing the module.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert_eq!(result(command.output().unwrap(), true)["basisPoints"], 6000);
+    assert!(handle.metadata().unwrap().is_dir());
+}
+
+#[test]
 fn refuses_a_parent_that_cannot_reap_its_worker() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

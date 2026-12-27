@@ -54,7 +54,10 @@ impl InheritedLock {
         // CLOEXEC, rather than close(), preserves Rust's exec-error pipe until
         // exec succeeds, so an exec failure still reaches Command::spawn.
         unsafe {
-            command.pre_exec(move || whitelist(lock.as_raw_fd(), end));
+            command.pre_exec(move || {
+                mark_non_stdio(end)?;
+                set_cloexec(lock.as_raw_fd(), false)
+            });
         }
         Ok(())
     }
@@ -139,7 +142,19 @@ fn highest_descriptor() -> io::Result<i32> {
     Ok(highest)
 }
 
-fn whitelist(keep: RawFd, end: i32) -> io::Result<()> {
+/// Isolated exchanges have no lock or capability to pass through exec.
+/// A GUI may own inheritable toolkit handles even when its environment is empty.
+pub(super) fn stdio_only(command: &mut Command) -> io::Result<()> {
+    let end = descriptor_bound()?;
+    // SAFETY: mark only the forked child's descriptors, using the same
+    // async-signal-safe operations as InheritedLock. Preserve spawn errors.
+    unsafe {
+        command.pre_exec(move || mark_non_stdio(end));
+    }
+    Ok(())
+}
+
+fn mark_non_stdio(end: i32) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if unsafe {
         libc::syscall(
@@ -150,12 +165,12 @@ fn whitelist(keep: RawFd, end: i32) -> io::Result<()> {
         )
     } == 0
     {
-        return set_cloexec(keep, false);
+        return Ok(());
     }
-    whitelist_fallback(keep, end)
+    mark_non_stdio_fallback(end)
 }
 
-fn whitelist_fallback(keep: RawFd, end: i32) -> io::Result<()> {
+fn mark_non_stdio_fallback(end: i32) -> io::Result<()> {
     // macOS and older Linux kernels: bounded, allocation-free fcntl loop.
     for fd in 3..end {
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -170,7 +185,7 @@ fn whitelist_fallback(keep: RawFd, end: i32) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
-    set_cloexec(keep, false)
+    Ok(())
 }
 
 fn set_cloexec(fd: RawFd, enabled: bool) -> io::Result<()> {
@@ -217,7 +232,8 @@ mod tests {
         let install = |command: &mut Command| unsafe {
             command.pre_exec(move || {
                 set_cloexec(other, false)?;
-                whitelist_fallback(keep, end)
+                mark_non_stdio_fallback(end)?;
+                set_cloexec(keep, false)
             });
         };
         let mut command = Command::new("python3");
