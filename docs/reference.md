@@ -2774,7 +2774,7 @@ leave this switch unchanged.
 
 #### Bot profile and private messages
 
-When you confirm a dedicated bot, Zerus sets the public photo, profile
+When you confirm a dedicated bot, Zerus sets the **Shadow** photo, profile
 summary, welcome description and command menus in English and Russian. It
 keeps the name and username you chose. For a bot connected before this
 feature, Zerus first checks the photo, descriptions and menus. If it finds
@@ -2782,7 +2782,9 @@ custom content or cannot verify that these fields are empty, it leaves
 the profile alone.
 
 Use **Settings → Integrations → Telegram → Bot profile → Sync profile…**
-to choose a photo. Confirm **Sync profile** to replace the public
+to choose a photo. The first ten choices include **Shadow**, the default
+for new bots. **More photos** shows earlier designs. An existing selection
+stays selected across upgrades. Confirm **Sync profile** to replace the public
 photo, descriptions and menus. This keeps groups and access rules intact.
 Zerus leaves later edits in Telegram alone. An interrupted sync can leave
 some fields updated. Check Telegram before starting another sync.

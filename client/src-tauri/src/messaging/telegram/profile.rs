@@ -150,6 +150,16 @@ fn field_request(index: usize, write: bool) -> (&'static str, Value) {
 
 fn artifact(avatar: Avatar) -> &'static [u8] {
     match avatar {
+        Avatar::Original => include_bytes!("avatars/original.jpg"),
+        Avatar::Carapace => include_bytes!("avatars/carapace.jpg"),
+        Avatar::Watcher => include_bytes!("avatars/watcher.jpg"),
+        Avatar::Shadow => include_bytes!("avatars/shadow.jpg"),
+        Avatar::HoodArmor => include_bytes!("avatars/hood_armor.jpg"),
+        Avatar::Larva => include_bytes!("avatars/larva.jpg"),
+        Avatar::Squint => include_bytes!("avatars/squint.jpg"),
+        Avatar::Ambush => include_bytes!("avatars/ambush.jpg"),
+        Avatar::Crest => include_bytes!("avatars/crest.jpg"),
+        Avatar::Sting => include_bytes!("avatars/sting.jpg"),
         Avatar::Mark => include_bytes!("avatars/mark.jpg"),
         Avatar::Chat => include_bytes!("avatars/chat.jpg"),
         Avatar::Pilot => include_bytes!("avatars/pilot.jpg"),
@@ -310,7 +320,18 @@ mod tests {
 
     #[test]
     fn all_profile_assets_and_localizations_fit_telegram() {
+        assert_eq!(Avatar::default(), Avatar::Shadow);
         for avatar in [
+            Avatar::Original,
+            Avatar::Carapace,
+            Avatar::Watcher,
+            Avatar::Shadow,
+            Avatar::HoodArmor,
+            Avatar::Larva,
+            Avatar::Squint,
+            Avatar::Ambush,
+            Avatar::Crest,
+            Avatar::Sting,
             Avatar::Mark,
             Avatar::Chat,
             Avatar::Pilot,
@@ -336,9 +357,11 @@ mod tests {
             assert_eq!((image.width(), image.height()), (640, 640));
             let id = serde_json::to_value(avatar).unwrap();
             let id = id.as_str().unwrap();
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let file = dir.join(format!("src/messaging/telegram/avatars/{id}.jpg"));
+            assert_eq!(std::fs::read(file).unwrap().as_slice(), bytes);
             for size in [36, 64, 72, 128] {
-                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("../public/telegram/{id}-{size}.webp"));
+                let path = dir.join(format!("../public/telegram/{id}-{size}.webp"));
                 assert_eq!(image::image_dimensions(path).unwrap(), (size, size));
             }
         }

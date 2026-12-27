@@ -1340,7 +1340,9 @@ export type ChatAccess = {
   ticket: string | null; candidate: ChatPerson | null;
 };
 export type CollectionDelay = "five" | "ten" | "thirty" | "manual";
-export type BotAvatar = "mark" | "chat" | "pilot" | "jade" | "orbit"
+export type BotAvatar = "original" | "carapace" | "watcher" | "shadow" | "hood_armor"
+  | "larva" | "squint" | "ambush" | "crest" | "sting"
+  | "mark" | "chat" | "pilot" | "jade" | "orbit"
   | "frost" | "chitin" | "prism" | "flame" | "platinum"
   | "fold" | "buddy" | "flight" | "prompt" | "swift";
 export type ChatCommand =

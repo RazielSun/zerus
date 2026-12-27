@@ -5,7 +5,17 @@ use super::*;
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Avatar {
+    Original,
+    Carapace,
+    Watcher,
     #[default]
+    Shadow,
+    HoodArmor,
+    Larva,
+    Squint,
+    Ambush,
+    Crest,
+    Sting,
     Mark,
     Chat,
     Pilot,

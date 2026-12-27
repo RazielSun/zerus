@@ -142,9 +142,25 @@ function AvatarPhoto(props: { avatar: BotAvatar; size: 36 | 64 }) {
 function BotProfile(props: { chat: Chat }) {
   const { view, busy, run } = props.chat;
   const [choice, setChoice] = createSignal<BotAvatar>();
+  const [expanded, setExpanded] = createSignal(false);
   const profile = () => view()?.profile;
   const syncing = () => profile()?.status === "syncing";
+  const defaultPhoto = "shadow";
+  // Custom profiles have no selected Zerus photo. Older builds saved a placeholder.
+  const savedPhoto = () => profile()?.status === "custom" ? undefined : profile()?.avatar;
   const options = [
+    ["original", () => tr("Original")],
+    ["carapace", () => tr("Carapace")],
+    ["watcher", () => tr("Watcher")],
+    ["shadow", () => tr("Shadow")],
+    ["hood_armor", () => tr("Chitin")],
+    ["larva", () => tr("Larva")],
+    ["squint", () => tr("Squint")],
+    ["ambush", () => tr("Ambush")],
+    ["crest", () => tr("Crest")],
+    ["sting", () => tr("Sting")],
+  ] as const;
+  const more = [
     ["frost", () => tr("Frost")],
     ["chitin", () => tr("Emerald")],
     ["prism", () => tr("Amethyst")],
@@ -164,7 +180,14 @@ function BotProfile(props: { chat: Chat }) {
     ["prompt", () => tr("Terminal chat")],
     ["swift", () => tr("Swift bird")],
   ] as const;
-  const photos = createMemo(() => [...options, ...previous.filter(([id]) => id === profile()?.avatar)]);
+  const earlier = createMemo(() => [...more, ...previous.filter(([id]) => id === savedPhoto())]);
+  const photos = createMemo(() => expanded() ? [...options, ...earlier()] : options);
+  const compact = createMemo(() => earlier().find(([id]) => id === choice())
+    ?? earlier().find(([id]) => id === savedPhoto()));
+  function choosePhoto() {
+    setExpanded(false);
+    setChoice(savedPhoto() ?? defaultPhoto);
+  }
   function apply() {
     const avatar = choice();
     if (!avatar || syncing() || busy()) return;
@@ -185,7 +208,7 @@ function BotProfile(props: { chat: Chat }) {
         </p>
       </div>
       <Show when={!choice()}>
-        <button class="btn" disabled={busy() || syncing()} onClick={() => setChoice(profile()?.avatar ?? "mark")}>
+        <button class="btn" disabled={busy() || syncing()} onClick={choosePhoto}>
           <Icon name="refresh-cw" size={14} />{tr("Sync profile…")}
         </button>
       </Show>
@@ -193,10 +216,20 @@ function BotProfile(props: { chat: Chat }) {
     <Show when={choice()}>
       <div class="tg-avatar-list" role="group" aria-label={tr("Choose a bot photo")}>
         <For each={photos()}>{([id, label]) =>
-          <button type="button" aria-pressed={choice() === id} disabled={busy() || syncing()} onClick={() => setChoice(id)}>
+          <button type="button" aria-pressed={choice() === id} title={id === defaultPhoto ? tr("Default") : undefined}
+            disabled={busy() || syncing()} onClick={() => setChoice(id)}>
             <AvatarPhoto avatar={id} size={64} />{label()}
           </button>}
         </For>
+      </div>
+      <div class="tg-photo-tools">
+        <Show when={!expanded() && compact()} keyed>{([id, label]) =>
+          <button type="button" class="tg-earlier-photo" aria-pressed={choice() === id} disabled={busy() || syncing()}
+            onClick={() => setChoice(id)}><AvatarPhoto avatar={id} size={36} />{label()}</button>}
+        </Show>
+        <button type="button" class="btn ghost" aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
+          {expanded() ? tr("Show less") : tr("More photos")}<Icon name="chevron-down" size={14} />
+        </button>
       </div>
       <p>{tr("This replaces the public photo, descriptions and command menus for @%1. The bot’s name, username and access rules stay unchanged.", view()?.bot?.name ?? "")}</p>
       <Actions>

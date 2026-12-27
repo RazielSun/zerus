@@ -3034,7 +3034,8 @@ fn private_start_works_before_the_first_link_and_does_not_repeat_after_restart()
 fn profile_uploads_are_reserved_once_and_failure_does_not_disconnect_the_bot() {
     use profile::{Avatar, Status, Step};
     let (_temp, mut w) = fixture();
-    w.begin_profile(Avatar::Jade).unwrap();
+    w.begin_profile(Avatar::default()).unwrap();
+    assert_eq!(load(&w.file).profile.unwrap().avatar, Avatar::Shadow);
     assert_eq!(load(&w.file).profile.unwrap().status, Status::Incomplete);
     assert_eq!(w.profile_view().unwrap().status, Status::Syncing);
     w.api.as_ref().unwrap().no_network.set(true);

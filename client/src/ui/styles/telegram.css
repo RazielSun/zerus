@@ -18,14 +18,17 @@
     font-size: var(--fs-sm); color: var(--z-color-muted); padding: 10px 3px; border-radius: var(--z-radius-lg);
     border: 1px solid transparent; }
   .tg-avatar-list img { max-width: 100%; height: auto; }
-  .tg-avatar-list button:hover { background: var(--z-color-hover); }
-  .tg-avatar-list button[aria-pressed="true"] { color: var(--z-color-accent); border-color: currentColor;
+  .tg-photo-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+  .tg-earlier-photo { display: flex; align-items: center; gap: 8px; padding: 3px 12px 3px 4px;
+    color: var(--z-color-muted); border: 1px solid transparent; border-radius: var(--z-radius-lg); font-size: var(--fs-sm); }
+  .tg-avatar-list button:hover, .tg-earlier-photo:hover { background: var(--z-color-hover); }
+  .tg-avatar-list button[aria-pressed="true"], .tg-earlier-photo[aria-pressed="true"] { color: var(--z-color-accent); border-color: currentColor;
     background: color-mix(in srgb, currentColor 8%, transparent); }
   @container telegram (width < 480px) { .tg-avatar-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   .tg-bot .tg-copy { gap: 2px; }
   .tg-status { gap: 4px; font-size: var(--fs-sm); color: var(--z-color-muted); }
   .tg-status svg { color: var(--z-color-status-ready); }
-  .tg-bot [aria-expanded="true"] svg { transform: rotate(180deg); }
+  .tg-bot [aria-expanded="true"] svg, .tg-photo-tools [aria-expanded="true"] svg { transform: rotate(180deg); }
   .tg-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
   .tg-setup h3, .tg-setup strong { font-size: var(--fs-md); font-weight: 600; }
   .tg-setup h3 svg { color: var(--z-color-muted); }
