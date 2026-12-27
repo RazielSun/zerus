@@ -504,6 +504,49 @@ def elapsed_ms(report, previous):
             for k, v in report.get("timing_us", {}).items()}
 
 
+def walk_work(path, begin, end, settled):
+    """Separate sample work from all replacements through the final barrier."""
+    sample = dict(admitted=0, timeouts=0, refused=0, admission_retries=0,
+                  pages=0, rows=0, final_pages=0, validated=0)
+    replacements = None
+    origin = None
+    with path.open("rb") as stream:
+        while stream.tell() < settled:
+            offset = stream.tell()
+            line = stream.readline(min(settled - offset, 65536))
+            if not line.endswith(b"\n"):
+                raise RuntimeError("Incomplete Watch profile record")
+            delta = {}
+            if line.startswith(b"ZERUS_WATCH_WALK="):
+                entry = json.loads(line.split(b"=", 1)[1])
+                if entry["stage"] == "start":
+                    key = {"admitted": "admitted", "timeout": "timeouts", "refused": "refused"}[entry["outcome"]]
+                    delta[key] = 1
+                    delta["admission_retries"] = entry["start_wait_count"]
+                    if origin is not None:
+                        # Leave one probe interval on either side of the safety timer.
+                        elapsed = entry["start_ms"] - origin
+                        window = 0 if elapsed < 295000 else 1 if elapsed < 305000 else 2
+                        replacements["starts_by_window"][window] += 1
+                elif entry["stage"] == "finish" and entry["outcome"] == "validated":
+                    if origin is None:
+                        origin = entry["finish_ms"]
+                        replacements = dict.fromkeys(sample, 0)
+                        replacements["starts_by_window"] = [0, 0, 0]
+                        continue
+                    delta["validated"] = 1
+            elif line.startswith(b"watch-page rows="):
+                delta["pages"] = 1
+                delta["rows"] = int(line.split(b" ", 2)[1].split(b"=")[1])
+                delta["final_pages"] = line.rstrip().endswith(b" next=false")
+            for key, value in delta.items():
+                if begin <= offset < end:
+                    sample[key] += value
+                if replacements is not None:
+                    replacements[key] += value
+    return sample, replacements
+
+
 def binding_file(state, name, binding):
     """Look up one synthetic binding without enumerating the saved catalog."""
     leaf = hashlib.sha256(name.encode()).hexdigest() + ".json"
@@ -688,6 +731,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         samples = []
         baseline = index_position(fixture, runs, "idle", accounting)
         before = previous = watch.listing_counters(1)
+        profile_start = watch.counter_end
         if args.paused_burst:
             return paused_burst(args, fixture, runs, watch, keys, baseline, before, drain)
         if calls is not None:
@@ -859,6 +903,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
             stamps = {run_id: binding_stamp(path.stat()) for path, run_id in paths}
         index = advances(fixture, runs, activity, baseline, accounting, stamps)
         report = watch.listing_counters(2, check_catalog=count_late if args.journal else None)
+        profile_end = watch.counter_end
         if peers:
             deadline = time.monotonic() + 30
             while "busy" in peers.values():
@@ -885,9 +930,11 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                     raise RuntimeError("Watch did not observe the requested retention gap")
             if "quiet_polls" in final:
                 cpu["after_quiet_polls"] = final["quiet_polls"] - counters["quiet_polls"]
+        work, replacements = walk_work(watch.stderr, profile_start, profile_end, watch.counter_end) if args.stages else (None, None)
         print(json.dumps(dict(platform=sys.platform, jitter=args.jitter, tool_events=args.tool_events,
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
+                              walk_work=work, replacements=replacements,
                               publishers=publishers, unrelated_writes=writes, background=load_stats,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,

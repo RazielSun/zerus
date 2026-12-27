@@ -92,21 +92,20 @@ impl WatchWalk {
         let mut result = Self::start_once(root, certificate.as_mut());
         while result.as_ref().is_err_and(publication_pending) {
             waiting_since.get_or_insert_with(Instant::now);
-            // Give short publications a quick retry, then space out opens
-            // while a cold publisher is scanning thousands of records.
+            // Both cold scans and a sustained burst of hooks can outlast
+            // this wait. Retry quickly once, then bound repeated opens
+            // without extending the admission deadline.
+            let before = Instant::now();
+            let left = until.saturating_duration_since(before);
+            if left <= Duration::from_millis(20) {
+                break;
+            }
+            std::thread::sleep(delay.min(left - Duration::from_millis(10)));
             if initial {
-                let before = Instant::now();
-                let left = until.saturating_duration_since(before);
-                if left <= Duration::from_millis(20) {
-                    break;
-                }
-                std::thread::sleep(delay.min(left - Duration::from_millis(10)));
                 slept += before.elapsed();
-                delay = (delay * 2).min(Duration::from_millis(100));
-                if Instant::now() >= until {
-                    break;
-                }
-            } else if !wait_for_publication(until) {
+            }
+            delay = (delay * 2).min(Duration::from_millis(100));
+            if Instant::now() >= until {
                 break;
             }
             #[cfg(all(test, target_os = "linux"))]

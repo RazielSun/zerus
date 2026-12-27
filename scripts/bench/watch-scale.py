@@ -91,16 +91,23 @@ def difference(before, after):
 
 
 def last_counter(path, prefix, *, cut=None):
+    return last_counter_record(path, prefix, cut=cut)[0]
+
+
+def last_counter_record(path, prefix, *, cut=None):
+    """Return a complete counter and its end offset, even if a worker is still logging."""
     with path.open("rb") as log:
         size = log.seek(0, os.SEEK_END)
         log.seek(max(0, size - (64 << 10)))
-        lines = log.read(64 << 10).split(b"\n")[:-1]
+        lines = log.read(64 << 10).split(b"\n")
+        end = log.tell() - len(lines.pop())
     for line in reversed(lines):
         if line.startswith(prefix):
             report = json.loads(line[len(prefix):])
             if cut is None or report["cut"] == cut:
-                return report
-    return None
+                return report, end
+        end -= len(line) + 1
+    return None, None
 
 
 def counter_delta(before, after):
@@ -370,7 +377,7 @@ class Watch:
         while True:
             frame = self.next(deadline)
             if frame and frame.get("t") == "pong" and frame.get("id") == barrier:
-                report = last_counter(self.stderr, b"ZERUS_WATCH_COUNTERS=")
+                report, self.counter_end = last_counter_record(self.stderr, b"ZERUS_WATCH_COUNTERS=")
                 if report is None or report["indexed"] is not True:
                     raise RuntimeError("Watch did not report indexed counters")
                 return report

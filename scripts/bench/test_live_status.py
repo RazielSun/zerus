@@ -14,6 +14,42 @@ bench = runpy.run_path(str(Path(__file__).with_name("live-status.py")))
 
 
 class LiveStatusStages(unittest.TestCase):
+    def test_profile_boundary_ignores_complete_and_partial_output_after_the_ping(self):
+        scale = runpy.run_path(str(Path(__file__).with_name("watch-scale.py")))
+        prefix = b"ZERUS_WATCH_COUNTERS="
+        first = b"x" * 70000 + b"\n" + prefix + b'{"cut":1}\n'
+        second = first + b"page\n" + prefix + b'{"cut":2}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "watch-stderr"
+            log.write_bytes(second + b"page\n" + prefix + b"{")
+            self.assertEqual(scale["last_counter_record"](log, prefix), ({"cut": 2}, len(second)))
+            self.assertEqual(scale["last_counter_record"](log, prefix, cut=1), ({"cut": 1}, len(first)))
+            self.assertIsNone(scale["last_counter"](log, prefix, cut=3))
+
+    def test_walk_work_separates_timeouts_partial_reads_and_validation(self):
+        def marker(stage, outcome, retries=0, at=0):
+            entry = dict(stage=stage, outcome=outcome, start_wait_count=retries, start_ms=at, finish_ms=at)
+            return b"ZERUS_WATCH_WALK=" + json.dumps(entry).encode() + b"\n"
+
+        page = b"watch-page rows=512 page_ms=7 total_ms=7 next=true\n"
+        initial = marker("start", "admitted") + page + marker("finish", "validated", at=5000)
+        active = (marker("start", "timeout", 6, 299999) + marker("start", "admitted", 2, 300000) + page
+                  + marker("start", "admitted", at=310000) + b"watch-page rows=20 page_ms=5 total_ms=5 next=false\n"
+                  + marker("finish", "publication_pending") + b"ZERUS_WATCH_COUNTERS={}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "watch-stderr"
+            log.write_bytes(initial + active + marker("start", "admitted", at=310001) + page
+                            + marker("finish", "validated", at=311000))
+            start, end = len(initial), len(initial + active)
+            work, replacements = bench["walk_work"](log, start, end, log.stat().st_size)
+            self.assertEqual(work,
+                             dict(admitted=2, timeouts=1, refused=0, admission_retries=8,
+                                  pages=2, rows=532, final_pages=1, validated=0))
+            self.assertEqual(replacements, dict(work, admitted=3, pages=3, rows=1044,
+                                                validated=1, starts_by_window=[1, 1, 2]))
+            with self.assertRaises(RuntimeError):
+                bench["walk_work"](log, start, end, log.stat().st_size - 1)
+
     def test_state_contention_starts_after_the_journal_and_ends_before_stop(self):
         transitions = bench["transitions"]
         args = mock.Mock(events=2, tool_events=True, tool_exits=False, jitter=False,
