@@ -3023,7 +3023,12 @@ New links, including automatic topics, inherit by default. Existing links
 start at their next successful sync after a default is enabled. Earlier
 updates are skipped and final replies are unaffected.
 
-**Progress in groups** defaults to **No new messages**. When you send
+**Progress in groups** defaults to **Separate messages**. Each step stays
+in group history. Telegram delivers these messages without sound but can
+still show a banner. The setting applies to all groups on this computer
+and leaves the project and session rules for enabling progress intact.
+
+Choose **No new messages** to avoid progress banners. When you send
 a prompt from Zerus, the bot appends the latest progress to its copy of
 that prompt or to the first attachment caption. Each change edits the same
 message. After sending the final answer the bot tries to restore the
@@ -3032,11 +3037,6 @@ the connected desktop. A restart, disconnect or failed edit can leave the
 last preview visible. If there is no editable prompt, including when you
 write directly in Telegram, the bot uses only the typing indicator.
 It never falls back to sending a new progress message in this mode.
-
-Choose **Separate messages** to keep each step in group history. Telegram
-delivers those messages without sound but can still show a banner.
-The group display choice applies to all groups on this computer and leaves
-the project and session rules for enabling progress intact.
 
 In private topics, a new public Activity step updates a temporary draft.
 Multiple steps in one snapshot produce only the latest preview. Telegram

@@ -246,6 +246,7 @@ function ProgressRules(props: { chat: Chat }) {
     if (props.chat.focusProgress) firstRule.scrollIntoView({ block: "center" });
   });
   const defaults = () => view()?.update_defaults;
+  const separate = () => defaults()?.separate_messages !== false;
   const ids = createMemo(() => [...new Set([
     ...(view()?.forums ?? []).flatMap(f => f.project ? [f.project] : Object.keys(f.overrides ?? {})),
     ...Object.keys(defaults()?.projects ?? {}),
@@ -285,14 +286,14 @@ function ProgressRules(props: { chat: Chat }) {
   return <Group class="tg-progress" title={trNoop("Progress updates")}
     hint={trNoop("Private topics show temporary previews. Final replies use normal notifications.")}>
     <Row label={trNoop("Progress in groups")} for="telegram-group-progress"
-      hint={defaults()?.separate_messages
+      hint={separate()
         ? tr("Each update arrives without sound. Telegram may still show a banner.")
         : tr("Zerus updates the bot’s copy of your prompt. When there’s no editable copy, you’ll only see the typing indicator.")}>
       <Dropdown id="telegram-group-progress" aria-label={tr("Progress in groups")}
-        value={defaults()?.separate_messages ? "separate" : "inline"} disabled={busy()}
+        value={separate() ? "separate" : "inline"} disabled={busy()}
         options={[
-          { value: "inline", label: tr("No new messages") },
           { value: "separate", label: tr("Separate messages") },
+          { value: "inline", label: tr("No new messages") },
         ]}
         onChange={value => run({ op: "group_progress", key: view()!.account!, separate_messages: value === "separate" })} />
     </Row>

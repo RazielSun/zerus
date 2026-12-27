@@ -322,12 +322,29 @@ struct Binding {
     progress: Option<Progress>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct UpdateDefaults {
-    #[serde(default)]
+    #[serde(default = "UpdateDefaults::separate_by_default")]
     separate_messages: bool,
     enabled: bool,
     projects: std::collections::BTreeMap<String, bool>,
+}
+
+impl UpdateDefaults {
+    // Existing groups keep their history unless the owner explicitly chooses edits.
+    fn separate_by_default() -> bool {
+        true
+    }
+}
+
+impl Default for UpdateDefaults {
+    fn default() -> Self {
+        Self {
+            separate_messages: Self::separate_by_default(),
+            enabled: false,
+            projects: Default::default(),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -428,7 +445,7 @@ impl Store {
         let separate = self
             .update_defaults
             .as_ref()
-            .is_some_and(|d| d.separate_messages);
+            .is_none_or(|d| d.separate_messages);
         for i in 0..self.links.len() {
             let (prior, rest) = self.links.split_at_mut(i);
             let link = &mut rest[0];
