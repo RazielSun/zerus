@@ -1,9 +1,9 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { tr } from "../../i18n";
+import { tr, trc } from "../../i18n";
 import type { SessionVoice } from "../../store/voice";
 
-/** A read-only clock. Moving a message in Activity cannot restart its send. */
-export function VoiceCountdown(props: { voice: SessionVoice }) {
+/** Contents of the Stop button. The clock reads the original send deadline. */
+export function VoiceCountdown(props: { voice: SessionVoice; descriptionId: string }) {
   const [seconds, setSeconds] = createSignal(3);
   const [offset, setOffset] = createSignal(0);
   createEffect(() => {
@@ -20,12 +20,12 @@ export function VoiceCountdown(props: { voice: SessionVoice }) {
     refresh();
     onCleanup(() => clearTimeout(timer));
   });
-  return <span class="vm-countdown" role="timer" aria-label={tr("Sending in %1 s", seconds())}>
-    <span class="vm-countdown-label">{tr("Sending in")}</span>
+  return <>
     <span class="vm-clock tabular" aria-hidden="true" style={{"--vm-offset":offset()+"ms"}}>
       <span class="vm-clock-half"/><span class="vm-clock-half"/>
       {seconds()}
     </span>
-    <span class="vm-countdown-label">{tr("s")}</span>
-  </span>;
+    <span>{trc("voice countdown", "Stop")}</span>
+    <span hidden id={props.descriptionId}>{tr("Sending in %1 s", seconds())}</span>
+  </>;
 }

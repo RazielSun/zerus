@@ -116,6 +116,23 @@ async function previewWith(notice: Partial<VoiceShown>) {
   return { voice, dialog, button, input, host };
 }
 
+it("keeps the video duration and puts the clickable countdown in Stop", async () => {
+  const { host, input, voice } = await previewWith({
+    state:"preview", video_preview:true, preview:"Video 0:09", countdown:17, send_enabled:false, providers:[],
+  });
+  try {
+    const panel = host.querySelector(".cmp-voice-preview")!;
+    expect(panel.querySelector(".muted")?.textContent).toBe("Video 0:09");
+    const button = panel.querySelector<HTMLButtonElement>("button.vm-countdown")!;
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toContain("Stop");
+    input.mockClear();
+    button.querySelector<HTMLElement>(".vm-clock")!.click();
+    await tick();
+    expect(input).toHaveBeenCalledExactlyOnceWith("private-owner",1,{kind:"stop",forget_send:false});
+  } finally { await voice.close(); }
+});
+
 it("opens the full notice in a Voice message dialog with Close", async () => {
   const { voice, dialog, button } = await previewWith({});
   expect(dialog.open).toBe(false);

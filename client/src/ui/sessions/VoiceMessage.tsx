@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId, onCleanup, useContext } from "solid-js";
 import { voiceDelivery } from "../../bridge";
 import { toast } from "../../store/notices";
 import { menu, now, setMenu, type MenuEntry } from "../../store/ui";
@@ -161,31 +161,37 @@ export function voiceControls(it: MediaMessage, player: Player) {
     </dialog>
   }</Show>;
   const head = () => <>
-    <Show when={shown()?.countdown == null} fallback={<Show when={driver()}>{voice => <VoiceCountdown voice={voice()}/>}</Show>}>
-    <span class="vm-state" data-state={shown()?.state ?? it.state} classList={{issue:!!status().tone, review:status().tone==="review"}}
-      role="img" aria-label={status().label} title={title()}>
-      <Icon name={status().icon} size={15}/>
-      <Show when={timing() && it.createdAt}>{start => <time class="tabular">{duration(start())}</time>}</Show>
-      <Show when={status().tone}><span class="vm-warning" role="status">{status().label}</span></Show>
-    </span>
-    </Show>
-    <Show when={shown()?.state === "preview" && shown()?.discard_enabled}>
-      <button type="button" class="icon-btn vm-trash" title={tr("Delete draft")} aria-label={tr("Delete draft")}
-        onClick={() => void driver()?.input({kind:"discard"})}><Icon name="trash" size={16}/></button>
+    <Show when={shown()?.countdown == null}>
+      <span class="vm-state" data-state={shown()?.state ?? it.state} classList={{issue:!!status().tone, review:status().tone==="review"}}
+        role="img" aria-label={status().label} title={title()}>
+        <Icon name={status().icon} size={15}/>
+        <Show when={timing() && it.createdAt}>{start => <time class="tabular">{duration(start())}</time>}</Show>
+        <Show when={status().tone}><span class="vm-warning" role="status">{status().label}</span></Show>
+      </span>
     </Show>
     <Show when={shown()?.countdown == null && (it.media === "voice" || it.error || canCancel())}>
       <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
         onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
     </Show>
+    <Show when={shown()?.state === "preview" && shown()?.discard_enabled}>
+      <button type="button" class="icon-btn vm-trash" title={tr("Delete draft")} aria-label={tr("Delete draft")}
+        onClick={() => void driver()?.input({kind:"discard"})}><Icon name="trash" size={16}/></button>
+    </Show>
   </>;
+  const countdownId = createUniqueId();
   const primary = () => <Show when={act()}>{action=>
-    <button type="button" class="btn small vm-action" classList={{primary:action()==="send" || action()==="choose"}}
+    <button type="button" class="btn small vm-action" classList={{primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
+      aria-describedby={action()==="stop" ? countdownId : undefined}
       disabled={busy() || (action()==="refresh" ? !shown()?.refresh_enabled : ["check","send","retry"].includes(action()) && !shown()?.send_enabled)}
       title={action()==="stop" ? tr("Stop sending and keep the recording") : undefined}
       onClick={e=>{ if (e.detail <= 1 || action() === "stop") click(e.currentTarget); }}>
-      <span>{action()==="stop" ? trc("voice countdown", "Stop") : action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
-        : action()==="record" ? tr("Record again") : action()==="save" ? tr("Save") : tr("Check")}</span>
-      <Icon name={action()==="stop" ? "square" : action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+      <Show when={action()==="stop" && driver()} fallback={<>
+        <span>{action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
+          : action()==="record" ? tr("Record again") : action()==="save" ? tr("Save") : tr("Check")}</span>
+        <Icon name={action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+      </>}>
+        {voice => <VoiceCountdown voice={voice()} descriptionId={countdownId}/>}
+      </Show>
     </button>
   }</Show>;
   return { driver, shown, head, primary, action:act, dialog };
