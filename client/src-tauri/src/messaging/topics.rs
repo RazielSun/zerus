@@ -41,6 +41,8 @@ pub(super) enum Scope {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Forum {
+    #[serde(default)]
+    pub access: access::ForumAccess,
     pub key: String,
     pub group: i64,
     pub title: String,
@@ -55,6 +57,9 @@ pub(super) struct Forum {
 
 #[derive(Serialize)]
 pub(super) struct ForumView {
+    access_count: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    access_projects: BTreeMap<String, usize>,
     key: String,
     title: String,
     project: Option<String>,
@@ -66,6 +71,13 @@ pub(super) struct ForumView {
 impl From<&Forum> for ForumView {
     fn from(f: &Forum) -> Self {
         Self {
+            access_count: 1 + f.access.members.len(),
+            access_projects: f
+                .access
+                .projects
+                .iter()
+                .map(|(id, members)| (id.clone(), members.len() + 1))
+                .collect(),
             key: f.key.clone(),
             title: f.title.clone(),
             project: f.project.clone(),
@@ -244,7 +256,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             // hand-edited Telegram titles when upgrading.
             let prefix = match link.chat.scope {
                 Scope::Global => {
-                    let Some(project) = self.host.legacy_project(&link.id) else {
+                    let Some((_, project)) = self.host.project(&link.id) else {
                         return Ok(false);
                     };
                     Some(project)
@@ -325,6 +337,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             .position(|f| f.project == project)
             .map(|i| self.store.forums.remove(i));
         self.store.forums.push(Forum {
+            access: Default::default(),
             key: Uuid::new_v4().to_string(),
             project,
             group,
@@ -333,6 +346,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             overrides: previous.map(|f| f.overrides).unwrap_or_default(),
         });
         self.auto_error = None;
+        self.prune_access();
         self.persist()
     }
 
@@ -423,7 +437,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
 }
 
 impl Forum {
-    fn scope(&self) -> Scope {
+    pub(super) fn scope(&self) -> Scope {
         if self.project.is_some() {
             Scope::Project
         } else {

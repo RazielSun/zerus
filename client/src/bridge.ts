@@ -1319,7 +1319,7 @@ export const onChatExport = (listener: () => void) => onEvent<null>("external-ch
 export type ChatScope = "global" | "project" | "session";
 export type ChatForum = {
   key: string; title: string; project: string | null;
-  automatic?: boolean; overrides?: Record<string, boolean>;
+  automatic?: boolean; overrides?: Record<string, boolean>; access_count?: number; access_projects?: Record<string, number>;
 };
 export type ChatBinding = Omit<ChatSelection, "run"> & { machine: string; chat: string; scope?: ChatScope };
 export interface ChatSpeechProvider {
@@ -1328,7 +1328,19 @@ export interface ChatSpeechProvider {
   profile_id: string;
   adapter: "gigaam" | "openai_http";
 }
+export type AccessAction =
+  | { kind: "status" | "choose" | "customize" | "inherit" }
+  | { kind: "cancel"; ticket: string }
+  | { kind: "confirm"; ticket: string; manager: boolean }
+  | { kind: "remove"; key: string }
+  | { kind: "manage"; key: string; enabled: boolean };
+export type ChatAccess = {
+  owner: ChatPerson; inherited: boolean; can_inherit: boolean;
+  members: { key: string; person: ChatPerson; manager: boolean; guest: boolean }[];
+  ticket: string | null; candidate: ChatPerson | null;
+};
 export type ChatCommand =
+  | { op: "access"; key: string; project: string | null; action: AccessAction }
   | { op: "voice_options"; key: string }
   | { op: "voice"; key: string; choice: string | null }
   | { op: "bindings" | "status" | "test" | "setup" }
@@ -1344,6 +1356,7 @@ export type ChatCommand =
   | { op: "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  access?: ChatAccess;
   voice?: ChatSpeechProvider;
   voice_options?: { key: string; provider: ChatSpeechProvider }[];
   updates?: boolean;

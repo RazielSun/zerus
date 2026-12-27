@@ -126,7 +126,7 @@ it("confirms one group for the selected session and disconnects only that bindin
   button("Select Telegram Group").click();
   await vi.waitFor(() => expect(button("Connect")).toBeTruthy());
   expect(document.body.textContent).toContain("Everyone in the group can read");
-  expect(document.body.textContent).toContain("Only your messages go to the agent");
+  expect(document.body.textContent).toContain("You and trusted accounts can message the agent");
   expect(document.body.textContent).toContain("10 MiB per file");
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select", key: "account" }, target.selection);
   expect(document.body.textContent).toContain("Group A");
@@ -542,4 +542,45 @@ it("offers setup guidance when no voice profiles are available", async () => {
   expect(button("Enable voice notes")).toBeUndefined();
   button("Cancel").click();
   expect(button("Choose provider")).toBeTruthy();
+});
+
+it("requires a second owner action to grant access and never takes a user ID from the renderer", async () => {
+  const panel = { owner: { name: "person", id: 7 }, members: [], inherited: false, can_inherit: false, ticket: null, candidate: null };
+  const state = { ...connected, forums: [{ key: "all", title: "Shared", project: null }] };
+  mock.mockResolvedValueOnce(state).mockResolvedValueOnce({ ...state, access: panel })
+    .mockResolvedValueOnce({ ...state, access: { ...panel, ticket: "selection", candidate: { id: 9, name: "@visitor" } } })
+    .mockResolvedValue({ ...state, access: panel });
+  mount();
+  await vi.waitFor(() => expect(button("Access")).toBeTruthy());
+  button("Access").click();
+  await vi.waitFor(() => expect(button("Add account via Telegram")).toBeTruthy());
+  expect(document.body.textContent).toContain("@person (7)");
+  button("Add account via Telegram").click();
+  await vi.waitFor(() => expect(button("Grant access")).toBeTruthy());
+  expect(document.body.textContent).toContain("@visitor (9)");
+  expect(document.body.textContent).toContain("agent’s current permissions");
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "access", key: "all", project: null, action: { kind: "choose" } }, undefined);
+  const admin = document.querySelector<HTMLInputElement>(".tg-access input")!;
+  expect(admin.checked).toBe(false);
+  admin.click();
+  button("Grant access").click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "access", key: "all", project: null,
+    action: { kind: "confirm", ticket: "selection", manager: true } }, undefined);
+});
+
+it("shows inherited users read-only until the owner confirms a session override", async () => {
+  const access = { owner: { name: "person", id: 7 }, members: [{ key: "m", person: { name: "@visitor", id: 8 }, manager: true, guest: false }],
+    inherited: true, can_inherit: true, ticket: null, candidate: null };
+  mock.mockResolvedValueOnce(linked).mockResolvedValue({ ...linked, access });
+  mount(true);
+  await vi.waitFor(() => expect(button("Access")).toBeTruthy());
+  button("Access").click();
+  await vi.waitFor(() => expect(button("Use separate list")).toBeTruthy());
+  expect(button("Revoke")).toBeUndefined();
+  expect(document.body.textContent).toContain("/allow");
+  button("Use separate list").click();
+  expect(mock).toHaveBeenCalledTimes(2);
+  button("Confirm").click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "access", key: "binding", project: null,
+    action: { kind: "customize" } }, target.selection);
 });

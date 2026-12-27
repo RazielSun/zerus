@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PendingText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
     nonce: [u8; aead::NONCE_LEN],
     sealed: Vec<u8>,
 }
@@ -19,7 +21,10 @@ pub(super) enum Input {
     Voice(super::voice::Note),
 }
 
-pub(super) struct Key(aead::LessSafeKey);
+// Include the opaque grant in the authenticated data. Removing the field
+// cannot turn a guest's pending request into a legacy owner message.
+pub(super) struct Key(aead::LessSafeKey, Option<String>);
+const MAX_SEALED: usize = MAX_TEXT_BYTES + 8192;
 
 impl Key {
     pub fn derive(credential: &[u8], link: &Binding) -> Result<Self> {
@@ -34,7 +39,16 @@ impl Key {
         .map_err(|_| STATE)?;
         let info: &[&[u8]] = &[b"zerus/external-chat/inbox/v1", &scope];
         let key = prk.expand(info, &aead::AES_256_GCM).map_err(|_| STATE)?;
-        Ok(Self(aead::LessSafeKey::new(key.into())))
+        Ok(Self(aead::LessSafeKey::new(key.into()), None))
+    }
+
+    pub fn for_grant(mut self, grant: Option<String>) -> Self {
+        self.1 = grant;
+        self
+    }
+
+    fn aad(&self) -> aead::Aad<&[u8]> {
+        aead::Aad::from(self.1.as_deref().unwrap_or_default().as_bytes())
     }
 
     // Keep v1 text entries byte-for-byte compatible. The provider cannot
@@ -72,7 +86,7 @@ impl Key {
     }
 
     pub fn seal(&self, text: String) -> Result<PendingText> {
-        if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+        if text.is_empty() || text.len() > MAX_SEALED {
             return Err(STATE);
         }
         let mut nonce = [0; aead::NONCE_LEN];
@@ -81,15 +95,21 @@ impl Key {
         self.0
             .seal_in_place_append_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::empty(),
+                self.aad(),
                 &mut sealed,
             )
             .map_err(|_| STATE)?;
-        Ok(PendingText { nonce, sealed })
+        Ok(PendingText {
+            nonce,
+            sealed,
+            grant: self.1.clone(),
+        })
     }
 
     pub fn open(&self, pending: &PendingText) -> Result<String> {
-        if pending.sealed.len() > MAX_TEXT_BYTES + aead::AES_256_GCM.tag_len() {
+        if pending.grant != self.1
+            || pending.sealed.len() > MAX_SEALED + aead::AES_256_GCM.tag_len()
+        {
             return Err(STATE);
         }
         let mut bytes = pending.sealed.clone();
@@ -97,7 +117,7 @@ impl Key {
             .0
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(pending.nonce),
-                aead::Aad::empty(),
+                self.aad(),
                 &mut bytes,
             )
             .map_err(|_| STATE)?;

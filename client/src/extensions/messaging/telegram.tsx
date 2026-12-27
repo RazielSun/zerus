@@ -30,6 +30,10 @@ export const telegram = {
   groupHint: trNoop("Choose a private Telegram group without topics."),
   selectGroup: trNoop("Select Telegram Group"),
   errors: [
+    trNoop("Remove a trusted account or access list before adding another."),
+    trNoop("This account already has access."),
+    trNoop("Account selection expired. Choose the account again."),
+    trNoop("Both the bot and this account must be Telegram group administrators."),
     trNoop("Voice notes are off. Choose a provider in Telegram settings in Zerus."),
     trNoop("The voice provider or session changed. Check Telegram settings in Zerus and resend the voice note."),
     trNoop("Could not transcribe the voice note. Check the voice provider in Zerus or send text."),

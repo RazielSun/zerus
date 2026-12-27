@@ -412,3 +412,96 @@ fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thre
     ));
     server.join().unwrap();
 }
+
+#[test]
+fn native_account_picker_and_live_administrator_checks_are_bound_to_exact_ids() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let body = exchange(
+            &listener,
+            "POST /bot1:fixture/sendMessage",
+            200,
+            br#"{"ok":true,"result":{}}"#,
+        );
+        let message: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(message["chat_id"], 7);
+        let picker = &message["reply_markup"]["keyboard"][0][0]["request_users"];
+        assert_eq!(
+            *picker,
+            json!({"request_id":-45,"max_quantity":1,"user_is_bot":false,"request_username":true,"request_name":true})
+        );
+        for (id, status) in [
+            (1, "administrator"),
+            (8, "creator"),
+            (1, "administrator"),
+            (8, "member"),
+        ] {
+            let reply =
+                json!({"ok":true,"result":{"user":{"id":id,"is_bot":id==1},"status":status}});
+            let body = exchange(
+                &listener,
+                "POST /bot1:fixture/getChatMember",
+                200,
+                reply.to_string().as_bytes(),
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"chat_id":-5,"user_id":id})
+            );
+        }
+    });
+    api.request_user(7, -45).unwrap();
+    api.check_admin(-5, 8).unwrap();
+    assert!(api.check_admin(-5, 8).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn manual_forwards_keep_origin_but_never_pair_manage_or_impersonate() {
+    let mut u = json!({"message":{"chat":{"type":"supergroup","id":-3,"is_forum":true},
+        "message_thread_id":42,"is_topic_message":true,"message_id":50,"date":100,
+        "from":{"id":8,"is_bot":false},"text":"test"}});
+    for (source, expected) in [
+        (
+            json!({"type":"user","sender_user":{"username":"author","id":7}}),
+            "@author",
+        ),
+        (
+            json!({"type":"hidden_user","sender_user_name":"Unknown"}),
+            "Unknown",
+        ),
+        (json!({"type":"channel","chat":{"title":"News"}}), "News"),
+        (
+            json!({"type":"chat","sender_chat":{"title":"Team"}}),
+            "Team",
+        ),
+    ] {
+        u["message"]["forward_origin"] = source;
+        assert!(
+            matches!(decode(&u),Some(Event::Message{actor:8,forward:Some(label),..}) if label==expected)
+        );
+    }
+    u["message"]["is_automatic_forward"] = json!(true);
+    assert!(decode(&u).is_none());
+    u["message"]["is_automatic_forward"] = Value::Null;
+    u["message"]["text"] = json!(format!("/start {}", "a".repeat(32)));
+    assert!(decode(&u).is_none());
+    u["message"]["text"] = json!("/allow");
+    u["message"]["reply_to_message"] = json!({"chat":{"id":-3},"is_topic_message":true,"message_thread_id":42,"from":{"id":9,"is_bot":false}});
+    assert!(decode(&u).is_none());
+    u["message"]["forward_origin"] = Value::Null;
+    assert!(matches!(decode(&u),Some(Event::Manage(m)) if m.actor==8 && m.target.id==9));
+    u["message"]["reply_to_message"]["message_thread_id"] = json!(43);
+    assert!(decode(&u).is_none());
+    u["message"]["reply_to_message"]["message_thread_id"] = json!(42);
+    u["message"]["reply_to_message"]["forward_origin"] = json!({"type":"user"});
+    assert!(decode(&u).is_none());
+
+    let mut p = json!({"message":{"chat":{"type":"private","id":7},"from":{"id":7,"is_bot":false},
+        "users_shared":{"request_id":-5,"users":[{"user_id":8,"username":"other"}]}}});
+    assert!(
+        matches!(decode(&p), Some(Event::SharedUser{actor:7,request:-5,person}) if person.id==8 && person.name=="@other")
+    );
+    p["message"]["forward_date"] = json!(23);
+    assert!(decode(&p).is_none());
+}

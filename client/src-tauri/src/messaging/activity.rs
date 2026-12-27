@@ -114,10 +114,10 @@ impl super::Sessions for Host {
         })
     }
 
-    fn legacy_project(&self, id: &Identity) -> Option<String> {
+    fn project(&self, id: &Identity) -> Option<(String, String)> {
         let run = self.current(id).ok()?.run_id?;
-        let (_, label, _) = self.pump.topic_context(&id.selection.computer, &run)?;
-        Some(label)
+        let (project, label, _) = self.pump.topic_context(&id.selection.computer, &run)?;
+        Some((project, label))
     }
 
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<Page> {

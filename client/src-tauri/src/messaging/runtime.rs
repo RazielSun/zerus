@@ -209,6 +209,14 @@ impl<A: Messenger> Worker<A> {
         {
             self.cancel();
         }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.expires <= Instant::now())
+        {
+            self.picker = None;
+            self.clear_idle_poll_error();
+        }
         if !self.launches.is_empty() && self.api.is_some() && Instant::now() >= *next {
             self.advance_launch();
         }
