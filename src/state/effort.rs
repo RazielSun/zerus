@@ -679,7 +679,7 @@ pub(super) fn account_models(provider: &str, home: &Path) -> Value {
     account_models_observed(provider, home, || {})
 }
 
-fn settings_reason(record: &Value, models: &[ModelOption]) -> &'static str {
+fn settings_reason(record: &Value, models: &[ModelOption], resumed: bool) -> &'static str {
     if record.get("archive_id").is_some() || string(record, "state") == "archived" {
         return "Restore the archived session before changing its settings";
     }
@@ -695,7 +695,7 @@ fn settings_reason(record: &Value, models: &[ModelOption]) -> &'static str {
     }
     if string(record, "run_id").is_empty()
         || (string(record, "conversation_id").is_empty() && !input::first_message_candidate(record))
-        || !string(record, "expected_id").is_empty()
+        || (!string(record, "expected_id").is_empty() && !resumed)
     {
         return "Waiting for the agent to confirm this conversation";
     }
@@ -807,14 +807,14 @@ const CLAUDE_NOTICE: &str = "In a conversation that already has replies, Claude 
 /// Why `hgs effort` is unavailable, or "". It dispatches through
 /// `input::checked_settings`, so it waits for Ready as the listing reports it,
 /// including Kimi profile groups that outlast the main turn's Stop.
-fn effort_reason(record: &Value, known: bool, running: bool) -> &'static str {
+fn effort_reason(record: &Value, known: bool, running: bool, resumed: bool) -> &'static str {
     if !["codex", "kimi", "claude"].contains(&string(record, "agent")) {
         "Use the provider's Terminal to change effort"
     } else if !known {
         "Waiting for the provider's model and effort settings"
     } else if !running {
         "Resume the session to change effort"
-    } else if !telemetry::settled(record) {
+    } else if !resumed && !telemetry::settled(record) {
         "Wait for Ready to change effort"
     } else {
         ""
@@ -825,7 +825,8 @@ fn effort_reason(record: &Value, known: bool, running: bool) -> &'static str {
 /// The cache-expiry reader still requires a matching main-agent upstream route.
 pub(super) fn native_model(record: &Value) -> String { settings(record,true).model }
 
-pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
+pub(super) fn summary(record: &Value, live_pane: bool, check: &Option<Result<()>>) -> Value {
+    let resumed = check.as_ref().is_some_and(Result::is_ok) && resume_input::settings_candidate(record);
     if record["agent"] == "cursor" {
         let models: Vec<Value> = record["cursor_model_state"]["availableModels"].as_array().into_iter().flatten().take(128)
             .filter_map(|m| Some(json!({"id":m["modelId"].as_str()?,"label":m["name"].as_str()?,"effort_options":[]}))).collect();
@@ -856,12 +857,13 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
             record,
             !value.effort.is_empty() && !choices.is_empty(),
             live_pane && process_alive(record),
+            resumed,
         )
     };
-    let settings_reason = settings_reason(record, &models);
+    let settings_reason = settings_reason(record, &models, resumed);
     let when = if string(record, "agent") == "agy" || !live_pane || !process_alive(record) {
         "resume"
-    } else if ready(record) {
+    } else if resumed || ready(record) {
         "now"
     } else {
         "ready"
@@ -905,7 +907,7 @@ pub(super) fn wait_for_chooser(output: &mut Value, reason: &str) {
 fn applies_now(record: &Value, running: bool) -> bool {
     string(record, "agent") != "agy"
         && running
-        && ready(record)
+        && (ready(record) || resume_input::settings_candidate(record))
         && journal::terminal_chooser(record).is_none()
 }
 
@@ -2216,7 +2218,8 @@ struct SettingsRequest {
 
 fn requested_model(record: &Value, request: &SettingsRequest) -> Result<(ModelOption, String)> {
     let models = catalog(record);
-    let reason = settings_reason(record, &models);
+    let resumed = resume_input::settings_candidate(record) && resume_input::idle(record);
+    let reason = settings_reason(record, &models, resumed);
     if !reason.is_empty() {
         return Err(reason.into());
     }
@@ -2954,18 +2957,18 @@ mod tests {
         // `hgs effort` dispatches through input::checked_settings, which
         // requires the listing's Ready; a Kimi profile group still working
         // after the main Stop leaves the saved activity idle.
-        assert_eq!(effort_reason(&telemetry::stale_hook_child(), true, true), "");
+        assert_eq!(effort_reason(&telemetry::stale_hook_child(), true, true, false), "");
         for (case, record) in telemetry::remaining_work() {
-            assert_eq!(effort_reason(&record, true, true), "Wait for Ready to change effort", "{case}");
+            assert_eq!(effort_reason(&record, true, true, false), "Wait for Ready to change effort", "{case}");
         }
         let mut kimi = telemetry::stale_hook_child();
         kimi.as_object_mut().unwrap().remove("kimi_native_roster");
         kimi["subagents"]["coder"]["state"] = json!("finished");
-        assert_eq!(effort_reason(&kimi, true, true), "Wait for Ready to change effort");
-        assert_eq!(effort_reason(&kimi, true, false), "Resume the session to change effort");
-        assert_eq!(effort_reason(&kimi, false, true), "Waiting for the provider's model and effort settings");
+        assert_eq!(effort_reason(&kimi, true, true, false), "Wait for Ready to change effort");
+        assert_eq!(effort_reason(&kimi, true, false, false), "Resume the session to change effort");
+        assert_eq!(effort_reason(&kimi, false, true, false), "Waiting for the provider's model and effort settings");
         kimi["agent"] = json!("opencode");
-        assert_eq!(effort_reason(&kimi, true, true), "Use the provider's Terminal to change effort");
+        assert_eq!(effort_reason(&kimi, true, true, false), "Use the provider's Terminal to change effort");
     }
     #[test]
     fn a_terminal_chooser_schedules_settings_and_keeps_earlier_reasons() {
@@ -3313,7 +3316,7 @@ auth={command="/bin/false"}
             ]
         );
         record["archive_id"] = json!("archived");
-        assert!(settings_reason(&record, &models).contains("Restore"));
+        assert!(settings_reason(&record, &models, false).contains("Restore"));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
@@ -4023,7 +4026,7 @@ auth={command="/bin/false"}
             Some(("Sonnet 5.5".into(), String::new())));
         let other = json!({"agent":"claude","agent_home":home.path(),"conversation_id":"another","transcript":path});
         assert!(history(&other).model.is_empty());
-        assert!(settings_reason(&other, &catalog(&other)).contains("confirm this conversation"));
+        assert!(settings_reason(&other, &catalog(&other), false).contains("confirm this conversation"));
     }
 
     #[test]
@@ -4246,7 +4249,7 @@ auth={command="/bin/false"}
                 "effort": "xhigh"
             }
         });
-        let info = summary(&record, false);
+        let info = summary(&record, false, &None);
         assert_eq!(info["settings_change_supported"], true);
         assert_eq!(info["settings_change_reason"], "");
         assert_eq!(info["settings_apply_when"], "resume");

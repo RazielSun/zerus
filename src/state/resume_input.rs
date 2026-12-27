@@ -551,6 +551,19 @@ pub(super) fn idle(record: &Value) -> bool {
     clearable(record) && verified(record).is_ok()
 }
 
+/// Only an ordinary, untouched resume may use the settings picker before
+/// SessionStart. The caller must also verify ownership and the native prompt.
+pub(super) fn settings_candidate(record: &Value) -> bool {
+    clearable(record)
+        && !pause_active(record)
+        && record.get("session_end").is_none()
+        && !clear_context::awaiting_start(record)
+        && !clear_context::cleanup_pending(record)
+        && !clear_context::send::pending(record)
+        && !telemetry::work_remains(record)
+        && !codex_tasks::multiple(record)
+}
+
 /// One summary's verification of a live pending resume, or None. Its message,
 /// pause and clear availability all reuse it, so they agree and the process,
 /// history and composer are each checked once.
@@ -601,6 +614,22 @@ mod tests {
         record["fork_parent_id"]=json!("82b251e5-36fa-44d2-b90d-41ea86f7b696");
         assert!(!fork_pending(&record));
     }
+    #[test]
+    fn only_an_untouched_resume_can_be_a_settings_candidate() {
+        assert!(settings_candidate(&resumed()));
+        for (key, value) in [
+            ("expected_id", json!("other")), ("startup_kind", json!("new")),
+            ("last_event_at", json!(1)), ("restore_archive_id", json!("archive")),
+            ("input_pending_at", json!(1)), ("active_tools", json!({"tool":{}})),
+            ("session_end", json!({})), ("restore_archive_cleanup", json!({})),
+            ("session_clear", json!({"awaiting_session_start":true, "run_id":"run","conversation_id":"saved"})),
+        ] {
+            let mut other = resumed();
+            other[key] = value;
+            assert!(!settings_candidate(&other), "{key}");
+        }
+    }
+
     #[test]
     fn only_a_resume_without_a_sent_message_or_archive_restore_may_clear_or_pause() {
         assert!(clearable(&resumed()));

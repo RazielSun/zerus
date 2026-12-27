@@ -932,6 +932,30 @@ exec {shlex.quote(str(HGS))} "$@"
         self.assertFalse(paused.get('error'))
         self.assertEqual(self.received(), b'')
 
+    def test_resumed_settings_require_the_exact_open_history_even_after_inspection(self):
+        self.resumed_unconfirmed()
+        home = self.root / '.codex'
+        home.mkdir()
+        model = dict(slug='fixture-model', display_name='Fixture model',
+                     supported_reasoning_levels=[dict(effort='high')])
+        (home / 'models_cache.json').write_text(json.dumps(dict(models=[model])))
+        info = self.inspect()
+        self.assertTrue(info['settings_change_supported'], info['settings_change_reason'])
+        self.assertEqual(info['settings_apply_when'], 'now')
+        # Same bytes and conversation ID, but the process never opened this file.
+        other = self.root / 'other.jsonl'
+        other.write_bytes(self.rollout.read_bytes())
+        self.record['transcript'] = str(other)
+        self.write_record()
+        request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                       expected_conversation_id=self.conversation_id, model=model['slug'], effort='high')
+        result = subprocess.run([str(HGS), 'settings', self.name, '--json'], env=self.env,
+                                input=json.dumps(request), capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.inspect()['settings_change_supported'])
+        self.assertEqual(self.received(), b'')
+        self.assertNotIn('pending_settings', json.loads(self.record_path.read_text()))
+
     def test_resume_input_rejects_wrong_history_process_dialog_and_stale_run(self):
         self.resumed_unconfirmed(); initial=self.record.copy()
         other=self.root/'other.jsonl';other.write_bytes(self.rollout.read_bytes())
