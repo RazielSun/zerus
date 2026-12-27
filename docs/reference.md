@@ -12785,7 +12785,12 @@ and failed reads retain their full cost. See the
 and [macOS timings](benchmarks/2026-12-20-mac-frames.md).
 
 Concurrent hooks still serialize session changes under the state writer
-lock. On macOS, reopening the existing private `process-index`
+lock. On Linux and macOS, a queued PreToolUse, PostToolUse or Stop hook
+can start a tmux client while waiting. The hook queries the current pane
+only after acquisition, recovery and binding lookup. An unverified reply
+requires the ordinary locked read. See the
+[terminal check measurements](benchmarks/2026-12-27-hook-panes.md).
+On macOS, reopening the existing private `process-index`
 directory verifies the original parent and child without syncing the
 unchanged parent. Creation still requires an exclusive publish and a
 parent sync. Session file and directory syncs remain mandatory. See the

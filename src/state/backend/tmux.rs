@@ -63,6 +63,8 @@ mod scope;
 
 pub(crate) struct Tmux;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod hook_panes;
 mod watch_screens;
 
 /// `tmux ARGS` with captured output. With `check`, a failure becomes tmux's own
@@ -168,6 +170,10 @@ fn direct_command(mut arguments: Vec<String>, command: &[String]) -> Vec<String>
 }
 
 const PANE_FORMAT: &str = "#{session_name}\t#{session_id}\t#{pane_id}\t#{pane_dead}\t#{@hgs_run}";
+
+fn can_target_session(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_~-".contains(&b))
+}
 
 fn pane_rows(stdout: &[u8]) -> Vec<PaneRow> {
     String::from_utf8_lossy(stdout)
@@ -616,7 +622,7 @@ impl TerminalBackend for Tmux {
         Ok(pane_rows(&output.stdout))
     }
     fn panes_for(&self, name: &str) -> Result<Vec<PaneRow>> {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_~-".contains(&b)) {
+        if !can_target_session(name) {
             return self.panes();
         }
         // -s includes all windows. A single active window cannot prove

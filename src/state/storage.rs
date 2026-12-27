@@ -171,14 +171,22 @@ pub(super) fn lock(path: Option<&Path>) -> Result<Guard> {
     lock_with(path, Guard::exclusive)
 }
 
-/// Private live-status fixture. Time the same blocking acquire as lock(None).
-/// Recovery inside lock_with already owns the state lock.
-pub(super) fn timed_hook_lock() -> Result<(Guard, Option<HookLockTiming>)> {
+/// Start a read client only on contention. It receives no command until
+/// lock_with has run recovery and the hook has resolved its own binding.
+pub(super) fn hook_lock(profile: bool, on_wait: impl FnOnce()) -> Result<(Guard, Option<HookLockTiming>)> {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
     let mut sample = None;
     let guard = lock_with(None, |file| {
-        let requested = Instant::now();
-        let guard = Guard::exclusive(file)?;
+        let requested = profile.then(Instant::now);
+        let guard = match file.try_lock_exclusive() {
+            Ok(()) => Guard::held(file),
+            Err(error) if crate::platform::lock_contended(&error) => {
+                on_wait();
+                Guard::exclusive(file)?
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(requested) = requested else { return Ok(guard) };
         let acquired = Instant::now();
         let acquired_us = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
         sample = Some(HookLockTiming {
@@ -1287,7 +1295,7 @@ pub(super) fn live_for(record: &Value) -> Result<Snapshot> {
     Ok(pane_snapshot(backend::current().panes_for(terminal_name(record))?).0)
 }
 
-fn pane_snapshot(rows: Vec<backend::PaneRow>) -> (Snapshot, BTreeMap<String, String>) {
+pub(super) fn pane_snapshot(rows: Vec<backend::PaneRow>) -> (Snapshot, BTreeMap<String, String>) {
     let mut result: Snapshot = BTreeMap::new();
     let mut names = BTreeMap::new();
     for row in rows {
