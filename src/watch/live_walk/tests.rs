@@ -35,6 +35,10 @@ fn listing(values: Vec<Value>) -> Listing {
 }
 
 fn held_walk(run: impl FnOnce(&mut Watch<'_>, &Sink)) {
+    held_walk_with(2, run)
+}
+
+fn held_walk_with(count: usize, run: impl FnOnce(&mut Watch<'_>, &Sink)) {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());
     let sink = Sink::default();
@@ -46,7 +50,7 @@ fn held_walk(run: impl FnOnce(&mut Watch<'_>, &Sink)) {
     );
     let (results, _input) = mpsc::channel();
     let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
-    let base = listing(vec![row(1, "idle"), row(2, "idle")]);
+    let base = listing((1..=count).map(|i| row(i, "idle")).collect());
     watch.live_subset = base.live_subset;
     watch.by_name = base.by_name;
     watch.structure = base.structure;
@@ -85,7 +89,7 @@ fn checked_saved_rows_keep_their_probe_and_only_defer_a_bounded_live_retry() {
         let now = Instant::now();
         let ceiling = now + FULL;
         let checked = |indices| catalog::LiveSubset::Checked(indices, Default::default());
-        for indices in [Vec::new(), (0..=LIVE_REFRESH_LIMIT).collect()] {
+        for indices in [Vec::new(), (0..=LIVE_SAMPLE_LIMIT).collect()] {
             watch.live_subset = Some(checked(indices));
             assert!(!watch.can_defer_publication());
         }
@@ -134,7 +138,34 @@ fn mixed_sample_only_updates_its_tracked_slots_and_keeps_full_probes() {
         let mut stopped = row(2, "idle");
         stopped["state"] = json!("stopped");
         assert!(watch.apply_refresh(vec![stopped], &requests));
-        assert!(watch.sample_targets().is_none());
+        assert!(watch.small_targets().is_none());
+    });
+}
+
+#[test]
+fn large_walk_samples_require_the_entire_verified_roster_and_confirm_conflicts() {
+    let n = LIVE_SAMPLE_LIMIT + 1;
+    held_walk_with(n, |watch, _| {
+        let live: Vec<_> = (0..n).collect();
+        watch.live_subset = Some(catalog::LiveSubset::Mixed(live.clone()));
+        assert!(watch.live_read_targets().is_none());
+        watch.live_subset = Some(catalog::LiveSubset::Checked(live, Default::default()));
+        assert_eq!(watch.live_read_targets().unwrap().len(), n);
+        assert!(watch.small_targets().is_none());
+        let mut rows: Vec<_> = (1..=n).rev().map(|i| row(i, "busy")).collect();
+        rows[0]["conversation_id"] = json!("foreign");
+        watch.publish_walk_rows(rows.clone(), &Default::default());
+        assert!(watch.walk_live.exposed.is_empty());
+        rows[0] = row(n, "busy");
+        watch.publish_walk_rows(rows, &Default::default());
+        assert_eq!(watch.walk_live.exposed.len(), n);
+        assert_eq!((watch.source_revision, watch.journal_max), (51, 72));
+        let mut next = listing((1..=n).map(|i| row(i, "idle")).collect());
+        let conflicts = next.conflicts(&watch.walk_live.exposed, &watch.slots, &watch.digests);
+        assert_eq!(conflicts.len(), n);
+        let fresh = (1..=n).map(|i| row(i, "busy")).collect();
+        assert!(next.merge_live(&conflicts, observed(fresh)));
+        assert!(next.rows.iter().all(|(_, row)| row["activity"] == "busy"));
     });
 }
 

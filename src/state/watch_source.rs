@@ -13,7 +13,7 @@ pub(crate) use super::scan_cache::enter_listing_worker;
 pub(crate) use super::workspace::deferred;
 pub(crate) use super::git_status::watch_remote_interval;
 
-pub(crate) const LIVE_REFRESH_LIMIT: usize = 20;
+pub(super) const SCREEN_BATCH_LIMIT: usize = 20;
 
 /// Internal first-page terminal rows awaiting ownership resolution by Watch.
 pub(crate) const UNCLAIMED_TERMINAL: &str = "_watch_unclaimed_terminal";
@@ -344,6 +344,11 @@ fn terminal_rows(wanted: &BTreeSet<String>, reconcile: bool) -> Result<Option<(V
     let mut process_work = processes::WorkSample::watch();
     let mut rows = Vec::with_capacity(records.len());
     for index in 0..records.len() {
+        // Start each group only as we reach it. Keep one snapshot and one
+        // process sample, without resetting the shared listing budgets.
+        if index != 0 && index.is_multiple_of(SCREEN_BATCH_LIMIT) {
+            screens = WatchScreens::new(|until| watch_screens(&records, &snapshot, index, until));
+        }
         let record = &records[index];
         if record["backend"] == "agy" {
             rows.push(retired_agy::row(record, None));
@@ -412,12 +417,14 @@ impl WatchScreens {
 fn watch_screens(
     records: &[Value], snapshot: &Snapshot, start: usize, until: Instant,
 ) -> BTreeMap<usize, Vec<u8>> {
-    if !(2..=LIVE_REFRESH_LIMIT).contains(&records.len()) {
+    // A renewal may read the unconsumed suffix of this group only.
+    let remaining = SCREEN_BATCH_LIMIT - start % SCREEN_BATCH_LIMIT;
+    if remaining.min(records.len().saturating_sub(start)) < 2 {
         return BTreeMap::new();
     }
     // Keep approval reconciliation and Kimi completion on the original
     // path. They may change the record before the display observation.
-    let (indices, panes): (Vec<_>, Vec<_>) = records.iter().enumerate().skip(start).filter(|(_, record)| {
+    let (indices, panes): (Vec<_>, Vec<_>) = records.iter().enumerate().skip(start).take(remaining).filter(|(_, record)| {
         !matches!(string(record, "agent"), "kimi" | "cursor")
             && record["backend"] != "agy" && record["phase"] != "approval"
             && matches(record, panes_of(snapshot, record))
@@ -556,6 +563,42 @@ pub(crate) fn binding_identity(path: &Path) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_groups_and_renewals_keep_absolute_rows_and_skip_ineligible_panes() {
+        struct Screens;
+        impl backend::TerminalBackend for Screens {
+            fn watch_screens(&self, panes: &[(&str, &str)], _: Instant) -> Option<Vec<Vec<u8>>> {
+                assert!((2..=SCREEN_BATCH_LIMIT).contains(&panes.len()));
+                Some(panes.iter().map(|(pane, _)| pane.as_bytes().to_vec()).collect())
+            }
+        }
+        let n = SCREEN_BATCH_LIMIT;
+        let mut snapshot = Snapshot::new();
+        let mut records = (0..2 * n + 1).map(|i| {
+            let name = format!("row-{i}");
+            let pane = format!("%{i}");
+            snapshot.insert(name.clone(), vec![(pane.clone(), "0".into(), "run".into())]);
+            json!({"name":name, "pane":pane, "run_id":"run", "agent":"codex"})
+        }).collect::<Vec<_>>();
+        records[0]["phase"] = json!("approval");
+        records[1]["agent"] = json!("kimi");
+        records[2]["backend"] = json!("agy");
+        records[n]["agent"] = json!("cursor");
+        records[n+1]["run_id"] = json!("changed");
+        backend::with_fake(&Screens, || {
+            let read = |start| watch_screens(&records, &snapshot, start, Instant::now());
+            assert_eq!(read(0).into_keys().collect::<Vec<_>>(), (3..n).collect::<Vec<_>>());
+            let renewed = read(n - 2);
+            assert_eq!(renewed.len(), 2);
+            assert_eq!(renewed[&(n - 1)], format!("%{}", n - 1).as_bytes());
+            assert!(read(n - 1).is_empty());
+            let second = read(n);
+            assert_eq!(second[&(n + 2)], format!("%{}", n + 2).as_bytes());
+            assert_eq!(second.into_keys().collect::<Vec<_>>(), (n+2..2*n).collect::<Vec<_>>());
+            assert!(read(2*n).is_empty());
+        });
+    }
 
     #[test]
     fn expired_group_renews_only_once_and_never_uses_old_bytes() {

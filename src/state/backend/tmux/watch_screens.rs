@@ -1,7 +1,7 @@
 //! One read-only tmux invocation for a small Watch refresh. Never used
 //! for input, approval, launch or any operation requiring a fresh frame.
 use super::*;
-use crate::state::{kimi_tui_choice::PLAIN_SCREEN_LIMIT, watch_source::LIVE_REFRESH_LIMIT};
+use crate::state::{kimi_tui_choice::PLAIN_SCREEN_LIMIT, watch_source::SCREEN_BATCH_LIMIT};
 use std::time::Instant;
 
 const GROUP_BYTES: usize = 4 << 20;
@@ -11,7 +11,7 @@ pub(super) fn capture(panes: &[(&str, &str)], until: Instant) -> Option<Vec<Vec<
     if crate::state::effort::picker_entered() {
         return None;
     }
-    if !(2..=LIVE_REFRESH_LIMIT).contains(&panes.len()) {
+    if !(2..=SCREEN_BATCH_LIMIT).contains(&panes.len()) {
         return None;
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();

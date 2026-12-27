@@ -25,7 +25,7 @@ mod writer;
 
 use crate::cli::{Error, Result};
 use crate::config::Config;
-use crate::state::watch_source::{self as source, LIVE_REFRESH_LIMIT};
+use crate::state::watch_source as source;
 use activity::Subscription;
 use catalog::{Digest32, Packed, Sent};
 use serde_json::{json, Value};
@@ -40,6 +40,9 @@ use zerus_watch_protocol::{self as protocol, reason, topic, Body, Control};
 
 /// How often sources are checked.
 const PULSE: Duration = Duration::from_millis(250);
+/// Independent of the number of screens that fit in a tmux command.
+/// Mixed rosters and early recovery must stay small.
+const LIVE_SAMPLE_LIMIT: usize = 20;
 /// Coalesce listings and bulk changes after a pulse.
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Minimum spacing for listings and ordinary row refreshes.
@@ -739,7 +742,7 @@ enum Probe {
 type RefreshResult = std::result::Result<Option<(Vec<Value>, Duration)>, String>;
 
 fn small_live_batch(names: &BTreeSet<String>, by_name: &BTreeMap<String, Vec<usize>>, rows: &[(String, Value)]) -> bool {
-    (1..=LIVE_REFRESH_LIMIT).contains(&names.len()) && names.iter().all(|name| {
+    (1..=LIVE_SAMPLE_LIMIT).contains(&names.len()) && names.iter().all(|name| {
         let Some([index]) = by_name.get(name).map(Vec::as_slice) else { return false };
         rows.get(*index).is_some_and(|(_, row)| catalog::refreshable(row))
     })
@@ -2228,28 +2231,18 @@ impl<'a> Watch<'a> {
         // missing interval cannot resolve even a new journal event. Derive
         // the verified live roster independently, leaving the cursor pinned.
         if whole == Some("revision_gap") && new_activity && self.applied_cut.is_some() {
-            self.probe_small_live_subset(now);
+            self.probe_live_subset(now, true);
         }
         if self.applied_cut.is_some() && whole.is_some_and(RevisionRetry::transient) {
-            // After the grace period, use the same small set as an
-            // in-flight walk. A journal name is never a row identity.
+            // After the grace period, sample the verified live set.
+            // A journal name is never a row identity.
             // This does not certify the interval or cancel a required walk.
+            let (extended, live_budget) = self.live_retry_policy(whole);
             if (first_overrun || new_activity && (self.listing_due.is_some() || now >= since + LIVE_PROBE_DELAY))
                 && matches!(&journal, Journal::Names(names) if !names.is_empty())
             {
-                self.probe_small_live_subset(now);
+                self.probe_live_subset(now, extended);
             }
-            // While the index itself is behind, a walk can wait on that
-            // same admission and then block the live worker for seconds.
-            // A current page with unmatched stamps gets no extra time.
-            let live_budget = if !matches!(whole, Some("revision_stamp" | "journal_pending")) && self.can_defer_publication() {
-                // A burst of serialized hooks can span several publications
-                // on Mac. A short failed admission is a poor estimate of the
-                // next full walk. Keep the original probe deadline fixed.
-                if cfg!(target_os = "macos") { PROBE } else { self.listing_pace.cost }
-            } else {
-                Duration::ZERO
-            };
             if let Some(retry) = RevisionRetry::keep(since, now, journal, live_budget)
                 .filter(|_| self.listing_due.is_none())
             {
@@ -2289,23 +2282,88 @@ impl<'a> Watch<'a> {
     fn can_defer_publication(&self) -> bool {
         let covered = self.complete_live_subset().is_some()
             || cfg!(target_os = "macos") && matches!(self.live_subset, Some(catalog::LiveSubset::Checked(..)));
-        covered && self.sample_targets().is_some()
+        covered && self.small_targets().is_some()
     }
 
-    fn probe_small_live_subset(&mut self, now: Instant) {
-        let Some(live) = self.sample_targets() else { return };
+    // A replacement walk would wait on the same admission and block
+    // refreshes. Large bursts can span several publications even on a
+    // fast disk. RevisionRetry still requires known journal activity and
+    // anchors the deadline to the first failure.
+    fn live_retry_policy(&self, cause: Option<&str>) -> (bool, Duration) {
+        if !matches!(cause, Some("revision_unready" | "revision_pending" | "index_pending")) {
+            return (false, Duration::ZERO);
+        }
+        if self.settled_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT) {
+            return (true, PROBE);
+        }
+        if self.can_defer_publication() {
+            return (false, if cfg!(target_os = "macos") { PROBE } else { self.listing_pace.cost });
+        }
+        (false, Duration::ZERO)
+    }
+
+    // Larger groups require a fully delivered indexed roster and no
+    // competing walk, resync or backpressure.
+    fn settled_live_subset(&self) -> Option<&[usize]> {
+        if !self.indexed || !self.snapshot_sent || self.pending || self.catalog_resync
+            || self.listing_due.is_some() || !self.catalog_idle()
+            || self.out.writer.backlog() > DEFER_BYTES
+        {
+            return None;
+        }
+        self.covered_live_subset()
+    }
+
+    fn covered_live_subset(&self) -> Option<&[usize]> {
+        if !self.indexed { return None; }
+        let live = match self.live_subset.as_ref()? {
+            catalog::LiveSubset::Complete(live) | catalog::LiveSubset::Checked(live, _) => live,
+            catalog::LiveSubset::Mixed(_) => return None,
+        };
+        (1..=catalog::INDEXED_LIVE_LIMIT).contains(&live.len()).then_some(live)
+    }
+
+    fn live_names(&self, live: &[usize]) -> Option<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for &i in live {
+            let (_, row) = self.rows.get(i)?;
+            let name = row["name"].as_str()?;
+            if !catalog::refreshable(row) || self.by_name.get(name).map(Vec::as_slice) != Some(&[i])
+                || !names.insert(name.to_owned())
+            {
+                return None;
+            }
+        }
+        Some(names)
+    }
+
+    fn probe_live_subset(&mut self, now: Instant, extended: bool) {
+        let targets = if extended { self.live_read_targets() } else { self.small_targets() };
+        let Some(live) = targets else { return };
         if self.refresh_due.is_some()
             || self.stale_native || self.probe_due.is_some() || !self.stale.is_empty()
             || !self.snapshot_sent || self.catalog_resync || self.pending || self.out.writer.backlog() > DEFER_BYTES
         {
             return;
         }
-        let names = live.iter().filter_map(|&i| self.rows[i].1["name"].as_str().map(str::to_owned))
-            .collect::<BTreeSet<_>>();
-        if names.len() == live.len() && small_live_batch(&names, &self.by_name, &self.rows) {
-            self.stale = names;
-            self.schedule_refresh(now, PULSE);
+        let Some(names) = self.live_names(live) else { return };
+        self.stale = names;
+        self.schedule_refresh(now, PULSE);
+    }
+
+    fn pulse_batch(&self) -> bool {
+        if self.stale.len() <= LIVE_SAMPLE_LIMIT {
+            return (self.stale.len() == 1 || self.indexed && self.live_subset.is_some())
+                && small_live_batch(&self.stale, &self.by_name, &self.rows);
         }
+        // The journal already named these rows. Larger bursts can skip
+        // debounce only on a settled stream with exact indexed membership.
+        let Some(live) = self.settled_live_subset() else { return false };
+        self.stale.len() <= live.len() && self.stale.iter().all(|name| {
+            let Some([index]) = self.by_name.get(name).map(Vec::as_slice) else { return false };
+            live.binary_search(index).is_ok()
+                && self.rows.get(*index).is_some_and(|(_, row)| catalog::refreshable(row))
+        })
     }
 
     fn finish_catalog_pulse(&mut self, now: Instant, whole: Option<&'static str>, names: BTreeSet<String>) {
@@ -2317,11 +2375,10 @@ impl<'a> Watch<'a> {
             // bounded set of unambiguous live rows, never a scan or probe.
             if self.refresh_due.is_none() && (self.listing_due.is_none() || self.publication_retry_until.is_some())
                 && !self.stale_native && self.probe_due.is_none()
-                && (self.stale.len() == 1 || self.indexed && self.live_subset.is_some())
-                && small_live_batch(&self.stale, &self.by_name, &self.rows)
+                && self.pulse_batch()
             {
                 self.schedule_refresh(now, PULSE);
-                self.recovery.requested = self.recovery.after.is_some();
+                self.recovery.requested = self.stale.len() <= LIVE_SAMPLE_LIMIT && self.recovery.after.is_some();
             } else {
                 self.schedule_refresh(now + DEBOUNCE, LISTING_GAP);
             }
@@ -3491,7 +3548,7 @@ mod tests {
         watch.snapshot_sent = true;
         watch.listing_due = Some(now);
         watch.publication_retry_until = Some(now + FULL);
-        for live in [None, Some(vec![]), Some((0..=LIVE_REFRESH_LIMIT).collect())] {
+        for live in [None, Some(vec![]), Some((0..=LIVE_SAMPLE_LIMIT).collect())] {
             watch.live_subset = live.map(catalog::LiveSubset::Complete);
             watch.defer_live_retry(now);
             assert_eq!(watch.listing_due, Some(now));
@@ -3538,21 +3595,21 @@ mod tests {
         watch.listing_due = Some(now + PROBE);
         watch.refreshed_at = Some(now);
         watch.source_revision = 42;
-        for i in 0..=LIVE_REFRESH_LIMIT {
+        for i in 0..=LIVE_SAMPLE_LIMIT {
             let name = format!("live-{i}");
             watch.by_name.insert(name.clone(), vec![i]);
             Arc::make_mut(&mut watch.rows).push((name.clone(),
                 json!({"tracked":true,"cwd_source":"tmux","name":name})));
         }
-        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=LIVE_REFRESH_LIMIT).collect()));
-        watch.probe_small_live_subset(now);
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=LIVE_SAMPLE_LIMIT).collect()));
+        watch.probe_live_subset(now, false);
         assert!(watch.refresh_due.is_none());
         watch.live_subset = Some(catalog::LiveSubset::Complete(vec![1, 2]));
         watch.by_name.insert("live-1".into(), vec![1, 3]);
-        watch.probe_small_live_subset(now);
+        watch.probe_live_subset(now, false);
         assert!(watch.refresh_due.is_none());
         watch.by_name.insert("live-1".into(), vec![1]);
-        watch.probe_small_live_subset(now);
+        watch.probe_live_subset(now, false);
         assert_eq!(watch.refresh_due, Some(now + PULSE));
         assert_eq!(watch.stale, BTreeSet::from(["live-1".into(), "live-2".into()]));
         assert_eq!(watch.source_revision, 42);
@@ -3716,8 +3773,8 @@ mod tests {
         watch.listing_due = None;
         assert_eq!(watch.refresh_deadline(), Some(early));
         // A terminal probe may expand the pending set before dispatch.
-        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=LIVE_REFRESH_LIMIT).collect()));
-        for i in 1..=LIVE_REFRESH_LIMIT {
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=LIVE_SAMPLE_LIMIT).collect()));
+        for i in 1..=LIVE_SAMPLE_LIMIT {
             let name = format!("live-{i}");
             watch.by_name.insert(name.clone(), vec![i]);
             Arc::make_mut(&mut watch.rows).push((name.clone(), json!({"tracked":true,"cwd_source":"tmux"})));
@@ -3765,6 +3822,86 @@ mod tests {
     }
 
     #[test]
+    fn larger_live_pulses_require_a_settled_index_and_keep_cost_spacing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, _received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        let now = Instant::now();
+        watch.indexed = true;
+        watch.snapshot_sent = true;
+        watch.pending = false;
+        watch.listing_due = None;
+        watch.probed_at = Some(now);
+        watch.full_observed_at = Some(now);
+        let limit = catalog::INDEXED_LIVE_LIMIT;
+        for i in 0..=limit {
+            let name = format!("run-{i}");
+            watch.by_name.insert(name.clone(), vec![i]);
+            Arc::make_mut(&mut watch.rows).push((name.clone(),
+                json!({"name":name, "tracked":true, "cwd_source":"tmux"})));
+        }
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..limit).collect()));
+        for n in [LIVE_SAMPLE_LIMIT + 1, 32, limit] {
+            watch.stale = (0..n).map(|i| format!("run-{i}")).collect();
+            assert!(watch.pulse_batch());
+        }
+        watch.stale.insert(format!("run-{limit}"));
+        assert!(!watch.pulse_batch());
+        watch.stale.remove("run-0");
+        assert!(!watch.pulse_batch()); // Same length, one nonmember.
+        watch.stale.remove(&format!("run-{limit}"));
+        watch.by_name.insert("run-1".into(), vec![1, 2]);
+        assert!(!watch.pulse_batch());
+        watch.by_name.insert("run-1".into(), vec![1]);
+        let retry = |watch: &Watch<'_>| watch.live_retry_policy(Some("revision_unready"));
+        let ordinary = (false, Duration::ZERO);
+        assert_eq!(retry(&watch), (true, PROBE));
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..limit).collect(), Arc::default()));
+        for cause in ["revision_unready", "revision_pending", "index_pending"] {
+            assert_eq!(watch.live_retry_policy(Some(cause)), (true, PROBE));
+        }
+        for cause in ["journal_pending", "revision_stamp", "revision_gap", "revision_tombstone"] {
+            assert_eq!(watch.live_retry_policy(Some(cause)), ordinary);
+        }
+        assert!(watch.pulse_batch());
+        watch.pending = true;
+        assert!(!watch.pulse_batch());
+        assert_eq!(retry(&watch), ordinary);
+        watch.pending = false;
+        watch.catalog_resync = true;
+        assert!(!watch.pulse_batch());
+        assert_eq!(retry(&watch), ordinary);
+        watch.catalog_resync = false;
+        watch.listing_due = Some(now);
+        assert!(!watch.pulse_batch());
+        assert_eq!(retry(&watch), ordinary);
+        watch.listing_due = None;
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..=limit).collect()));
+        assert_eq!(retry(&watch), ordinary);
+        watch.live_subset = Some(catalog::LiveSubset::Complete((0..limit).collect()));
+        assert!(watch.small_targets().is_none());
+        assert!(!watch.can_defer_publication());
+        let names = std::mem::take(&mut watch.stale);
+        let cost = Duration::from_millis(300);
+        watch.record_refresh_cost(now, cost, Duration::ZERO);
+        watch.recovery.completed(now + cost, cost);
+        watch.finish_catalog_pulse(now + cost, None, names);
+        assert_eq!(watch.refresh_deadline(), Some(now + cost * 4));
+        watch.refresh_due = None;
+        watch.stale.clear();
+        watch.source_revision = 57;
+        watch.journal_max = 86;
+        watch.probe_live_subset(now, false);
+        assert!(watch.refresh_due.is_none());
+        watch.probe_live_subset(now, true);
+        assert_eq!(watch.stale.len(), limit);
+        assert_eq!(watch.refresh_deadline(), Some(now + cost * 4));
+        assert_eq!((watch.source_revision, watch.journal_max), (57, 86));
+    }
+
+    #[test]
     fn small_live_batches_use_the_pulse_but_keep_cost_and_bulk_limits() {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path());
@@ -3781,7 +3918,7 @@ mod tests {
         watch.by_name = BTreeMap::from([
             ("live".into(), vec![0]), ("saved".into(), vec![1]), ("duplicate".into(), vec![0, 1]),
         ]);
-        let labels = (0..=LIVE_REFRESH_LIMIT).map(|i| format!("session-{i}")).collect::<Vec<_>>();
+        let labels = (0..=LIVE_SAMPLE_LIMIT).map(|i| format!("session-{i}")).collect::<Vec<_>>();
         for label in &labels {
             let rows = Arc::make_mut(&mut watch.rows);
             watch.by_name.insert(label.clone(), vec![rows.len()]);
@@ -3803,7 +3940,7 @@ mod tests {
         assert_eq!(due(&["live"], slow, Some(now)), now + slow * 4);
         let batch = labels.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(due(&batch[..2], Duration::ZERO, None), now);
-        assert_eq!(due(&batch[..LIVE_REFRESH_LIMIT], slow, Some(now)), now + slow * 4);
+        assert_eq!(due(&batch[..LIVE_SAMPLE_LIMIT], slow, Some(now)), now + slow * 4);
         assert_eq!(due(&batch, Duration::ZERO, None), now + DEBOUNCE);
         for names in [&["live", "saved"][..], &["saved"], &["duplicate"], &["missing"]] {
             assert_eq!(due(names, Duration::ZERO, None), now + DEBOUNCE);
