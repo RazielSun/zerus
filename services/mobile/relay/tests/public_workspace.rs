@@ -338,6 +338,90 @@ async fn typed_two_phase_enrollment_and_encrypted_roundtrip_keep_no_private_text
     store.db.close().await;
 }
 #[tokio::test]
+async fn snapshot_idle_hint_is_scoped_to_a_live_node_at_the_current_head() {
+    let backend = Backend::new(config()).await;
+    let store = backend.store().await;
+    let (computer, node_token, mut state, node) = create(&store).await;
+    let (_, secret, phone) = enroll(&store, &computer, &node, &mut state, DeviceRole::Phone).await;
+    let (other, _, mut other_state, other_node) = create(&store).await;
+    enroll(
+        &store,
+        &other,
+        &other_node,
+        &mut other_state,
+        DeviceRole::Phone,
+    )
+    .await;
+    let head = state.revision as i64;
+    let page = || store.membership_changes(&node, head, 100);
+    let idle = "snapshot_idle_v1";
+    assert!(page().await.unwrap().get(idle).is_none());
+    // A new pairing without its first poll and a coalesced last_seen both
+    // protect active phones. A device in another workspace has no effect.
+    store
+        .db
+        .exec(
+            "UPDATE devices SET last_seen=NULL WHERE id=?",
+            args![&phone.id],
+        )
+        .await
+        .unwrap();
+    assert!(page().await.unwrap().get(idle).is_none());
+    store
+        .db
+        .exec(
+            "UPDATE devices SET paired_at=?,last_seen=? WHERE id=?",
+            args![now() - 800., now() - 310., &phone.id],
+        )
+        .await
+        .unwrap();
+    assert!(page().await.unwrap().get(idle).is_none());
+    store
+        .db
+        .exec(
+            "UPDATE devices SET last_seen=? WHERE id=?",
+            args![now() - 400., &phone.id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(page().await.unwrap()[idle], true);
+    assert!(store
+        .membership_changes(&node, head - 1, 100)
+        .await
+        .unwrap()
+        .get(idle)
+        .is_none());
+    assert!(store
+        .membership_changes(&phone, head, 100)
+        .await
+        .unwrap()
+        .get(idle)
+        .is_none());
+    let server = Server::start(&store).await;
+    let client = Client::new();
+    let response: Value = client
+        .get(server.at(&format!("/v2/node/membership?after={head}")))
+        .bearer_auth(&node_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response[idle], true);
+    let response = client
+        .get(server.at("/v2/computers"))
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(page().await.unwrap().get(idle).is_none());
+    server.stop().await;
+    store.db.close().await;
+}
+
+#[tokio::test]
 async fn member_changes_are_cas_ordered_and_revocation_cannot_replay_a_claim() {
     let backend = Backend::new(config()).await;
     let store = backend.store().await;

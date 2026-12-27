@@ -285,17 +285,19 @@ impl<N: Native + 'static> Engine<'_, N> {
     }
     async fn refresh(&self) -> Result<Rc<Profile>> {
         let _local = self.authorization.lock().await;
-        let next = match workspace::refresh_and_approve(self.private_dir, self.relay).await {
-            Ok(profile) => profile,
-            Err(_) => {
-                // Only a locally verified signed tombstone ends this generation.
-                // A relay authorization error may be transient or malicious.
-                if workspace::is_verified_retired(self.private_dir).unwrap_or(false) {
-                    self.connector.stopping.set();
+        let started = crate::now() as u64;
+        let (next, idle) =
+            match workspace::refresh_for_publication(self.private_dir, self.relay).await {
+                Ok(profile) => profile,
+                Err(_) => {
+                    // Only a locally verified signed tombstone ends this generation.
+                    // A relay authorization error may be transient or malicious.
+                    if workspace::is_verified_retired(self.private_dir).unwrap_or(false) {
+                        self.connector.stopping.set();
+                    }
+                    return Err(Failure::Retry);
                 }
-                return Err(Failure::Retry);
-            }
-        };
+            };
         let old = self.profile.borrow();
         if next.identity.device != old.identity.device
             || next.server_url != old.server_url
@@ -306,6 +308,9 @@ impl<N: Native + 'static> Engine<'_, N> {
             return Err(Failure::Retry);
         }
         drop(old);
+        self.snapshot_acks
+            .borrow_mut()
+            .activity(&next.membership.head, idle, started);
         let next = Rc::new(next);
         *self.profile.borrow_mut() = next.clone();
         Ok(next)
@@ -493,11 +498,21 @@ impl<N: Native + 'static> Engine<'_, N> {
             .unwrap_or(alerts::Delivery::DEFAULT)
             .name();
         let mut snapshot = inventory::Snapshot::fit(row, plain, opted_in, &tier_signals)?;
-        if local {
-            *self.inventory.borrow_mut() = snapshot.retained.take();
+        let mut retained = snapshot.retained.take();
+        if local && snapshot.for_reader(false).is_some() {
+            *self.inventory.borrow_mut() = retained.take();
         }
         let now = crate::now() as u64;
         let bucket = now / 300;
+        let idle_key = if self
+            .snapshot_acks
+            .borrow()
+            .idle(&profile.membership.head, now)
+        {
+            Some(publication::idle_digest(machine, name, delivery, &signals)?)
+        } else {
+            None
+        };
         let recipients: Vec<String> = profile
             .membership
             .members
@@ -532,9 +547,20 @@ impl<N: Native + 'static> Engine<'_, N> {
                     &recipient.device_id,
                     crate::now() as u64,
                 );
+            // Authorization may have waited behind a refresh or an upload.
+            // Recheck the hint against the exact head at content release.
+            let quiet = idle_key.as_ref().filter(|_| {
+                current.membership.head == profile.membership.head
+                    && self
+                        .snapshot_acks
+                        .borrow()
+                        .idle(&current.membership.head, crate::now() as u64)
+            });
+            let idle = quiet.is_some();
             let change = zerus_relay::json::digest(encoded(&(
                 sync,
-                &snapshot.listing_digest,
+                idle,
+                quiet.unwrap_or(&snapshot.listing_digest),
                 &current.membership.head,
                 recipient,
                 opted_in,
@@ -544,7 +570,7 @@ impl<N: Native + 'static> Engine<'_, N> {
             if self
                 .snapshot_acks
                 .borrow_mut()
-                .current(&slot, &change, crate::now() as u64)
+                .current(&slot, &change, crate::now() as u64, idle)
                 && !self
                     .snapshot_sync
                     .borrow()
@@ -555,9 +581,12 @@ impl<N: Native + 'static> Engine<'_, N> {
             }
             let identity = checked(Identity::from_record(&current.identity))?;
             let frame = if sync {
-                self.snapshot_sync
-                    .borrow()
-                    .frame(&slot, machine, plain, crate::now() as u64)?
+                self.snapshot_sync.borrow().frame(
+                    &slot,
+                    machine,
+                    plain,
+                    (!idle).then(|| crate::now() as u64),
+                )?
             } else {
                 None
             };
@@ -609,6 +638,11 @@ impl<N: Native + 'static> Engine<'_, N> {
             if body.len() > MAX_SMALL {
                 return Err(Failure::Retry);
             }
+            // Until a new tiered packet is actually sent, a returning phone
+            // can still page the revision in the last published envelope.
+            if tiered && retained.is_some() {
+                *self.inventory.borrow_mut() = retained.take();
+            }
             let response = call(
                 self.relay,
                 Method::POST,
@@ -618,9 +652,14 @@ impl<N: Native + 'static> Engine<'_, N> {
             )
             .await?;
             if response["ok"] == true {
-                self.snapshot_sync
-                    .borrow_mut()
-                    .confirmed(&slot, plain, frame.as_ref(), now);
+                // Idle frames must stand alone past the 30s recovery window.
+                // Start a fresh patch chain when a phone returns.
+                self.snapshot_sync.borrow_mut().confirmed(
+                    &slot,
+                    plain,
+                    frame.as_ref().filter(|_| !idle),
+                    now,
+                );
                 self.snapshot_acks
                     .borrow_mut()
                     .acknowledged(slot, change, now);
@@ -1038,6 +1077,13 @@ impl<N: Native + 'static> Engine<'_, N> {
         {
             return Err(Failure::Retry);
         }
+        // A verified phone request is direct evidence of activity, even if a
+        // concurrent membership read saw an idle workspace.
+        self.snapshot_acks.borrow_mut().activity(
+            &profile.membership.head,
+            false,
+            crate::now() as u64,
+        );
         // A transport preference, never a native argument. Earlier gateways
         // discard the entire binding and return a normal full inspection.
         let sync = h.operation_class == OperationClass::Read

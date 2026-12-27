@@ -175,6 +175,7 @@ struct Receiver {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rows: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     confirm: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    idle: std::sync::Arc<std::sync::atomic::AtomicBool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 impl Receiver {
@@ -182,6 +183,9 @@ impl Receiver {
         Self::with_membership(Value::Null)
     }
     fn with_membership(membership: Value) -> Self {
+        let mut idle_page = membership.clone();
+        idle_page["snapshot_idle_v1"] = json!(true);
+        let idle_page = serde_json::to_vec(&idle_page).unwrap();
         let membership = serde_json::to_vec(&membership).unwrap();
         use std::sync::{
             atomic::{AtomicBool, Ordering},
@@ -196,6 +200,8 @@ impl Receiver {
         let captured = Arc::clone(&rows);
         let confirm = Arc::new(AtomicBool::new(true));
         let confirmed = Arc::clone(&confirm);
+        let idle = Arc::new(AtomicBool::new(false));
+        let idle_workspace = Arc::clone(&idle);
         let task = tokio::task::spawn_blocking(move || {
             let until = Instant::now() + Duration::from_secs(15);
             while !stopped.load(Ordering::SeqCst) && Instant::now() < until {
@@ -246,7 +252,11 @@ impl Receiver {
                 );
                 captured.lock().unwrap().push(row);
                 let reply: &[u8] = if header.starts_with("GET /v2/node/membership?") {
-                    &membership
+                    if idle_workspace.load(Ordering::SeqCst) {
+                        &idle_page
+                    } else {
+                        &membership
+                    }
                 } else if confirmed.load(Ordering::SeqCst) {
                     br#"{"ok":true}"#
                 } else {
@@ -266,6 +276,7 @@ impl Receiver {
             stop,
             rows,
             confirm,
+            idle,
             task: Some(task),
         }
     }
@@ -512,7 +523,11 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
     assert_eq!(phone_bytes(4, &legacy), std::slice::from_ref(&original));
     assert_eq!(phone_bytes(4, &expired), std::slice::from_ref(&original));
     let start = receiver.requests().len();
-    publish(big).await.unwrap();
+    engine
+        .snapshot_acks
+        .borrow_mut()
+        .activity(&profile.membership.head, true, crate::now() as u64);
+    publish(big.clone()).await.unwrap();
     assert!(phone_bytes(start, &legacy).is_empty());
     assert!(phone_bytes(start, &expired).is_empty());
     let packet: Value = serde_json::from_slice(&phone_bytes(start, &f.phone)[0]).unwrap();
@@ -545,6 +560,10 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
         .collect();
     assert_eq!(signal_kinds, HashSet::from(["input", "error", "completed"]));
 
+    // A suppressed change must leave the published revision pageable.
+    big["sessions"][45]["details"] = json!("next listing");
+    publish(big).await.unwrap();
+    assert_eq!(phone_bytes(start, &f.phone).len(), 1);
     let page_request = |id| {
         inventory_wire(
             &f,
@@ -1080,6 +1099,96 @@ async fn quiet_listings_still_signal_and_only_confirmed_snapshots_can_be_skipped
         .await
         .unwrap();
     assert_eq!(uploads().len(), 6);
+    receiver.finish().await;
+}
+
+#[tokio::test]
+async fn idle_coalesces_listing_churn_but_alerts_and_returning_readers_are_immediate() {
+    check_idle_publication(32 * 1024).await;
+}
+
+#[tokio::test]
+#[ignore = "synthetic upload measurement with large listings"]
+async fn measure_idle_snapshot_uploads() {
+    check_idle_publication(624 * 1024).await;
+}
+
+async fn check_idle_publication(size: usize) {
+    use std::sync::atomic::Ordering;
+    let mut f = Fixture::new();
+    let initial = workspace::load_active(&f.private_dir).unwrap();
+    let receiver = Receiver::with_membership(json!({
+        "changes": [], "membership_revision": initial.membership.revision,
+        "membership_head": initial.membership.head, "next_after":null
+    }));
+    let profile = receiver.bind(&mut f);
+    let gateway = &profile.identity.device;
+    let engine = f.engine();
+    let send = |sample, phase| {
+        engine.snapshot(
+            &profile,
+            MACHINE,
+            &gateway.device_id,
+            "Fixture",
+            json!({"host":"fixture","sessions":[{"name":"codex/fixture/one","phase":phase,
+            "last_event_at":sample, "details":"a".repeat(size)}]}),
+            json!({"idle_seconds":sample,"locked":false}),
+        )
+    };
+    let totals = || {
+        let rows = receiver.rows.lock().unwrap();
+        let mut bytes = 0;
+        let mut snapshots = 0;
+        let mut signals = 0;
+        for (line, body) in rows.iter() {
+            if line.starts_with("POST /v2/node/snapshot ") {
+                snapshots += 1;
+                bytes += encoded(body).unwrap().len();
+            } else if line.starts_with("POST /v2/node/signals ") {
+                signals += 1;
+            }
+        }
+        (snapshots, signals, bytes)
+    };
+    // Same twelve changed listings, first with a legacy relay, then idle.
+    for idle in [false, true] {
+        receiver.idle.store(idle, Ordering::SeqCst);
+        for sample in 0..12 {
+            engine.refresh().await.unwrap();
+            send(sample, "busy").await.unwrap();
+        }
+        let (snapshots, signals, bytes) = totals();
+        eprintln!(
+            "idle={idle} snapshots={snapshots} signals={signals} snapshot_body_bytes={bytes}"
+        );
+        assert_eq!(signals, 12);
+        assert_eq!(snapshots, if idle { 1 } else { 12 });
+        assert!(bytes >= snapshots * size);
+        receiver.rows.lock().unwrap().clear();
+    }
+
+    send(12, "input").await.unwrap();
+    send(13, "input").await.unwrap();
+    send(14, "busy").await.unwrap();
+    assert_eq!(totals().0, 2);
+    assert_eq!(receiver.requests()[1].1["signals"][0]["kind"], "input");
+    // An unconfirmed upload must be retried even during idle.
+    receiver.confirm.store(false, Ordering::SeqCst);
+    send(15, "error").await.unwrap();
+    receiver.confirm.store(true, Ordering::SeqCst);
+    send(16, "error").await.unwrap();
+    send(17, "error").await.unwrap();
+    assert_eq!(totals().0, 4);
+    receiver.idle.store(false, Ordering::SeqCst);
+    engine.refresh().await.unwrap();
+    send(18, "error").await.unwrap();
+    assert_eq!(totals().0, 5);
+    let packets = receiver.requests();
+    let last = &packets[packets.len() - 2].1;
+    let envelope: EncryptedEnvelope = serde_json::from_value(last["envelope"].clone()).unwrap();
+    let raw = crypto::open(&f.phone, gateway, &envelope.header, &envelope).unwrap();
+    let row: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(row["snapshot"]["sessions"][0]["last_event_at"], 18);
     receiver.finish().await;
 }
 

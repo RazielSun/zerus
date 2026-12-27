@@ -88,9 +88,15 @@ the indicated full row. The relay can observe changes in ciphertext length.
 
 Only a full row acknowledged by the relay can become a source. Each update
 uses that full row directly, so phones can skip intermediate updates. The
-gateway sends a fresh full row on the first successful refresh after 30
-seconds, even if the listing is unchanged. Each endpoint keeps at most 16
+gateway normally sends a fresh full row on the first successful refresh after
+30 seconds, even if the listing is unchanged. Each endpoint keeps at most 16
 sources in memory, scoped to the membership, recipient and route.
+
+When all phones appear idle, the relay can provide an optional, short-lived
+[`snapshot_idle_v1` hint](../services/mobile/connector/README.md#idle-phones).
+It affects only publication timing. Idle uploads always carry a complete row
+and never require a patch source. The gateway starts a fresh chain on return.
+The hint grants no authorization and cannot change membership or native state.
 
 Phones authenticate the envelope before decompression and check the resulting
 hash and routing fields before admitting the row. The compressed data,
