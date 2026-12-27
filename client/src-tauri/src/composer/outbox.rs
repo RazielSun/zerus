@@ -653,12 +653,28 @@ impl Composers {
         epoch: u64,
         text: &str,
     ) -> Result<Option<oneshot::Receiver<SendReply>>, SendReply> {
+        self.offer_draft(hub, handle, rev, epoch, text, None)
+    }
+
+    /// The speech composer supplies a native snapshot of the editor plus
+    /// its recordings. The editable draft remains untouched until enqueue.
+    pub(super) fn offer_draft(
+        &self,
+        hub: &mut Hub,
+        handle: u64,
+        rev: u64,
+        epoch: u64,
+        editor: &str,
+        combined: Option<&Draft>,
+    ) -> Result<Option<oneshot::Receiver<SendReply>>, SendReply> {
         let Some(ctx) = self.context(hub) else {
             return Ok(None);
         };
         let Some(c) = hub.composers.get(&ctx.key).filter(|c| c.handle == handle) else {
             return Err(SendReply::Busy);
         };
+        let draft = combined.unwrap_or(&c.draft);
+        let text = draft.text.as_str();
         let ready = match self.manual_send(hub, &ctx, c) {
             ManualSend::Direct => return Ok(None),
             ManualSend::Wait => None,
@@ -681,11 +697,11 @@ impl Composers {
             || c.storage_error.is_some()
             || c.rev != rev
             || c.text_epoch != epoch
-            || c.draft.text != text
-            || !c.has_content()
+            || c.draft.text != editor
+            || (combined.is_none() && !c.has_content())
             || text.len() > MAX_TEXT_BYTES
             || !self.question_part(hub).1
-            || (!c.draft.attachments.is_empty()
+            || (!draft.attachments.is_empty()
                 && ctx
                     .details
                     .as_ref()
@@ -703,7 +719,7 @@ impl Composers {
                 error: true,
             });
         }
-        if !outbox::capacity(&c.outbox, text, &c.draft.attachments) {
+        if !outbox::capacity(&c.outbox, text, &draft.attachments) {
             return Err(SendReply::Notice {
                 text: "The local message queue is full. The draft is still in the editor.".into(),
                 error: true,
@@ -729,7 +745,7 @@ impl Composers {
             catalog_key: ctx.session.key,
             draft_key: ctx.key.clone(),
             text: text.to_owned(),
-            attachments: c.draft.attachments.clone(),
+            attachments: draft.attachments.clone(),
             state: if ready.is_some() {
                 State::Reserved
             } else {

@@ -4144,7 +4144,53 @@ it("refreshes Voice when a new Codex run becomes ready before its first conversa
   expect(commands.mock.calls.filter(([, , input]) => input.kind === "press")).toHaveLength(1);
 });
 
-it("keeps recording across app switches and hands one Activity preview over to the native voice receipt", async () => {
+it("sends a composed draft only through the voice controller and cancels its countdown on edits", async () => {
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge,"voiceOpen").mockImplementation(async (_, receive) => { emit=receive; });
+  const commands = vi.spyOn(bridge,"voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge,"voiceClose").mockResolvedValue();
+  onTestFinished(() => {connect.mockRestore();commands.mockRestore();close.mockRestore();});
+  const row=fixtureRow("Combined");
+  const file={ name:"evidence.log", path:"draft/1/1/0", reference:"", mime:"text/plain", bytes:12, excerpt:null };
+  const view={...sessionComposer(row), handle:405, available:true, unavailable_reason:"", can_send:true, attachments_available:true, attachments:[file], text:"Review the trace"};
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const clips=[1,2].map(n=>({id:uuid(n),waveform:[],duration_ms:n*1000,transcript:"Note "+n}));
+  const show=(countdown?:number) => {
+    const shown: Partial<import("../../store/voice").VoiceShown> = {
+    key:view.key,state:"preview",id:clips[1].id,preview:"Voice 0:02",provider:0,providers:[{label:"Local", profile:{machine_id:"test",profile_id:"one"}}],voice_enabled:true,
+    play_enabled:true,discard_enabled:true,clips,send_enabled:!countdown,countdown,
+    };
+    emit({kind:"shown",shown:shown as import("../../store/voice").VoiceShown});
+  };
+  show();
+  expect(host.querySelectorAll(".cmp-recordings .vp-btn")).toHaveLength(2);
+  expect(host.querySelector(".cmp-combined-files")?.textContent).toContain(file.name);
+  expect(host.querySelectorAll(".cmp-send")).toHaveLength(1);
+  host.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
+  expect(host.querySelector(".cmp-recordings .vm-text")?.textContent).toBe("Note 1");
+  const field=host.querySelector<HTMLTextAreaElement>(".cmp-editor")!;
+  commands.mockClear();
+  field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  await vi.waitFor(()=>expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"send"}));
+  show(33);
+  const edit = vi.fn();
+  transport.composer = (name, args) => { if (name === "composer_edit") edit(args?.text); };
+  field.value+="!";
+  field.dispatchEvent(new InputEvent("input",{bubbles:true}));
+  await flush();
+  expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  expect(composer.text()).toBe("Review the trace!");
+  await composer.flush();
+  expect(edit).toHaveBeenCalledWith("Review the trace!");
+  transport.composer=undefined;
+  show();
+  host.querySelectorAll<HTMLButtonElement>(".cmp-recordings .vm-trash")[0].click();
+  await flush();
+  expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"discard_clip",id:clips[0].id});
+});
+
+it("keeps recording across app switches, previews by the editor and projects only a receipt in Activity", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
   let emit!: Parameters<typeof bridge.voiceOpen>[1];
@@ -4197,22 +4243,20 @@ it("keeps recording across app switches and hands one Activity preview over to t
     }
   }
   show({});
-  const player = () => host.querySelector<HTMLButtonElement>(".act-scroll .media .vp-btn");
+  const player = () => host.querySelector<HTMLButtonElement>(".cmp-recordings .vp-btn");
   const action = () => host.querySelector<HTMLButtonElement>(".vm-action");
   await vi.waitFor(() => expect(player()?.disabled).toBe(false));
   const original = player()!;
   expect(host.querySelector(".cmp-voice-panel")).toBeNull();
   const arm = (ticket:number) => show({countdown:ticket,send_enabled:false,provider_enabled:false,refresh_enabled:false});
   const send = action()!;
-  const header = host.querySelector(".act-scroll .media header")!;
-  const sender = header.querySelector("b"), timestamp = header.querySelector(".act-time");
+  expect(host.querySelector(".act-scroll .media")).toBeNull();
+  expect(host.querySelectorAll(".cmp-actions .cmp-send")).toHaveLength(1);
   send.focus();
   arm(1);
   expect(action()).toBe(send);
   expect(document.activeElement).toBe(send);
-  expect(header.querySelector(".vm-clock")).toBeNull();
-  expect(header.querySelector("b")).toBe(sender);
-  expect(header.querySelector(".act-time")).toBe(timestamp);
+  expect(host.querySelector(".cmp-send .vm-clock")).not.toBeNull();
   const clock = send.querySelector<HTMLElement>(".vm-clock")!;
   expect(clock.textContent).toBe("3");
   expect(send.textContent).toContain("Stop");
@@ -4231,7 +4275,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   arm(3);
   host.querySelector<HTMLButtonElement>(".vm-trash")!.click();
   await flush();
-  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard"});
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard_clip", id});
   arm(4);
   original.click();
   await flush();
@@ -4244,7 +4288,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   expect(action()?.textContent).toBe("Send");
   host.querySelector<HTMLButtonElement>(".vm-more")!.click();
   expect(menu()?.items.some(item => "label" in item && item.label === "Local")).toBe(true);
-  expect(host.querySelector(".media")!.textContent).not.toContain("Delete draft");
+  expect(host.querySelector(".cmp-recordings")!.textContent).not.toContain("Delete recording");
   setMenu(undefined);
   show({ provider:null, send_enabled:false, providers:[{ label:"Codex", profile:{ direct:uuid(4) } }] });
   expect(action()?.textContent).toBe("Choose");
@@ -4275,7 +4319,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   show({});
   action()!.click();
   await flush();
-  expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1);
+  await vi.waitFor(() => expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1));
   const scope = { run_id:row.run_id, conversation_id:row.conversation_id };
   const voice = { id, ...scope, created_at:now(), revision:2, state:"transcribing",
     audio:{ request_id:id, index:0, duration_ms:4224 } };
@@ -4283,7 +4327,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   emit({ kind:"message", key:view.key, message:voice });
   show({ state:"idle", id:"", preview:null });
   await flush();
-  expect(player()).toBe(original);
+  expect(player()).toBeNull();
   expect(action()).toBeNull();
   receive({ ...emptyBatch(), activity:[{ computer:"", key:`run:${row.run_id}`, kind:"state", payload:{
     rev:2, value:{ ...scope, voice_messages:[message] },
@@ -4291,7 +4335,7 @@ it("keeps recording across app switches and hands one Activity preview over to t
   await vi.waitFor(() => expect(host.querySelector(".vm-state")?.getAttribute("data-state")).toBe("transcribing"));
   await flush();
   expect(host.querySelectorAll(".media .vp-btn")).toHaveLength(1);
-  expect(player()).toBe(original);
+  expect(player()).toBeNull();
   expect(action()).toBeNull();
   expect(composer.text()).toBe(view.text);
   host.querySelector<HTMLButtonElement>(".vm-more")!.click();
@@ -4312,5 +4356,5 @@ it("keeps recording across app switches and hands one Activity preview over to t
   action()!.click();
   await flush();
   expect(delivery).toHaveBeenLastCalledWith(view.handle, row.run_id, row.conversation_id, id, false);
-  expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1);
+  await vi.waitFor(() => expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1));
 });

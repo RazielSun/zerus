@@ -260,7 +260,7 @@ pub(crate) struct Context {
     pub(crate) details: Option<Arc<Value>>,
     pub(super) awaiting_outbox_details: bool,
     pub(crate) facts: BlockFacts,
-    verified_send: Option<VerifiedTarget>,
+    pub(super) verified_send: Option<VerifiedTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1776,6 +1776,9 @@ impl Composers {
         if let Err(error) = saved {
             composer.sending = false;
             composer.delivering = None;
+            if let Some(watch) = composer.composed_done.take() {
+                let _ = watch.done.send(Err(error.clone()));
+            }
             // Nothing was sent: its reserved identity goes with the save.
             composer.checkpoint = None;
             composer.kept = None;
@@ -2156,6 +2159,9 @@ impl Composers {
             composer.delivering = None;
             composer.sending = false;
             composer.waiting = None;
+            if let Some(watch) = composer.composed_done.take() {
+                let _ = watch.done.send(super::voice::delivery_result(ok, uncertain, detail));
+            }
             composer.gave_up = None;
             // A local continuation or its admitted service delivery still
             // owns the same checkpoint here, before a definite end clears it.

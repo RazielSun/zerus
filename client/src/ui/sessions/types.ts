@@ -219,6 +219,7 @@ export interface Session {
 
 /** A file of a message, as Qt's attachment card shows it (ActivityView.cpp:759-782). */
 export interface ItemAttachment {
+  recordingBytes?: number;
   name: string;
   /** `{reference }{name}`. */
   caption: string;

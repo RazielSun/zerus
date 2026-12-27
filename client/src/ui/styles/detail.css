@@ -715,6 +715,31 @@
   .att-preview-cap { display: flex; gap: 8px; justify-content: space-between; padding: 6px 2px 0; font-size: var(--fs-xs); }
   /* Fixed slots: the record chip keeps one width for Voice, Video and Stop (0:07), so
      switching the mode or starting a recording never moves the other chips. */
+  .cmp-recordings { min-width: 0; max-height: clamp(150px, 32vh, 300px); overflow: auto; margin: 4px 0 6px; display: grid; grid-auto-rows: max-content; gap: 5px; }
+  .recording-strip {
+    --played: var(--z-color-accent);
+    --rest: color-mix(in srgb, var(--z-color-accent) 60%, var(--z-color-muted));
+    min-width: 0; border-radius: var(--z-radius-md); padding: 6px 8px;
+    background: color-mix(in srgb, var(--z-color-accent) 9%, var(--z-color-surface));
+    border: 1px solid color-mix(in srgb, var(--z-color-accent) 22%, transparent);
+  }
+  .act-body .recording-strip { margin-top: 6px; }
+  .recording-line { display: flex; align-items: center; gap: 6px; }
+  .recording-line .vp-btn { width: 36px; height: 36px; flex: none; }
+  .recording-line .vp-wave { height: 32px; min-width: 12px; flex: 1; margin: 0 4px; }
+  .recording-line .vp-bars { align-items: center; column-gap: min(3px, .7%); }
+  .recording-line .vp-caption { flex: none; }
+  .recording-strip .vm-text { overflow-wrap: anywhere; user-select: text; }
+  .cmp-combined-files, .cmp-combined-files > span, .cmp-combined-files button, .cmp-recording-options { display: flex; align-items: center; gap: 6px; }
+  .cmp-combined-files { flex-wrap: wrap; }
+  .cmp-combined-files > span { max-width: 100%; background: var(--z-color-surface); border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); padding-left: 8px; }
+  .cmp-combined-files .ell { font-size: var(--fs-sm); min-width: 0; }
+  .cmp-recording-options { min-width: 0; }
+  .cmp-recording-options:empty { display: none; }
+  .cmp-recording-options .vm-state { display: flex; align-items: center; gap: 6px; color: var(--z-color-warn); font-size: var(--fs-sm); }
+  .cmp-recording-options .vm-warning { overflow-wrap: anywhere; }
+  .cmp-toolbar .vm-more { margin-inline-start: 0; }
+  .tchip.rec-slot.append { width: auto; }
   .tchip.rec-slot { width: 96px; justify-content: flex-start; }
   .session-composer .cmp-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 4px 8px; padding-top: 5px; }
   .tv-composer .cmp-toolbar { display: flex; align-items: center; gap: 6px; height: 32px; padding: 4px 8px 0; overflow: hidden; }

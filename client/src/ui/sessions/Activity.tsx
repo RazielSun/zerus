@@ -31,6 +31,8 @@ import { computerOffline } from "../../store/catalog";
 import { VoiceFeed, createVoiceFeed, voiceInsertion } from "./voice-draft";
 import { voiceControls } from "./VoiceMessage";
 import { recordingBlob } from "./voice-playback";
+import { mediaTime, RecordingStrip, TranscriptButton, Waveform } from "./RecordingStrip";
+import { splitRecordings } from "./composed-message";
 import { cardTarget, createOpen, readCards, rowScope } from "./attachment-card";
 import { createStore, reconcile } from "solid-js/store";
 import { Icon } from "../lib/icons";
@@ -213,35 +215,6 @@ function layoutDisclosure(expanded: () => boolean | undefined = () => undefined,
 
 // ---------------------------------------------------------------------------
 // Voice and round-video messages (ActivityView.cpp:978-1025, VoicePlayerImage.h)
-
-const mediaTime = (ms: number) => {
-  const s = Math.floor(Math.max(0, ms) / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-};
-
-/** 32×32 transcript toggle: a down arrow beside an "A", or a chevron when open. */
-function TranscriptButton(props: { open: boolean; onToggle: () => void }) {
-  return (
-    <button class="vm-tbtn" data-tip={props.open ? tr("Hide transcript") : tr("Show transcript")} aria-label={props.open ? tr("Hide transcript") : tr("Show transcript")}
-      aria-expanded={props.open} onClick={props.onToggle}>
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <Show when={props.open} fallback={<path d="M10 8V19M6 15L10 19L14 15M16 24L20.5 12L25 24M17.5 20H23.5" />}><path d="M10 19L16 13L22 19" /></Show>
-      </svg>
-    </button>
-  );
-}
-
-function Waveform(props: { values: number[] }) {
-  const bars = () => (props.values.length === 64 ? props.values : []);
-  const layer = (cls: string) => (
-    <span class={`vp-bars ${cls}`}>
-      <Show when={bars().length} fallback={<i class="flat" />}>
-        <For each={bars()}>{(v) => <i style={{ height: `${Math.max(2, (27 * v) / 255)}px` }} />}</For>
-      </Show>
-    </span>
-  );
-  return <>{layer("rest")}{layer("played")}</>;
-}
 
 // A media file that cannot be opened, or that loads from a peer, is told in a toast.
 onMediaNotice((text) => toast(tr("Media"), text, "info", false));
@@ -667,7 +640,8 @@ export function OutgoingMessage(props: { item: ActivityItem; scope?: AttachmentS
 }
 
 function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
-  const it = () => props.item;
+  const composed = createMemo(() => splitRecordings(props.item));
+  const it = () => composed()?.item ?? props.item;
   const inboxScope = useContext(InboxScope);
   const query = useContext(HighlightQuery);
   return (
@@ -708,6 +682,10 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
           )}</For>
         </div>
       </Show>
+      <For each={composed()?.clips.map(c => c.id)}>{id => {
+        const clip = () => composed()!.clips.find(c => c.id === id)!;
+        return <RecordingStrip clip={clip()} target={cardTarget(clip().file, props.scope)} />;
+      }}</For>
       <Show when={it().outbox}>{(queued) => <OutboxActions item={queued()} />}</Show>
       <Show when={it().local?.actions.length}><LocalActions local={it().local!} /></Show>
       {/* Not delivered is not a refusal: OpenCode keeps the message and runs it first; Zerus never resends it. */}

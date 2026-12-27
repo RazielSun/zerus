@@ -417,9 +417,16 @@ impl Composers {
             uncertain: true,
             preserve: delivery.preserve,
         };
+        // A pending service offer is not the final answer to a composed send.
+        let watch = hub
+            .composers
+            .get_mut(&key)
+            .filter(|_| current)
+            .and_then(|c| c.composed_done.take());
         self.finish_in(&mut hub, &key, Some(delivery.revision), end);
         if current {
             if let Some(composer) = hub.composers.get_mut(&key) {
+                composer.composed_done = watch;
                 composer.error = false;
                 composer.notice = STILL_SENDING.into();
                 composer.handed = Some(Handed::new(plan, now));
@@ -602,6 +609,15 @@ impl Composers {
         let detail = hub.local.finished_as_is(key, plan.row(), &outcome);
         if let Some(composer) = hub.composers.get_mut(key) {
             composer.handed = None;
+            let mut original_editor = false;
+            if let Some(watch) = composer.composed_done.take() {
+                original_editor = watch.draft == composer.draft;
+                let _ = watch.done.send(super::voice::delivery_result(
+                    matches!(outcome, Outcome::Done { .. }),
+                    matches!(outcome, Outcome::Uncertain { .. }),
+                    &detail,
+                ));
+            }
             composer.timed_out_compaction = match (&outcome, plan) {
                 (Outcome::Failed { .. }, HandedPlan::Compact(plan))
                     if detail == compact_to_send::COMPACTION_UNCONFIRMED =>
@@ -617,8 +633,9 @@ impl Composers {
                     composer.checkpoint = None;
                     composer.notice.clear();
                     // Only the unchanged draft was the message.
-                    if send::message_digest(&composer.draft.text, &composer.draft.attachments)
-                        == plan.message_sha256()
+                    if original_editor
+                        || send::message_digest(&composer.draft.text, &composer.draft.attachments)
+                            == plan.message_sha256()
                     {
                         composer.draft = attachments::Draft::default();
                         composer.position = 0;

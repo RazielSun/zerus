@@ -1,29 +1,106 @@
 //! Voice uses this composer's current authoritative target and local-row owner.
 //! Recording locks edits and text sends, without persisting any recording flag.
+use super::send::SendReply;
 use super::Composers;
-use zerus_client_core::voice_composer::Target;
+use serde_json::{Map, Value};
+use zerus_client_core::attachments::{self, Draft};
+use zerus_client_core::voice_composer::{Composed, Target};
+
+pub(super) struct DeliveryWatch {
+    pub draft: Draft,
+    pub done: std::sync::mpsc::Sender<DeliveryResult>,
+}
+
+pub(super) type DeliveryResult = Result<Map<String, Value>, String>;
+
+pub(super) fn delivery_result(ok: bool, uncertain: bool, detail: &str) -> DeliveryResult {
+    if !ok && !uncertain {
+        return Err(detail.into());
+    }
+    Ok(Map::from_iter([("accepted".to_string(), Value::Bool(ok))]))
+}
+
+// An empty editor preserves the standalone voice route. Moving the caret
+// never invalidates a countdown, changing the text or files does.
+fn editor_revision(c: &super::Composer) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    if c.draft.text.is_empty() && c.draft.attachments.is_empty() {
+        return None;
+    }
+    let mut stamp = std::collections::hash_map::DefaultHasher::new();
+    (c.handle, c.text_epoch, c.attachments_rev, &c.draft.text).hash(&mut stamp);
+    Some(stamp.finish())
+}
+
+fn compose(mut draft: Draft, message: Composed) -> Result<Draft, String> {
+    if message.recordings.is_empty() {
+        return Err("The voice recording is invalid.".into());
+    }
+    for (index, (file, transcript)) in message.recordings.into_iter().enumerate() {
+        if transcript.trim().is_empty() {
+            return Err("The voice recording is invalid.".into());
+        }
+        if !draft.text.is_empty() {
+            draft.text.push_str("\n\n");
+        }
+        draft
+            .text
+            .push_str(&format!("Voice {}\n{}", index + 1, transcript));
+        draft.attachments.push(file);
+    }
+    if draft.text.len() > super::MAX_TEXT_BYTES {
+        return Err("Message exceeds 64 KiB.".into());
+    }
+    if draft.attachments.len() > attachments::MAX_ATTACHMENTS {
+        return Err(attachments::ATTACHMENT_LIMIT_MESSAGE.into());
+    }
+    if draft
+        .attachments
+        .iter()
+        .map(|file| file.bytes.len())
+        .sum::<usize>()
+        > attachments::MAX_TOTAL_BYTES
+        || draft
+            .attachments
+            .iter()
+            .any(|file| file.bytes.len() > attachments::MAX_ATTACHMENT_BYTES)
+    {
+        return Err("Attachments: 10 MiB per file, 20 MiB per message.".into());
+    }
+    Ok(draft)
+}
 
 /// A live host must explicitly support the pre-conversation voice contract.
 /// Reuse the text composer's exact first-input checks after every reconnect.
 pub(super) fn first_ready(ctx: &super::send::Context, composer: &super::Composer) -> bool {
-    let Some(details) = ctx.details.as_deref() else { return false };
+    let Some(details) = ctx.details.as_deref() else {
+        return false;
+    };
     ctx.row.agent == "codex"
         && details["first_voice_can_send"] == true
         && ctx.session.subagent.is_none()
         && !composer.uncertain
         && composer.handed.is_none()
         && ctx.session.name == ctx.row.name
-        && ctx.session.session_id.as_deref().is_some_and(|id| !id.is_empty() && details["session_id"] == id)
+        && ctx
+            .session
+            .session_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && details["session_id"] == id)
         && super::send::first_input_details(&ctx.row, details)
 }
 
 impl Composers {
     pub(crate) fn voice_target(&self, handle: u64) -> Option<Target> {
-        let hub = self.lock();
-        let ctx = self.context(&hub)?;
-        let (_, input_visible) = self.question_part(&hub);
+        self.voice_target_in(&self.lock(), handle)
+    }
+
+    fn voice_target_in(&self, hub: &super::Hub, handle: u64) -> Option<Target> {
+        let ctx = self.context(hub)?;
+        let (_, input_visible) = self.question_part(hub);
         let composer = hub.composers.get(&ctx.key).filter(|c| c.handle == handle)?;
-        let unsupported = cfg!(windows) && ctx.session.computer.is_empty()
+        let unsupported = cfg!(windows)
+            && ctx.session.computer.is_empty()
             && !matches!(ctx.row.agent.as_str(), "codex" | "claude" | "kimi");
         let reason = if unsupported {
             "Voice messages are available for local Codex, Claude and Kimi sessions.".into()
@@ -43,7 +120,10 @@ impl Composers {
         let archived = ctx.session.archived();
         let first_message = conversation.is_empty()
             && first_ready(&ctx, composer)
-            && matches!(self.manual_send(&hub, &ctx, composer), super::outbox::ManualSend::Direct);
+            && matches!(
+                self.manual_send(hub, &ctx, composer),
+                super::outbox::ManualSend::Direct
+            );
         Some(Target {
             legacy_key: super::legacy_draft_key(&ctx.session).unwrap_or_default(),
             key: ctx.key,
@@ -65,8 +145,82 @@ impl Composers {
             reason,
             warning,
             draft_only: false,
-            draft_revision: None,
+            draft_revision: editor_revision(composer),
         })
+    }
+
+    /// Called off the UI thread after all transcripts are durably saved.
+    /// Claim one normal send under the same lock as its last identity check.
+    pub(crate) fn send_composed(&self, message: Composed) -> DeliveryResult {
+        const CHANGED: &str = "The draft or session changed. Review the message and send again.";
+        let mut hub = self.lock();
+        let ctx = self.context(&hub).ok_or(CHANGED)?;
+        let c = hub.composers.get(&ctx.key).ok_or(CHANGED)?;
+        let current = self.voice_target_in(&hub, c.handle).ok_or(CHANGED)?;
+        if hub.closed
+            || !current.available
+            || !current.same_conversation(&message.target)
+            || current.draft_revision != message.target.draft_revision
+            || current.session_id != message.target.session_id
+            || (!current.warning.is_empty() && message.target.warning.is_empty())
+            || c.busy()
+            || c.uncertain
+            || c.checkpoint.is_some()
+            || c.handed.is_some()
+            || c.storage_error.is_some()
+            || c.composed_done.is_some()
+            || ctx.session.subagent.is_some()
+        {
+            return Err(CHANGED.into());
+        }
+        let session = super::send::session_view(self, &hub, c);
+        if !session.attachments_available {
+            return Err(session.attachments_reason);
+        }
+        let draft = compose(c.draft.clone(), message)?;
+        let (handle, rev, epoch, editor) = (c.handle, c.rev, c.text_epoch, c.draft.text.clone());
+        match self.offer_draft(&mut hub, handle, rev, epoch, &editor, Some(&draft)) {
+            Ok(Some(receipt)) => {
+                drop(hub);
+                return match receipt.blocking_recv() {
+                    Ok(SendReply::Accepted { .. }) => delivery_result(true, false, ""),
+                    Ok(SendReply::Notice { text, .. }) => Err(text),
+                    _ => delivery_result(false, true, ""),
+                };
+            }
+            Err(SendReply::Notice { text, .. }) => return Err(text),
+            Err(_) => return Err(CHANGED.into()),
+            Ok(None) => {}
+        }
+        if !session.available || ctx.ordinary_input_held(&hub) {
+            return Err(CHANGED.into());
+        }
+        let mut delivery = self.delivery(
+            &hub,
+            &ctx,
+            draft.text,
+            draft.attachments,
+            None,
+            None,
+            !current.warning.is_empty(),
+        );
+        delivery.verified_send = ctx.verified_send.clone();
+        let (done, result) = std::sync::mpsc::channel();
+        if !self.deliver(&mut hub, delivery) {
+            return Err(CHANGED.into());
+        }
+        let c = hub
+            .composers
+            .get_mut(&ctx.key)
+            .expect("delivery owns composer");
+        c.composed_done = Some(DeliveryWatch {
+            draft: c.draft.clone(),
+            done,
+        });
+        drop(hub);
+        result
+            .recv_timeout(std::time::Duration::from_secs(180))
+            .unwrap_or_else(|_| delivery_result(false, true, ""))
     }
 
     pub(crate) fn voice_recording(&self, owner: &str, key: Option<&str>) {
