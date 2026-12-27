@@ -251,7 +251,13 @@
   /* The chat overlays the provider tile. Its footprint never competes with the name or status. */
   .sc-chat { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; padding: 0; border-radius: 50%;
     pointer-events: auto; box-shadow: 0 0 0 1.5px var(--z-color-pane); }
-  .sc-chat[data-scope="project"] { --chat-color: #159762; }
+  .project-chat { display: inline-flex; flex: none; vertical-align: middle; margin-inline: 3px; }
+  .project-chat svg { width: 16px; height: 16px; }
+  .external-chat .dlg-body { overflow-wrap: anywhere; }
+  .external-chat .set-row { grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); }
+  .external-chat .set-row > :last-child { justify-self: end; min-width: 0; text-align: end; }
+  .external-chat .dlg-foot .btn bdi { min-width: 0; }
+  :is(.project-chat, .sc-chat)[data-scope="project"] { --chat-color: #159762; }
   .sc-chat[data-scope="session"] { --chat-color: #d58508; }
   .sc-chat svg { display: block; width: 100%; height: 100%; }
   .cc-tile .sc-chat { right: -3px; bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-color-pane); }

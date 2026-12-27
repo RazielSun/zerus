@@ -1,7 +1,7 @@
 import { speeds, speedLabel } from "./speed";
 import { useSessionViews } from "../../extensions/sessionViews";
 import { availableMessengers } from "../../extensions/messaging";
-import { ChatBadge, ChatBadges } from "./ChatBadge";
+import { ChatBadge, ChatBadges, ProjectChatBadge } from "./ChatBadge";
 import { chatTarget, createChatBadges, setChatTarget } from "../../store/externalChat";
 import { shortSessionId } from "./session-address";
 import { ResizeHandle } from "../components/ResizeHandle";
@@ -380,6 +380,7 @@ function Header(props: { row: Extract<Row, { type: "header" }>; list?: RowSource
       </svg>
       <Icon name="projects" size={16} class="gb-icon" />
       <span class="gb-name ell">{name()}</span>
+      <ProjectChatBadge project={props.row.project} />
       <Show when={props.row.working}><span class="gb-count working">● {props.row.working}</span></Show>
       <Show when={props.row.unread}><span class="gb-count hot">● {props.row.unread}</span></Show>
       <Show when={props.row.attention}><span class="gb-count hot">! {props.row.attention}</span></Show>

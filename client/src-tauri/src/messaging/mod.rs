@@ -233,7 +233,9 @@ struct Store {
     links: Vec<Binding>,
     #[serde(default)]
     forums: Vec<Forum>,
-    #[serde(default)]
+    // Read the original account-wide switch once. Never leave it on for
+    // older clients that cannot enforce project exclusions.
+    #[serde(default, skip_serializing)]
     automatic_since: Option<i64>,
     #[serde(default)]
     inactive_topics: VecDeque<topics::Inactive>,
@@ -268,6 +270,11 @@ impl Binding {
 
 impl Store {
     fn recover(&mut self) {
+        if let Some(since) = self.automatic_since.take() {
+            for forum in &mut self.forums {
+                forum.automatic_since = Some(since);
+            }
+        }
         for i in 0..self.links.len() {
             let (prior, rest) = self.links.split_at_mut(i);
             let link = &mut rest[0];
@@ -375,7 +382,12 @@ pub enum Command {
     },
     Automatic {
         key: String,
+        project: Option<String>,
         enabled: bool,
+    },
+    InheritAutomatic {
+        key: String,
+        project: String,
     },
     Export {
         key: String,
@@ -428,7 +440,6 @@ pub struct View {
     forums: Vec<topics::ForumView>,
     suggested: Option<topics::ForumView>,
     scope: Option<Scope>,
-    automatic: bool,
     forum_project: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bindings: Vec<ChatBinding>,
@@ -648,7 +659,6 @@ impl<A: Messenger> Worker<A> {
         let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
         let mut v = View {
             bindings: Vec::new(),
-            automatic: self.store.automatic_since.is_some(),
             scope: link.map(|l| l.chat.scope),
             forums: if s.is_none() {
                 self.store.forums.iter().map(Into::into).collect()
@@ -656,7 +666,7 @@ impl<A: Messenger> Worker<A> {
                 Vec::new()
             },
             suggested: s
-                .and_then(|s| self.suggestion(s).ok())
+                .and_then(|s| self.suggestion(s, None).ok())
                 .map(|(f, _)| f.into()),
             forum_project: None,
             bot: account.map(|a| a.bot.clone()),
@@ -813,6 +823,7 @@ impl<A: Messenger> Worker<A> {
             Command::Bindings => {
                 return Ok(View {
                     bindings: self.store.links.iter().map(ChatBinding::from).collect(),
+                    forums: self.store.forums.iter().map(Into::into).collect(),
                     ..View::default()
                 });
             }
@@ -890,29 +901,25 @@ impl<A: Messenger> Worker<A> {
                     .iter()
                     .position(|f| f.key == key)
                     .ok_or(STALE)?;
-                self.store.forums.remove(i);
-                if self.store.forums.is_empty() {
-                    self.store.automatic_since = None;
-                }
-                self.launches.clear();
+                let removed = self.store.forums.remove(i);
+                self.discard_launches_for(removed.project.as_deref());
                 self.auto_error = None;
                 self.persist()?;
             }
             Command::RemoveForum { .. } => return Err(STALE),
-            Command::Automatic { key, enabled } => {
-                if s.is_some()
-                    || account.is_none_or(|a| a.key != key)
-                    || (enabled && self.store.forums.is_empty())
-                {
-                    return Err(STALE);
-                }
-                self.store.automatic_since = enabled.then(|| chrono::Utc::now().timestamp());
-                self.launches.clear();
-                self.auto_error = None;
-                self.persist()?;
+            Command::Automatic {
+                key,
+                project,
+                enabled,
+            } if s.is_none() => {
+                self.set_automatic(&key, project.as_deref(), Some(enabled))?;
             }
+            Command::InheritAutomatic { key, project } if s.is_none() => {
+                self.set_automatic(&key, Some(&project), None)?;
+            }
+            Command::Automatic { .. } | Command::InheritAutomatic { .. } => return Err(STALE),
             Command::Export { key } => {
-                self.export(s.ok_or(STALE)?, &key, false)?;
+                self.export(s.ok_or(STALE)?, &key, None)?;
             }
             Command::Select { key } => {
                 let s = s.ok_or(STALE)?;

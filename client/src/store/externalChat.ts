@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { externalChat, onChatExport, type ChatScope, type ChatBinding, type ChatCommand, type ChatSelection, type ChatView } from "../bridge";
+import { externalChat, onChatExport, type ChatScope, type ChatBinding, type ChatCommand, type ChatForum, type ChatSelection, type ChatView } from "../bridge";
 import { machineCards } from "./machines";
 import type { Session } from "../ui/sessions/types";
 import type { Messenger } from "../extensions/messaging";
@@ -21,12 +21,19 @@ function watchExports(changed: () => void) {
 }
 
 type Link = { provider: Messenger; binding: ChatBinding };
+type Destination = { provider: Messenger; forum: ChatForum };
+export function automaticFor(forum: ChatForum, project: string) {
+  const override = forum.overrides?.[project];
+  return typeof override === "boolean" ? override : !!forum.automatic;
+}
 const targetKey = (host: string, session: string, conversation: string) => JSON.stringify([host, session, conversation]);
 
 /** One bounded local snapshot per enabled adapter, shared by every row and the strip. */
 export function createChatBadges(providers: () => readonly Messenger[]) {
   watchExports(refreshLinks);
-  const [index, setIndex] = createSignal<{ machines: Map<string, Link>; aliases: Map<string, Link> }>();
+  const [index, setIndex] = createSignal<{
+    machines: Map<string, Link>; aliases: Map<string, Link>; projects: Map<string | null, Destination>;
+  }>();
   createEffect(() => {
     linksRevision();
     let stale = false;
@@ -35,19 +42,23 @@ export function createChatBadges(providers: () => readonly Messenger[]) {
     if (!enabled.length) { setIndex(undefined); return; }
     void Promise.all(enabled.map(async provider => {
       const view = await externalChat(provider.id, { op: "bindings" }).catch(() => undefined);
-      return (view?.bindings ?? []).map(binding => ({ provider, binding }));
+      return { provider, view };
     })).then(groups => {
       if (stale) return;
       const machines = new Map<string, Link>(), aliases = new Map<string, Link>();
-      for (const link of groups.flat()) {
-        const { computer, machine, session, conversation } = link.binding;
-        machines.set(targetKey(machine, session, conversation), link);
-        aliases.set(targetKey(computer, session, conversation), link);
+      const projects = new Map<string | null, Destination>();
+      for (const { provider, view } of groups) {
+        for (const binding of view?.bindings ?? []) {
+          const { computer, machine, session, conversation } = binding;
+          machines.set(targetKey(machine, session, conversation), { provider, binding });
+          aliases.set(targetKey(computer, session, conversation), { provider, binding });
+        }
+        for (const forum of view?.forums ?? []) projects.set(forum.project, { provider, forum });
       }
-      setIndex({ machines, aliases });
+      setIndex({ machines, aliases, projects });
     });
   });
-  return (row: Session) => {
+  function session(row: Session) {
     const links = index();
     if (!links || !row.sessionId || !row.conversationId) return;
     // A resumed run keeps the binding. A different machine behind the same alias does not.
@@ -56,7 +67,13 @@ export function createChatBadges(providers: () => readonly Messenger[]) {
       ? links.machines.get(targetKey(machine, row.sessionId, row.conversationId))
       : links.aliases.get(targetKey(row.computer, row.sessionId, row.conversationId));
     return link?.provider.settings.visible() ? link : undefined;
-  };
+  }
+  function project(id: string) {
+    const projects = index()?.projects;
+    const dest = projects?.get(id) ?? projects?.get(null);
+    return dest?.provider.settings.visible() ? dest : undefined;
+  }
+  return { session, project };
 }
 
 /** One screen owns one short-lived pairing. Never persist its ticket or the user's token. */
@@ -97,11 +114,11 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
       if (closed || attempt !== generation) return;
       // Only fixed native errors are returned. The token must not be echoed.
       setError(chatError(provider, reason));
-      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "automatic", "remove_forum"].includes(command.op))
+      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "automatic", "inherit_automatic", "remove_forum"].includes(command.op))
         setView(await request({ op: "status" }).catch(() => undefined));
     } finally {
       // Unlink can remove the binding even if leaving the group fails.
-      if (["confirm", "unlink", "disconnect", "export"].includes(command.op)) refreshLinks();
+      if (["confirm", "unlink", "disconnect", "export", "remove_forum", "automatic", "inherit_automatic"].includes(command.op)) refreshLinks();
       if (!closed && attempt === generation) {
         setBusy(false);
         if (!refresh) setConfirming(false);

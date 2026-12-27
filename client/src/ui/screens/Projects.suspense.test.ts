@@ -7,20 +7,21 @@ import { createComponent, Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import type { Project, ProjectsView } from "../../types";
 
-const state = vi.hoisted(() => ({ exists: vi.fn() }));
+const state = vi.hoisted(() => ({ exists: vi.fn(), telegram: false }));
 vi.mock("../../store/projects", async () => {
   const { createSignal } = await import("solid-js");
   const [projectsPage, setProjectsPage] = createSignal<ProjectsView>({ loaded: true, status: "", status_error: false, conflicts: 0, unconnected: [], notice: null, projects: [], swarm_id: "" });
   return { projectsPage, setProjectsPage };
 });
 vi.mock("../../store/organization", () => ({ grouping: () => ({ ready: true, headers: [] }), projectToShow: () => undefined, setProjectToShow: vi.fn(), setDefaultProject: vi.fn(), changeProjectFolder: vi.fn() }));
-vi.mock("../../store/settings", () => ({ flag: () => false, num: () => 240, setSetting: vi.fn(), settingsLoaded: () => true }));
+vi.mock("../../store/settings", () => ({ flag: (key: string) => key === "extensions/messaging.telegram" && state.telegram,
+  num: () => 240, setSetting: vi.fn(), settingsLoaded: () => true, settingsAvailable: () => true }));
 vi.mock("../../store/ui", () => ({ setMenu: vi.fn(), sessionsWidth: () => 320 }));
 vi.mock("../../store/machines", () => ({ machineCards: {} }));
 vi.mock("../../store/actions", () => ({ copy: vi.fn() }));
 vi.mock("../../store/notices", () => ({ bus: { notify: vi.fn() } }));
 vi.mock("../../store/legacyProjects", () => ({ legacyProjectStatus: (s: string) => s }));
-vi.mock("../../bridge", () => ({ inTauri: () => false, projectFolders: vi.fn() }));
+vi.mock("../../bridge", () => ({ inTauri: () => false, projectFolders: vi.fn(), onChatExport: vi.fn().mockResolvedValue(undefined), externalChat: vi.fn().mockResolvedValue({}) }));
 vi.mock("../sessions/newsession-view", () => ({
   folderExists: state.exists,
   folderLaunch: (folder: { path: string }, exists?: boolean) => ({ problem: exists === false ? "This folder is unavailable on this computer." : "", shown: folder.path, local: true }),
@@ -36,18 +37,33 @@ vi.mock("../lib/icons", () => ({ Icon: () => null }));
 vi.mock("../../i18n", () => ({ tr: (s: string, ...args: unknown[]) => s.replace(/%(\d+)/g, (_, n) => String(args[Number(n) - 1])), trNoop: (s: string) => s }));
 import { ProjectsScreen } from "./Projects";
 import { setMenu } from "../../store/ui";
-import { projectFolders } from "../../bridge";
+import { externalChat, projectFolders, type ChatView } from "../../bridge";
 import { changeProjectFolder } from "../../store/organization";
 import { setProjectsPage } from "../../store/projects";
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((ok) => { resolve = ok; }); return { promise, resolve }; }
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.clearAllMocks(); });
+afterEach(() => { dispose?.(); dispose = undefined; state.telegram = false; document.body.replaceChildren(); vi.clearAllMocks(); });
 
 const project: Project = { id: "p1", name: "example", color: null, accessible: true, is_default: true, palette: 1,
   folders: [{ id: "f1", key: "f1", name: "example", path: "/srv/example", computer: "", machine: "this computer" }] };
 const view = (projects: Project[]): ProjectsView => ({ loaded: true, status: "", status_error: false, conflicts: 0, unconnected: [], notice: null, projects, swarm_id: "" });
+
+it("marks the linked project in the catalog and title with a single request", async () => {
+  state.telegram = true;
+  vi.mocked(externalChat).mockResolvedValueOnce({ forums: [
+    { key: "g", project: project.id, title: "Studio", automatic: true },
+  ] } as ChatView);
+  setProjectsPage(view([{ ...project, folders: [] }, { ...project, id: "p2", is_default: false, folders: [] }]));
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(ProjectsScreen, {}), host);
+  await flush();
+  expect(host.querySelector('.proj-item[data-id="p1"] .project-chat')?.getAttribute("title")).toContain("Studio");
+  expect(host.querySelector('.proj-item[data-id="p2"] .project-chat')).toBeNull();
+  expect(host.querySelector(".catalog-title .project-chat")?.getAttribute("aria-label")).toContain("New sessions connect automatically");
+  expect(externalChat).toHaveBeenCalledExactlyOnceWith("messaging.telegram", { op: "bindings" });
+});
 
 it("keeps the Projects page attached when a project appears before the first folder check answers", async () => {
   const first = deferred<boolean | undefined>();

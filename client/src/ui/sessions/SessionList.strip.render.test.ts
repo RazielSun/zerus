@@ -304,3 +304,29 @@ it("follows a linked computer across aliases and skips a different machine reusi
     applyMachines({ ...emptyBatch(), computers: ["", "peer"].map(computer => ({ computer, status: "ended", attempt: 0 })) });
   }
 });
+
+it("shows project destinations before any session connects, using one snapshot and updating on unlink", async () => {
+  const shared = { project: null, key: "g", title: "Workspace", automatic: true };
+  const design = { project: "alpha", key: "p", title: "Studio", automatic: false };
+  let forums = [shared, design];
+  vi.mocked(externalChat).mockImplementation(async (_, cmd) => {
+    if (cmd.op === "remove_forum") forums = [shared];
+    return { forums } as ChatView;
+  });
+  setStripMode(false);
+  await open([header("alpha"), header("beta")]);
+  const badges = () => [...host.querySelectorAll<HTMLElement>(".group-band .project-chat")];
+  expect(badges().map(el => el.dataset.scope)).toEqual(["project", "global"]);
+  expect(badges()[0].title).toContain("Studio");
+  expect(badges()[0].title).toContain("Connect sessions manually");
+  expect(badges()[1].title).toContain("New sessions connect automatically");
+  expect(externalChat).toHaveBeenCalledExactlyOnceWith("messaging.telegram", { op: "bindings" });
+  let view!: ReturnType<typeof createChatView>;
+  const close = render(() => { view = createChatView(telegram); return null; }, document.createElement("div"));
+  try {
+    await settle();
+    await view.run({ op: "remove_forum", key: "p" });
+    await settle();
+    expect(badges()[0].title).toContain("Workspace");
+  } finally { close(); }
+});

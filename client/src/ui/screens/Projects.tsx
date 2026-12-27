@@ -6,6 +6,9 @@ import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
 import { createProjectList, folderMatches, ProjectPager } from "./ProjectList";
 import { ProjectLabel } from "../components/ProjectLabel";
+import { ChatBadges, ProjectChatBadge } from "../sessions/ChatBadge";
+import { createChatBadges } from "../../store/externalChat";
+import { availableMessengers } from "../../extensions/messaging";
 import ProjectColorDialog from "./ProjectColorDialog";
 import ProjectCatalogDialog from "./ProjectCatalogDialog";
 import { For, Show, Suspense, lazy, createEffect, createMemo, createResource, createSignal, on, onMount, onCleanup, untrack } from "solid-js";
@@ -119,6 +122,7 @@ const useProjectsView = viewSlot(() => ({
 }));
 
 export function ProjectsScreen() {
+  const badges = createChatBadges(availableMessengers);
   const priority = projectPriority();
   const view = projectsPage;
   const [colorProject, setColorProject] = createSignal<{ project: Project; origin: HTMLElement }>();
@@ -339,6 +343,7 @@ export function ProjectsScreen() {
   );
 
   return (
+    <ChatBadges.Provider value={badges}>
     <div class="catalog-layout projects">
       <CatalogSidebar class="catalog-list-pane">
         <CatalogHeader title={tr("Projects")}>
@@ -361,6 +366,7 @@ export function ProjectsScreen() {
                   title={filter() ? p().name : `${p().is_default ? tr("%1, default project for sessions started outside Zerus", p().name) : p().name}\n${tr("Drag to reorder, or use Alt+Up / Alt+Down.")}`}
                   onClick={() => choose(p())} onContextMenu={(e) => listMenu(e, p().id)}>
                   <ProjectLabel project={p()} detail={projectBadge(priority()?.account_priority, p().id)} />
+                  <ProjectChatBadge project={p().id} />
                 </button>
               </Show>
             </li>
@@ -395,7 +401,7 @@ export function ProjectsScreen() {
         <Show when={project()} fallback={<p class="catalog-empty">{tr("Organize sessions and folders across your computers. A folder can be used by several projects.")}</p>}>{p => (
           <section class="catalog-content proj-right" aria-label={tr("Project")}>
             <div class="catalog-title">
-              <h2><ProjectLabel project={p()} class="proj-preview" /></h2>
+              <h2><ProjectLabel project={p()} class="proj-preview" /><ProjectChatBadge project={p().id} /></h2>
               <div class="catalog-actions">
                 <button class="btn" disabled={!p().accessible || !settingsLoaded()} onClick={(event) => setColorProject({ project: { ...p() }, origin: event.currentTarget })}><Icon name="palette" size={14} />{tr("Edit color…")}</button>
                 <button class="btn catalog-remove" disabled={!edits.canEdit(p().id) || view().projects.filter((p) => p.accessible).length < 2} title={editHint()} aria-describedby={editDescription()}
@@ -507,5 +513,6 @@ export function ProjectsScreen() {
       <Show when={edits.prompt()} keyed>{(prompt) => <ProjectCatalogDialog prompt={prompt} enabled={edits.enabled()}
         close={closeCurrent(edits.prompt, prompt, edits.close)} create={(name) => { void edits.submitNew(name); }} remove={(destination) => { void edits.confirmDelete(destination); }} />}</Show>
     </div>
+    </ChatBadges.Provider>
   );
 }
