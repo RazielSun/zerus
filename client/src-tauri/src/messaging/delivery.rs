@@ -547,11 +547,11 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let enabled = self.resolve_updates(&link.id, link.update_override);
         let private = link.chat.id.private();
         let inline = !private
-            && !self
+            && self
                 .store
                 .update_defaults
                 .as_ref()
-                .is_some_and(|d| d.separate_messages);
+                .is_some_and(|d| !d.separate_messages);
         let link = &mut self.store.links[i];
         if enabled != link.cursor.updates_enabled() {
             if enabled {

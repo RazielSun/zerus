@@ -2428,18 +2428,9 @@ fn commentary(id: &str, at: i64, body: &str) -> serde_json::Value {
         "message_id":id,"detail":body,"at":at})
 }
 
-fn history_fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
-    let (temp, mut w) = fixture();
-    w.store
-        .update_defaults
-        .get_or_insert_default()
-        .separate_messages = true;
-    (temp, w)
-}
-
 #[test]
 fn progress_starts_at_opt_in_and_preserves_pending_replies_across_restart() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     let old = commentary("old", 2, "Already there");
     let mut page = json!({"agent":"codex","cursor":1,
         "events":[{"run_id":"run","type":"Stop","seq":1,"at":3,"detail":"Pending answer"}],
@@ -2478,7 +2469,7 @@ fn progress_starts_at_opt_in_and_preserves_pending_replies_across_restart() {
 
 #[test]
 fn switching_off_progress_cancels_only_its_retry_and_does_not_replay() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     w.set_updates(0, "binding", Some(true)).unwrap();
     w.host.page.replace(Some(json!({"agent":"codex","cursor":1,
         "events":[{"run_id":"run","type":"Stop","seq":1,"at":5,"detail":"Done"}],
@@ -2501,7 +2492,7 @@ fn switching_off_progress_cancels_only_its_retry_and_does_not_replay() {
 #[test]
 fn a_split_progress_message_resumes_or_expires_without_blocking_the_answer() {
     for expired in [false, true] {
-        let (_temp, mut w) = history_fixture();
+        let (_temp, mut w) = fixture();
         w.set_updates(0, "binding", Some(true)).unwrap();
         let body = "🛠".repeat(2200);
         let mut page = json!({"agent":"codex","cursor":1,
@@ -2532,7 +2523,7 @@ fn a_split_progress_message_resumes_or_expires_without_blocking_the_answer() {
 
 #[test]
 fn a_question_card_cannot_establish_the_initial_progress_boundary() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     let card = commentary("codex-async:call:0", 2, "Optional");
     let mut page = json!({"agent":"codex","cursor":2,"last_event_at":1,"events":[],
         "provider_messages":[card],"provider_messages_error":"Transcript unavailable"});
@@ -2559,7 +2550,7 @@ fn a_question_card_cannot_establish_the_initial_progress_boundary() {
 
 #[test]
 fn a_temporary_provider_error_resumes_progress_after_the_confirmed_bytes() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     w.set_updates(0, "binding", Some(true)).unwrap();
     let body = "🛠".repeat(2200);
     let ok = json!({"agent":"codex","cursor":2,"events":[],
@@ -2592,7 +2583,7 @@ fn a_temporary_provider_error_resumes_progress_after_the_confirmed_bytes() {
 
 #[test]
 fn progress_waits_for_the_prompt_on_the_next_journal_page() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     w.store.links[0].cursor.seq = 1;
     w.set_updates(0, "binding", Some(true)).unwrap();
     let tools: Vec<_> = (2..=201)
@@ -2623,7 +2614,7 @@ fn progress_waits_for_the_prompt_on_the_next_journal_page() {
 #[test]
 fn a_provider_outage_never_blocks_a_regular_answer_or_restarts_a_partial_update() {
     for enabled in [false, true] {
-        let (_temp, mut w) = history_fixture();
+        let (_temp, mut w) = fixture();
         w.set_updates(0, "binding", Some(enabled)).unwrap();
         let body = "x".repeat(4500);
         let mut page = json!({"agent":"codex","cursor":2,"events":[],
@@ -2650,7 +2641,7 @@ fn a_provider_outage_never_blocks_a_regular_answer_or_restarts_a_partial_update(
 
 #[test]
 fn missing_inherited_history_keeps_current_progress_available() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     w.set_updates(0, "binding", Some(true)).unwrap();
     w.host
         .page
@@ -2948,7 +2939,7 @@ fn old_progress_opt_in_migrates_once_and_inherited_values_stay_inherited() {
 
 #[test]
 fn direct_links_follow_current_project_and_session_rules_without_backfilling() {
-    let (_temp, mut w) = history_fixture();
+    let (_temp, mut w) = fixture();
     let mut page = json!({"agent":"codex","cursor":0,"events":[],"provider_messages":[commentary("old",1,"Before")]});
     w.host.page.replace(Some(page.clone()));
     w.set_update_defaults(None, Some(true)).unwrap();
@@ -3049,7 +3040,7 @@ fn progress_commands_require_current_account_and_project_and_do_not_list_default
     assert!(settings.update_defaults.unwrap().projects["p"]);
     let mode = |key: &str| Command::GroupProgress {
         key: key.into(),
-        separate_messages: true,
+        separate_messages: false,
     };
     assert!(matches!(w.handle(mode("other"), None), Err(STALE)));
     assert!(matches!(
@@ -3061,8 +3052,8 @@ fn progress_commands_require_current_account_and_project_and_do_not_list_default
         .unwrap()
         .update_defaults
         .unwrap();
-    assert!(settings.separate_messages && settings.projects["p"]);
-    assert!(load(&w.file).update_defaults.unwrap().separate_messages);
+    assert!(!settings.separate_messages && settings.projects["p"]);
+    assert!(!load(&w.file).update_defaults.unwrap().separate_messages);
     let view = w.handle(Command::Status, Some(selection)).unwrap();
     assert!(view.update_defaults.is_none());
     assert_eq!(view.trusted_count, Some(0));

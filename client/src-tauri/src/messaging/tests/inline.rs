@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn existing_groups_keep_every_step_unless_edits_are_explicitly_selected() {
+    assert!(UpdateDefaults::default().separate_messages);
+    let (_temp, mut w) = fixture();
+    let legacy = json!({"enabled":true, "projects": {}});
+    w.store.update_defaults = Some(serde_json::from_value(legacy).unwrap());
+    w.store.recover();
+    assert!(w.store.update_defaults.as_ref().unwrap().separate_messages);
+    snapshot(&mut w, &[], false);
+    snapshot(&mut w, &[], false);
+    for _ in 0..3 {
+        snapshot(&mut w, &["Step one", "Step two"], true);
+    }
+    let api = w.api.as_ref().unwrap();
+    let sent = api.sent.borrow();
+    assert_eq!(sent.len(), 4);
+    assert!(sent[1].1.ends_with("Step one"));
+    assert!(sent[2].1.ends_with("Step two"));
+    assert_eq!(sent[3].1, "Final reply");
+    assert!(api.previews.borrow().is_empty());
+}
+
 fn snapshot(w: &mut Worker<FakeAdapter, FakeHost>, steps: &[&str], done: bool) {
     let rows = steps
         .iter()
@@ -23,6 +45,10 @@ fn group_progress_edits_only_the_exported_prompt_once_per_snapshot_and_restores_
 {
     for topic in [false, true] {
         let (_temp, mut w) = fixture();
+        w.store
+            .update_defaults
+            .get_or_insert_default()
+            .separate_messages = false;
         if topic {
             w.store.links[0].chat.id = Address::Topic {
                 group: -17,
@@ -62,6 +88,10 @@ fn group_progress_edits_only_the_exported_prompt_once_per_snapshot_and_restores_
 fn missing_prompt_rejected_edit_or_lost_reply_never_posts_progress_or_blocks_a_final() {
     for mode in ["restart", "rate", "unknown", "disable", "move"] {
         let (_temp, mut w) = fixture();
+        w.store
+            .update_defaults
+            .get_or_insert_default()
+            .separate_messages = false;
         w.set_updates(0, "binding", Some(true)).unwrap();
         snapshot(&mut w, &[], false);
         match mode {
