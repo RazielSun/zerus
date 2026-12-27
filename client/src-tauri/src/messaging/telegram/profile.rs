@@ -150,11 +150,16 @@ fn field_request(index: usize, write: bool) -> (&'static str, Value) {
 
 fn artifact(avatar: Avatar) -> &'static [u8] {
     match avatar {
-        Avatar::Mark => include_bytes!("../../../../public/telegram/mark.jpg"),
-        Avatar::Chat => include_bytes!("../../../../public/telegram/chat.jpg"),
-        Avatar::Pilot => include_bytes!("../../../../public/telegram/pilot.jpg"),
-        Avatar::Jade => include_bytes!("../../../../public/telegram/jade.jpg"),
-        Avatar::Orbit => include_bytes!("../../../../public/telegram/orbit.jpg"),
+        Avatar::Mark => include_bytes!("avatars/mark.jpg"),
+        Avatar::Chat => include_bytes!("avatars/chat.jpg"),
+        Avatar::Pilot => include_bytes!("avatars/pilot.jpg"),
+        Avatar::Jade => include_bytes!("avatars/jade.jpg"),
+        Avatar::Orbit => include_bytes!("avatars/orbit.jpg"),
+        Avatar::Fold => include_bytes!("avatars/fold.jpg"),
+        Avatar::Buddy => include_bytes!("avatars/buddy.jpg"),
+        Avatar::Flight => include_bytes!("avatars/flight.jpg"),
+        Avatar::Prompt => include_bytes!("avatars/prompt.jpg"),
+        Avatar::Swift => include_bytes!("avatars/swift.jpg"),
     }
 }
 
@@ -306,6 +311,11 @@ mod tests {
             Avatar::Pilot,
             Avatar::Jade,
             Avatar::Orbit,
+            Avatar::Fold,
+            Avatar::Buddy,
+            Avatar::Flight,
+            Avatar::Prompt,
+            Avatar::Swift,
         ] {
             let bytes = artifact(avatar);
             assert_eq!(
@@ -314,6 +324,13 @@ mod tests {
             );
             let image = image::load_from_memory(bytes).unwrap();
             assert_eq!((image.width(), image.height()), (640, 640));
+            let id = serde_json::to_value(avatar).unwrap();
+            let id = id.as_str().unwrap();
+            for size in [36, 64, 72, 128] {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../public/telegram/{id}-{size}.webp"));
+                assert_eq!(image::image_dimensions(path).unwrap(), (size, size));
+            }
         }
         for i in 0..TOTAL {
             let (_, body) = field_request(i, true);

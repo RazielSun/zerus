@@ -1340,7 +1340,8 @@ export type ChatAccess = {
   ticket: string | null; candidate: ChatPerson | null;
 };
 export type CollectionDelay = "five" | "ten" | "thirty" | "manual";
-export type BotAvatar = "mark" | "chat" | "pilot" | "jade" | "orbit";
+export type BotAvatar = "mark" | "chat" | "pilot" | "jade" | "orbit"
+  | "fold" | "buddy" | "flight" | "prompt" | "swift";
 export type ChatCommand =
   | { op: "sync_profile"; key: string; avatar: BotAvatar }
   | { op: "collection_delay"; key: string; delay: CollectionDelay }
