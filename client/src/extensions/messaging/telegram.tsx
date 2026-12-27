@@ -1,11 +1,15 @@
 import { lazy } from "solid-js";
-import { trNoop } from "../../i18n";
+import { tr, trNoop } from "../../i18n";
 import { LazyBoundary } from "../../ui/lazy-boundary";
-import { SectionHead } from "../../ui/screens/settings/ui";
+import { SectionHead, Status } from "../../ui/screens/settings/ui";
 import { extensionEnabled, extensions, type ExtensionFor } from "../registry";
 
 const id = "messaging.telegram" satisfies ExtensionFor<"messaging.adapter">;
 const TelegramForm = lazy(() => import("../../ui/screens/settings/Telegram").then(m => ({ default: m.TelegramForm })));
+
+export function TelegramLoading() {
+  return <Status kind="busy">{tr("Loading settings…")}</Status>;
+}
 
 // Listing integrations must not load a credential form or query a bot.
 export const telegram = {
@@ -20,7 +24,7 @@ export const telegram = {
     // Search needs its anchor immediately, even on the first lazy import.
     component: () => <>
       <SectionHead title={extensions[id].label} />
-      <div data-setting="telegram"><LazyBoundary><TelegramForm /></LazyBoundary></div>
+      <div data-setting="telegram"><LazyBoundary loading={<TelegramLoading />}><TelegramForm /></LazyBoundary></div>
     </>,
     topics: [{ label: trNoop("Bot token"), anchor: "telegram", aliases: trNoop("External Chat") },
       { label: trNoop("Collect forwards"), anchor: "telegram", aliases: trNoop("Send collected messages") },

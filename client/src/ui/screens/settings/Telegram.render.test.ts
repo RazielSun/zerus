@@ -6,6 +6,7 @@ import { applyGrouping, emptyGrouping } from "../../../store/organization";
 import { emptyBatch } from "../../../types";
 import type { ChatView } from "../../../bridge";
 import { setExtensionEnabled } from "../../../extensions/registry";
+import { telegram } from "../../../extensions/messaging/telegram";
 import { TelegramForm } from "./Telegram";
 import ExternalChatDialog from "../../sessions/ExternalChatDialog";
 
@@ -22,6 +23,12 @@ const linked: ChatView = { ...connected, binding: "binding", chat: "Group A" };
 const target = { title: "codex/example", selection: { computer: "", run: "r", session: "s", conversation: "c" } };
 let dispose: (() => void) | undefined;
 
+function pendingStatus() {
+  let resolve!: (value: ChatView) => void;
+  const promise = new Promise<ChatView>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function mount(session = false, inactive = false) {
   const host = document.createElement("div");
   document.body.append(host);
@@ -36,6 +43,42 @@ afterEach(() => {
   document.body.replaceChildren();
   mock.mockReset();
   vi.useRealTimers();
+});
+
+it("keeps a single borderless loading status while opening Telegram settings", async () => {
+  const pending = pendingStatus();
+  mock.mockReturnValue(pending.promise);
+  const host = document.createElement("div");
+  document.body.append(host);
+  dispose = render(() => createComponent(telegram.settings.component, {}), host);
+  const checkLoading = () => {
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Loading settings…");
+    expect(host.querySelector('.set-spinner[aria-hidden="true"]')).toBeTruthy();
+    expect(host.querySelector(".set-group, button, input")).toBeNull();
+  };
+  checkLoading();
+  await vi.waitFor(() => expect(mock).toHaveBeenCalledOnce());
+  checkLoading();
+  pending.resolve(connected);
+  await vi.waitFor(() => expect(host.textContent).toContain("@fixture_bot"));
+  expect(host.querySelector(".set-spinner")).toBeNull();
+  expect(host.textContent).not.toContain("Loading settings…");
+});
+
+it("replaces a failed Telegram load with a safe error and retries in place", async () => {
+  const retry = pendingStatus();
+  mock.mockRejectedValueOnce("sensitive details").mockReturnValueOnce(retry.promise);
+  mount();
+  await vi.waitFor(() => expect(button("Retry")).toBeTruthy());
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("External chat is unavailable.");
+  expect(document.querySelector(".set-spinner, .set-group")).toBeNull();
+  button("Retry").click();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("Loading settings…");
+  expect(document.querySelector('[role="alert"], button')).toBeNull();
+  retry.resolve(empty);
+  await vi.waitFor(() => expect(document.querySelector("#telegram-token")).toBeTruthy());
+  expect(document.querySelector(".set-spinner")).toBeNull();
 });
 
 it("closes a pairing when its extension is disabled and releases its ticket", async () => {
