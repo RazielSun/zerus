@@ -389,6 +389,11 @@ pub(crate) trait TerminalBackend: Sync {
             sessions: Vec::new(),
         })
     }
+    /// Watch can request both terminal lists in one read. Pane and binding
+    /// identity checks remain separate under the state lock.
+    fn watch_listing(&self) -> Result<Listing> {
+        self.listing()
+    }
     /// `(name, attached clients)` for `hgs ls`; None without sessions.
     fn attached_counts(&self) -> Result<Option<Vec<(String, String)>>> {
         Ok(None)
