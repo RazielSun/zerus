@@ -211,3 +211,27 @@ it("reads bounded pages and blocks actions on a superseded history", async () =>
   expect(host.querySelector(".xb-editor")).toBeNull();
   expect(change).not.toHaveBeenCalled();
 });
+
+it("waits for the next poll on a busy read and never repeats a refused edit", async () => {
+  vi.useFakeTimers();
+  const { watch, change } = setup(installed());
+  const host = mount(BoardScreen);
+  await settle();
+  watch.mockRejectedValueOnce("busy");
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(watch).toHaveBeenCalledTimes(2);
+  button("New task").click();
+  const fields = host.querySelectorAll("input");
+  type(fields[0], "Inspect the change"); type(fields[1], "Reviewer");
+  change.mockRejectedValueOnce("busy");
+  button("Create task").click();
+  await settle();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Another operation");
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(change).toHaveBeenCalledTimes(1);
+  button("Refresh").click(); await settle();
+  expect(fields[0].value).toBe("Inspect the change");
+  expect(change).toHaveBeenCalledTimes(1);
+});

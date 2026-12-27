@@ -199,6 +199,15 @@ impl Snapshot {
     }
 }
 
+fn lock_open_error(error: std::io::Error) -> Error {
+    // Win32 exclusive opens may refuse a second handle before try_lock.
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+        Error::Busy
+    } else {
+        Error::Storage
+    }
+}
+
 impl Packages {
     pub fn new(dir: &Path, replay: bool) -> Self {
         let name = if replay {
@@ -272,7 +281,11 @@ impl Packages {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            if !create && load(&path, ANCHOR_LEN)?.is_none() {
+            if !create
+                && fsx::read_private_bounded(&path, ANCHOR_LEN)
+                    .map_err(lock_open_error)?
+                    .is_none()
+            {
                 return Ok(None);
             }
             options.share_mode(0).custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
@@ -280,9 +293,14 @@ impl Packages {
         let file = match options.open(path) {
             Ok(file) => file,
             Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(Error::Storage),
+            Err(e) => return Err(lock_open_error(e)),
         };
-        file.try_lock().map_err(|_| Error::Storage)?;
+        // Only a definite refusal before admission can mean busy. A later
+        // SQLite, checkpoint or commit error might have an unknown outcome.
+        file.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => Error::Busy,
+            std::fs::TryLockError::Error(_) => Error::Storage,
+        })?;
         #[cfg(unix)]
         private_file(&file, ANCHOR_LEN as u64)?;
         #[cfg(not(unix))]
@@ -428,6 +446,14 @@ impl Packages {
     }
 
     fn open(&self) -> Result<(Option<File>, Snapshot, Head)> {
+        // Keep the existing package and incident protocol stable.
+        self.open_with_contention().map_err(|e| match e {
+            Error::Busy => Error::Storage,
+            error => error,
+        })
+    }
+
+    fn open_with_contention(&self) -> Result<(Option<File>, Snapshot, Head)> {
         self.directory()?;
         let mut lock = self.writer(false)?;
         let (snapshot, head) = self.document()?;
@@ -449,7 +475,7 @@ impl Packages {
             return Err(Error::Permissions);
         }
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
-        let (_lock, snapshot, _) = self.open()?;
+        let (_lock, snapshot, _) = self.open_with_contention()?;
         super::board::execute(
             &request,
             self.path.parent().ok_or(Error::Storage)?,

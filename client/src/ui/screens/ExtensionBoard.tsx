@@ -62,6 +62,7 @@ function BoardHost(props: { scope: "page" | "tab" }) {
   }</Show>;
 }
 
+const occupied = trNoop("Another operation is in progress. Refresh the board in a moment.");
 const stale = trNoop("This board changed. Refresh before continuing.");
 const unreadable = trNoop("Could not load this board.");
 const unknown = trNoop("Could not confirm the change. Refresh the board before trying again.");
@@ -84,7 +85,7 @@ function BoardView(props: Context) {
   let disposed = false, watching = false;
   onCleanup(() => { disposed = true; });
 
-  const problem = (reason: unknown) => block(reason === "stale" || reason === "conflict" ? stale : unreadable);
+  const problem = (reason: unknown) => block(reason === "busy" ? occupied : reason === "stale" || reason === "conflict" ? stale : unreadable);
   async function load(cursor?: number, minimum?: number) {
     if (disposed || busy()) return;
     setBusy(true);
@@ -120,7 +121,9 @@ function BoardView(props: Context) {
         const changed = await watchBoard(provider, binding, viewed.revision);
         if (!disposed && !busy() && viewed === page() && changed) block(stale);
       } catch (reason) {
-        if (!disposed && !busy() && viewed === page()) problem(reason);
+        // Contention during a background read is transient. Leave the
+        // current view intact and let the next scheduled read check again.
+        if (reason !== "busy" && !disposed && !busy() && viewed === page()) problem(reason);
       } finally { watching = false; }
     }, 4000);
     onCleanup(() => clearInterval(timer));
@@ -156,7 +159,7 @@ function BoardView(props: Context) {
     } catch (reason) {
       if (!disposed) {
         if (reason === "invalid") fail(invalid);
-        else block(reason === "stale" || reason === "conflict" ? stale : unknown);
+        else block(reason === "busy" ? occupied : reason === "stale" || reason === "conflict" ? stale : unknown);
       }
       return;
     } finally { setBusy(false); }

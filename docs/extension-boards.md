@@ -141,8 +141,10 @@ If the receipt is absent or ambiguous, inspect task history and current
 state before making any new decision. `conflict` also covers a reused
 request ID, unavailable task, incorrect binding or invalid transition.
 For `stale`, reload both revisions. For `permissions`, check the enabled
-package and grants. For `storage`, inspect the private store before
-continuing. The CLI reports a fixed hint and a field path where possible.
+package and grants. A `busy` response means another operation held the package
+lock and this request did not reach the board. Wait for the next read,
+refresh both revisions and review the action. Never automate write retries.
+For `storage`, inspect the private store before continuing. The CLI reports a fixed hint and a field path where possible.
 
 ## Storage and recovery
 
