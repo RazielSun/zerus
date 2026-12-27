@@ -12,7 +12,10 @@ const SIZE: &str = "Send a nonempty file up to 10 MiB.";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
 pub(super) fn remote(m: &Value) -> Option<RemoteFile> {
-    let (source, default_name) = if let Some(photos) = m["photo"].as_array() {
+    let voice = m["voice"].is_object();
+    let (source, default_name) = if voice {
+        (&m["voice"], "voice.ogg")
+    } else if let Some(photos) = m["photo"].as_array() {
         let photo = photos.iter().max_by_key(|p| {
             let dimension = |k: &str| p[k].as_u64().unwrap_or(0);
             (
@@ -31,6 +34,11 @@ pub(super) fn remote(m: &Value) -> Option<RemoteFile> {
         .find_map(|(key, name)| m[key].is_object().then_some((&m[key], name)))?
     };
     Some(RemoteFile {
+        voice_seconds: if voice {
+            Some(source["duration"].as_u64()?)
+        } else {
+            None
+        },
         id: source["file_id"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 1024)?

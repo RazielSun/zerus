@@ -101,6 +101,10 @@ impl Host {
 }
 
 impl super::Sessions for Host {
+    fn recognizer(&self, id: &Identity, run: &str) -> super::voice::Recognize {
+        super::voice::recognizer(self.clone(), id.clone(), run.to_owned())
+    }
+
     fn stamp(&self, id: &Identity) -> Result<super::Stamp> {
         let row = self.current(id)?;
         Ok(super::Stamp {

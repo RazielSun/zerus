@@ -7,6 +7,10 @@
   .tg-line { justify-content: space-between; gap: 16px; }
   .tg-buttons { flex-wrap: wrap; }
   .tg-bot { padding-block: 9px; gap: 10px; }
+  .tg-voice { display: grid; gap: 10px; padding-block: 12px; border-top: 1px solid var(--z-color-divider); }
+  .tg-voice h3 { flex-wrap: wrap; }
+  .tg-voice .dropdown-trigger { min-width: 0; max-width: 100%; }
+  .tg-voice .tg-copy p { margin-inline-start: 25px; }
   .tg-logo svg { width: 30px; height: 30px; }
   .tg-bot .tg-copy { gap: 2px; }
   .tg-status { gap: 4px; font-size: var(--fs-sm); color: var(--z-color-muted); }
@@ -50,12 +54,12 @@
   .tg-notice { align-items: baseline; }
   .tg-notice svg { align-self: flex-start; margin-top: 2px; }
   @container telegram (width < 590px) {
-    .tg-groups .tg-line, .tg-project { flex-direction: column; align-items: stretch; gap: 12px; }
+    .tg-groups .tg-line, .tg-voice .tg-line, .tg-project { flex-direction: column; align-items: stretch; gap: 12px; }
     .tg-destination { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     .tg-destination > :nth-child(3) { grid-column: 1 / -1; }
     .tg-exception > .btn { justify-self: end; }
     .tg-project .dropdown-trigger { flex: auto; width: 100%; }
-    .tg-groups .tg-copy p { margin-inline-start: 0; }
+    .tg-groups .tg-copy p, .tg-voice .tg-copy p { margin-inline-start: 0; }
     .tg-project .tg-buttons { margin: 0; }
     .tg-buttons .btn { flex: 1 1 auto; }
   }

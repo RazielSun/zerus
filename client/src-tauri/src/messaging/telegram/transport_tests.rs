@@ -102,6 +102,7 @@ fn photo_roundtrip_keeps_bytes_and_caption_on_document_fallback() {
     });
     let attachment = api
         .download(&RemoteFile {
+            voice_seconds: None,
             id: "original".into(),
             name: "screen.png".into(),
             size: None,

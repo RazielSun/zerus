@@ -89,7 +89,24 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                             .as_ref()
                             .ok_or(LOCKED)
                             .and_then(|api| api.inbox_key(&self.store.links[i]))
-                            .and_then(|key| key.seal_message(text, file));
+                            .and_then(|key| {
+                                if file.as_ref().is_some_and(|f| f.voice_seconds.is_some()) {
+                                    let consent = self
+                                        .store
+                                        .account
+                                        .as_ref()
+                                        .and_then(|a| a.voice.as_ref())
+                                        .map(|c| c.key.clone());
+                                    key.seal_voice(&voice::Note {
+                                        consent,
+                                        file,
+                                        text,
+                                        reservation: None,
+                                    })
+                                } else {
+                                    key.seal_message(text, file)
+                                }
+                            });
                         let pending = match sealed {
                             Ok(pending) => pending,
                             Err(e) => {
@@ -127,9 +144,16 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
             match self.receive(i) {
                 // receive durably reserved the update and the new offset.
-                Ok(()) => dirty = false,
+                Ok(true) => dirty = false,
+                Ok(false) => continue,
                 Err(STATE) if self.stopped => return Err(STATE),
-                Err(e) => self.store.links[i].problem = Some(e),
+                Err(e) => {
+                    let link = &mut self.store.links[i];
+                    if self.voice_job.as_ref().is_some_and(|job| job.matches(link)) {
+                        self.voice_job = None;
+                    }
+                    link.problem = Some(e);
+                }
             }
             break;
         }
@@ -162,16 +186,28 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         Ok(())
     }
 
-    fn receive(&mut self, i: usize) -> Result<()> {
+    fn receive(&mut self, i: usize) -> Result<bool> {
         let run = self.host.prepare(&self.store.links[i].id)?;
         self.activation.check()?;
         let request = Uuid::new_v4().to_string();
         let link = &mut self.store.links[i];
         let key = self.api.as_ref().ok_or(LOCKED)?.inbox_key(link)?;
-        let (text, file) = key.open_message(link.inbox.front().ok_or(STATE)?)?;
-        let api = self.api.as_ref().ok_or(LOCKED)?;
-        let attachment = file.as_ref().map(|file| api.download(file)).transpose();
+        let (text, attachment) = match key.open_message(link.inbox.front().ok_or(STATE)?)? {
+            inbox::Input::Ordinary(text, file) => {
+                let api = self.api.as_ref().ok_or(LOCKED)?;
+                (
+                    text,
+                    file.as_ref().map(|file| api.download(file)).transpose(),
+                )
+            }
+            inbox::Input::Voice(note) => match self.voice_step(i, &run, &key, note)? {
+                voice::Step::Waiting => return Ok(false),
+                voice::Step::Ready(text) => (text, Ok(None)),
+                voice::Step::Refused(error) => (String::new(), Err(error)),
+            },
+        };
         self.activation.check()?;
+        let link = &mut self.store.links[i];
         let pending = link.inbox.pop_front().ok_or(STATE)?;
         link.id.selection.run = run.clone();
         link.cursor.remember(request.clone());
@@ -231,7 +267,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.persist()?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn publish(&mut self, i: usize) -> Result<bool> {

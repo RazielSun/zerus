@@ -511,3 +511,35 @@ it("keeps the previous progress preference on a rejected change", async () => {
   await vi.waitFor(() => expect(document.body.textContent).toContain("Could not save external chat state. Delivery stopped."));
   expect(progressCheckbox().checked).toBe(false);
 });
+
+it("shows the voice destination before enabling it and turns it off for this bot", async () => {
+  const voice = { name: "Team speech", computer: "studio", profile_id: "team", adapter: "openai_http" as const };
+  mock.mockResolvedValueOnce(connected)
+    .mockResolvedValueOnce({ ...connected, voice_options: [{ key: "provider-ticket", provider: voice }] })
+    .mockResolvedValueOnce({ ...connected, voice })
+    .mockResolvedValueOnce(connected);
+  mount();
+  await vi.waitFor(() => expect(button("Choose provider")).toBeTruthy());
+  expect(mock).toHaveBeenCalledTimes(1);
+  button("Choose provider").click();
+  await vi.waitFor(() => expect(button("Enable voice notes")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "voice_options", key: "account" }, undefined);
+  expect(document.body.textContent).toContain("HTTP service configured for Team speech on studio");
+  button("Enable voice notes").click();
+  await vi.waitFor(() => expect(button("Turn off voice notes")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "voice", key: "account", choice: "provider-ticket" }, undefined);
+  button("Turn off voice notes").click();
+  await vi.waitFor(() => expect(button("Choose provider")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "voice", key: "account", choice: null }, undefined);
+});
+
+it("offers setup guidance when no voice profiles are available", async () => {
+  mock.mockResolvedValueOnce(connected).mockResolvedValueOnce({ ...connected, voice_options: [] });
+  mount();
+  await vi.waitFor(() => expect(button("Choose provider")).toBeTruthy());
+  button("Choose provider").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Settings → Voice"));
+  expect(button("Enable voice notes")).toBeUndefined();
+  button("Cancel").click();
+  expect(button("Choose provider")).toBeTruthy();
+});

@@ -10,7 +10,9 @@ mod telegram;
 mod tests;
 mod topics;
 mod typing;
+mod voice;
 use topics::{Address, Forum, Scope, TopicEdit, TopicTitle};
+use zerus_client_core::voice::transcription::{self, Provider as SpeechProvider};
 
 use activity::{Cursor, Host, Identity};
 pub use runtime::{start, Messaging};
@@ -55,6 +57,8 @@ enum Event {
 /// Provider reference only. Resolve bytes after checking the sender and session.
 #[derive(Clone, Serialize, Deserialize)]
 struct RemoteFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voice_seconds: Option<u64>,
     id: String,
     name: String,
     size: Option<u64>,
@@ -78,6 +82,7 @@ struct Stamp {
 }
 
 trait Sessions {
+    fn recognizer(&self, id: &Identity, run: &str) -> voice::Recognize;
     fn stamp(&self, id: &Identity) -> Result<Stamp>;
     fn legacy_project(&self, id: &Identity) -> Option<String>;
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<activity::Page>;
@@ -152,6 +157,7 @@ trait Adapter {
     fn poll(&self, offset: i64) -> Result<Vec<Incoming>>;
     /// Read the pending batch without acknowledging any group's input.
     fn pending_updates(&self) -> Result<Vec<Incoming>>;
+    fn voice_download(&self, file: RemoteFile) -> voice::Download;
     fn download(&self, file: &RemoteFile) -> Result<Attachment>;
     fn caption<'a>(&self, text: &'a str) -> &'a str;
     fn post_file(
@@ -261,6 +267,8 @@ struct Store {
 
 #[derive(Serialize, Deserialize)]
 struct Account {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voice: Option<voice::Consent>,
     key: String,
     bot: Person,
     owner: Person,
@@ -381,6 +389,15 @@ pub enum Command {
         token: String,
     },
     Test,
+    VoiceOptions {
+        key: String,
+        #[serde(skip)]
+        options: Vec<SpeechProvider>,
+    },
+    Voice {
+        key: String,
+        choice: Option<String>,
+    },
     Disconnect {
         key: String,
     },
@@ -459,6 +476,10 @@ impl From<&Binding> for ChatBinding {
 
 #[derive(Default, Serialize)]
 pub struct View {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice: Option<SpeechProvider>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice_options: Option<Vec<voice::Consent>>,
     forums: Vec<topics::ForumView>,
     suggested: Option<topics::ForumView>,
     scope: Option<Scope>,
@@ -493,6 +514,8 @@ fn forget<A: Messenger>(key: &str) -> Result<()> {
 }
 
 struct Worker<A, H = Host> {
+    voice_job: Option<voice::Job>,
+    voice_options: Vec<voice::Consent>,
     activation: runtime::Activation,
     typing: Option<typing::Watch>,
     file: PathBuf,
@@ -524,6 +547,8 @@ impl<A: Messenger> Worker<A> {
             return Err(STATE);
         }
         let mut worker = Self {
+            voice_job: None,
+            voice_options: Vec::new(),
             activation,
             typing: None,
             file,
@@ -686,6 +711,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             self.typing = None;
             return Err(STATE);
         }
+        if self
+            .voice_job
+            .as_ref()
+            .is_some_and(|job| !self.store.links.iter().any(|link| job.matches(link)))
+        {
+            self.voice_job = None;
+        }
         if let Some(watch) = &self.typing {
             if !watch.update(&self.store.links) {
                 self.typing = None;
@@ -704,6 +736,11 @@ impl<A: Messenger> Worker<A> {
         let account = self.store.account.as_ref();
         let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
         let mut v = View {
+            voice: account
+                .and_then(|a| a.voice.as_ref())
+                .filter(|_| s.is_none())
+                .map(|v| v.provider.clone()),
+            voice_options: None,
             bindings: Vec::new(),
             scope: link.map(|l| l.chat.scope),
             forums: if s.is_none() {
@@ -837,7 +874,12 @@ impl<A: Messenger> Worker<A> {
                     return Err(e);
                 }
                 self.store.cleanup = None;
-                self.store.account = Some(Account { key, bot, owner });
+                self.store.account = Some(Account {
+                    key,
+                    bot,
+                    owner,
+                    voice: None,
+                });
                 self.persist()?;
             }
             Pairing::Forum {
@@ -911,10 +953,46 @@ impl<A: Messenger> Worker<A> {
                 self.clear_idle_poll_error();
                 self.persist()?;
             }
+            Command::VoiceOptions { key, options } => {
+                if account.is_none_or(|a| a.key != key) || s.is_some() {
+                    return Err(STALE);
+                }
+                self.voice_options = options
+                    .into_iter()
+                    .map(|provider| voice::Consent {
+                        key: Uuid::new_v4().to_string(),
+                        provider,
+                    })
+                    .collect();
+                let mut view = self.view(None);
+                view.voice_options = Some(self.voice_options.clone());
+                return Ok(view);
+            }
+            Command::Voice { key, choice } => {
+                let account = self
+                    .store
+                    .account
+                    .as_mut()
+                    .filter(|a| a.key == key && s.is_none())
+                    .ok_or(STALE)?;
+                account.voice = choice
+                    .map(|key| {
+                        self.voice_options
+                            .iter()
+                            .find(|c| c.key == key)
+                            .cloned()
+                            .ok_or(STALE)
+                    })
+                    .transpose()?;
+                self.voice_options.clear();
+                self.voice_job = None;
+                self.persist()?;
+            }
             Command::Disconnect { key } => {
                 if account.is_none_or(|a| a.key != key) || s.is_some() {
                     return Err(STALE);
                 }
+                self.voice_options.clear();
                 self.launches.clear();
                 self.auto_error = None;
                 self.store = Store {
@@ -1097,6 +1175,25 @@ pub async fn external_chat(
 ) -> std::result::Result<View, &'static str> {
     if window.label() != crate::MAIN_WINDOW {
         return Err(UNAVAILABLE);
+    }
+    let mut command = command;
+    if let Command::VoiceOptions { key, options } = &mut command {
+        // Discovery can reach verified peers. Never hold the bot poller
+        // while waiting for them or accept a renderer-supplied profile.
+        static DISCOVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let _permit = DISCOVERY.try_acquire().map_err(|_| UNAVAILABLE)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state.request(&provider, (Command::Status, None, tx))?;
+        let current = rx.await.map_err(|_| UNAVAILABLE)??;
+        if selection.is_some() || current.account.as_ref() != Some(key) {
+            return Err(STALE);
+        }
+        *options = tokio::task::spawn_blocking(|| {
+            transcription::providers(&zerus_client_core::default_hgs())
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| voice::FAILED)?;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.request(&provider, (command, selection, tx))?;

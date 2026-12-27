@@ -528,6 +528,11 @@ impl Adapter for Telegram {
         send_text(chat, part, |method, body| self.request(method, body))
     }
 
+    fn voice_download(&self, file: RemoteFile) -> super::voice::Download {
+        let api = self.clone();
+        Box::new(move || api.fetch(&file))
+    }
+
     fn download(&self, file: &RemoteFile) -> Result<Attachment> {
         self.fetch(file)
     }
@@ -836,6 +841,23 @@ mod tests {
         assert!(matches!(decode(&u),Some(Event::Message{text,file:Some(_),..}) if text.is_empty()));
         u["message"]["forward_origin"] = json!({});
         assert!(decode(&u).is_none());
+    }
+
+    #[test]
+    fn only_a_direct_voice_note_enters_transcription() {
+        let mut u = json!({"message":{"message_id":12,"chat":{"type":"supergroup","id":-3,"is_forum":true},
+            "from":{"id":2,"is_bot":false},"message_thread_id":42,"is_topic_message":true,
+            "voice":{"file_id":"note","duration":5,"mime_type":"audio/ogg"}}});
+        assert!(
+            matches!(decode(&u),Some(Event::Message{chat:Address::Topic{group:-3,thread:42},file:Some(f),..}) if f.voice_seconds==Some(5) && f.id=="note")
+        );
+        u["message"]["forward_origin"] = json!({});
+        assert!(decode(&u).is_none());
+        u["message"]["forward_origin"] = Value::Null;
+        u["message"]["audio"] = u["message"]["voice"].take();
+        assert!(
+            matches!(decode(&u),Some(Event::Message{file:Some(f),..}) if f.voice_seconds.is_none())
+        );
     }
 
     #[test]

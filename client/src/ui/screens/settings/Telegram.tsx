@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
-import type { ChatForum } from "../../../bridge";
+import type { ChatForum, ChatSpeechProvider } from "../../../bridge";
 import { telegram } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { automaticFor, createChatView } from "../../../store/externalChat";
@@ -105,6 +105,9 @@ function ConnectedBot(props: { chat: Chat }) {
           </Actions>
         </Show>
       </Show>
+      <Show when={!confirming() && !view()?.pending}>
+        <VoiceNotes chat={props.chat} />
+      </Show>
     </Group>
     <Show when={!confirming()}>
       <Show when={view()?.pending} fallback={<Destinations chat={props.chat} onPick={() => setManage(false)} />}>
@@ -112,6 +115,67 @@ function ConnectedBot(props: { chat: Chat }) {
       </Show>
     </Show>
   </>;
+}
+
+function VoiceNotes(props: { chat: Chat }) {
+  const { busy, run, view } = props.chat;
+  const [choosing, setChoosing] = createSignal(false);
+  const [choice, setChoice] = createSignal("");
+  const active = () => view()?.voice;
+  const options = () => view()?.voice_options ?? [];
+  const selected = () => options().find(item => item.key === choice());
+  const label = (p: ChatSpeechProvider) => tr("%1 on %2", p.name, p.computer);
+  async function pick() {
+    setChoice("");
+    setChoosing(true);
+    await run({ op: "voice_options", key: view()!.account! });
+    const first = options().find(({ provider }) => provider.profile_id === active()?.profile_id && provider.computer === active()?.computer)
+      ?? options().find(item => item.provider.adapter === "gigaam") ?? options()[0];
+    if (first) setChoice(first.key);
+    if (!view()?.voice_options) setChoosing(false);
+  }
+  function save(key: string | null) {
+    setChoosing(false);
+    void run({ op: "voice", key: view()!.account!, choice: key });
+  }
+  return <section class="tg-voice">
+    <div class="tg-line">
+      <div class="tg-copy">
+        <h3><Icon name="mic" size={17} />{tr("Voice notes")}
+          <span class="tg-status">{active() ? tr("Enabled") : tr("Off")}</span>
+        </h3>
+        <p>{active() ? tr("%1 transcribes your voice notes for all linked chats.", label(active()!))
+          : tr("Send voice notes up to 2 minutes long. The agent receives the transcript.")}</p>
+      </div>
+      <Show when={!choosing()}>
+        <div class="tg-buttons">
+          <button class="btn" disabled={busy()} onClick={pick}>{active() ? tr("Change provider") : tr("Choose provider")}</button>
+          <Show when={active()}>
+            <button class="btn ghost" disabled={busy()} onClick={() => save(null)}>{tr("Turn off voice notes")}</button>
+          </Show>
+        </div>
+      </Show>
+    </div>
+    <Show when={choosing()}>
+      <Show when={!busy()} fallback={<p role="status">{tr("Looking for voice providers…")}</p>}>
+        <Show when={selected()} fallback={<p role="status">{tr("No providers available. Set one up in Settings → Voice.")}</p>}>
+          {item => <>
+            <Dropdown aria-label={tr("Voice provider")} value={choice()} onChange={setChoice}
+              options={options().map(o => ({ value: o.key, label: label(o.provider) }))} />
+            <p>{item().provider.adapter === "openai_http"
+              ? tr("All linked chats will send your recordings to the HTTP service configured for %1.", label(item().provider))
+              : tr("GigaAM will process your recordings on %1 for all linked chats.", item().provider.computer)}</p>
+          </>}
+        </Show>
+      </Show>
+      <Actions>
+        <button class="btn ghost" disabled={busy()} onClick={() => setChoosing(false)}>{tr("Cancel")}</button>
+        <Show when={selected()}><button class="btn primary" disabled={busy()} onClick={() => save(choice())}>
+          {active() ? tr("Use provider") : tr("Enable voice notes")}
+        </button></Show>
+      </Actions>
+    </Show>
+  </section>;
 }
 
 function PairGroup(props: { chat: Chat }) {

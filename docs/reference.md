@@ -2834,6 +2834,32 @@ off are eligible. Telegram shows a localized **💭 Progress** heading and
 italic text. Tool output and attachments are excluded. Changing the view
 in Activity has no effect on delivery.
 
+#### Voice notes
+
+In **Settings → Telegram → Voice notes**, click **Choose provider**. Check
+the provider and computer, then select **Enable voice notes**. The choice
+applies to all chats linked to this bot on this desktop. It starts off.
+If the list is empty, configure an available provider in **Settings → Voice**.
+GigaAM processes recordings on the chosen computer. An HTTP provider sends
+audio to the service configured in that profile. Changing the profile
+requires choosing it again. Zerus never switches providers automatically.
+
+Record a voice note directly in the linked group or topic using the verified
+Telegram account. Send up to two minutes in Ogg Opus format, up to 10 MiB.
+The agent receives one text message with the optional caption followed by
+the transcript. Review the agent's interpretation for important requests.
+Ordinary audio files remain attachments. Forwarded notes are ignored.
+
+A pending transcription holds later messages in the same chat in order.
+Other chats can continue. The desktop keeps the pending file reference and
+transcript encrypted and processes audio in memory. After a restart it
+checks the reserved speech job without uploading the recording again.
+If recognition fails, the bot reports the problem in the same chat and
+withholds the caption. **Turn off voice notes** stops processing new notes
+and prevents pending transcripts from being sent.
+
+#### Files
+
 Send photos or files up to 10 MiB each, with or without a caption.
 Each Telegram file and its caption arrive as one session message.
 Photos use the largest available size. Send an image as a document to
