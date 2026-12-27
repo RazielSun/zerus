@@ -1805,6 +1805,7 @@
   "Could not confirm service recovery. Check the service status or run zerus-setup in Terminal.": "Не удалось подтвердить восстановление службы. Проверьте её состояние или выполните zerus-setup в Терминале.",
   "Could not confirm session settings. Check Terminal before retrying.": "Не удалось подтвердить настройки сессии. Проверьте терминал перед повторной попыткой.",
   "Could not confirm the saved warning. Check Local packages and reopen the catalog.": "Не удалось подтвердить сохранение предупреждения. Проверьте «Локальные пакеты» и снова откройте каталог.",
+  "Could not confirm the topic rename. Check the title in Telegram.": "Не удалось подтвердить переименование темы. Проверьте её название в Telegram.",
   "Could not contact the HTTPS mirror. Check the connection and the mirror settings.": "Не удалось подключиться к HTTPS-зеркалу. Проверьте сеть и настройки зеркала.",
   "Could not copy the command.": "Не удалось скопировать команду.",
   "Could not copy the computer code.": "Не удалось скопировать код компьютера.",

@@ -2790,6 +2790,17 @@ The **Connect to** button names the destination group. The bot uses a
 topic for this session and shares only new messages. Check Telegram
 before retrying if topic creation could not be confirmed.
 
+Renaming a linked session in Zerus updates the same Telegram topic. The
+thread, history and link stay intact. Shared groups keep the project prefix
+from the time of export. Project groups show only the session name. A manual
+edit in Telegram stays until the next session rename in Zerus. On upgrade,
+Zerus uses the first verified session name as a baseline for older links.
+
+The desktop syncs the latest name when the session is reachable again.
+A Telegram rate limit delays the edit. If Zerus cannot confirm a rename,
+**External Chat** shows a warning. Messaging continues. Check the title
+in Telegram before renaming the session again.
+
 **Disconnect session** stops both directions for one session. It keeps the topic
 and the bot in the group. Zerus remembers the last 64 disabled topics on
 this device. Re-enabling a session in the same group reuses its remembered

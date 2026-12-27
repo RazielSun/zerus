@@ -6,7 +6,7 @@ mod transport_tests;
 
 use super::{
     Adapter, Address, Attachment, Chat, Event, Incoming, Messenger, Pairing, Part, Person,
-    PostFailure, RemoteFile, Result, Scope,
+    PostFailure, RemoteFile, Result, Scope, TopicEdit,
 };
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -313,6 +313,7 @@ fn decode(update: &Value) -> Option<Event> {
                 let candidate = Chat {
                     id: Address::Group(id),
                     scope: Scope::Session,
+                    topic: None,
                     title: chat["title"].as_str()?.to_owned(),
                     message: m["message_id"].as_i64()?,
                     large: chat["type"] == "supergroup",
@@ -582,6 +583,15 @@ impl Adapter for Telegram {
             .as_i64()
             .filter(|v| *v > 1)
             .ok_or(UNKNOWN)
+    }
+
+    fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit {
+        let body = json!({"chat_id":group,"message_thread_id":thread,"name":title});
+        match self.request("editForumTopic", body) {
+            Ok(Value::Bool(true)) => TopicEdit::Confirmed,
+            Err(PostFailure::Rejected(RATE_LIMIT, delay)) => TopicEdit::RetryAfter(delay),
+            _ => TopicEdit::Unconfirmed,
+        }
     }
 
     fn leave(&self, chat: i64) -> Result<()> {

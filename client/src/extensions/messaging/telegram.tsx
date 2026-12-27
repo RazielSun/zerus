@@ -32,6 +32,7 @@ export const telegram = {
     trNoop("Choose a private Telegram group without topics."),
     trNoop("Choose a private Telegram group with topics enabled."),
     trNoop("Give the bot Manage Topics permission in Telegram."),
+    trNoop("Could not confirm the topic rename. Check the title in Telegram."),
     trNoop("Topic creation is uncertain. Check Telegram before trying again."),
     trNoop("Remove a topic group before adding another."),
     trNoop("Remove an automatic export exception before adding another."),

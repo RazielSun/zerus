@@ -368,6 +368,10 @@ fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thre
             ),
             json!({"chat_id":-5,"name":"Design: Review"})
         );
+        assert_eq!(
+            request("editForumTopic", 200, br#"{"ok":true,"result":true}"#),
+            json!({"chat_id":-5,"message_thread_id":42,"name":"Design: Final"})
+        );
         for body in [
             request("sendChatAction", 200, br#"{"ok":true,"result":true}"#),
             request("sendRichMessage", 400, br#"{"ok":false,"error_code":400}"#),
@@ -387,6 +391,10 @@ fn forum_admin_check_creation_files_typing_and_plain_fallback_keep_the_same_thre
     assert!(api.check_forum(-5).is_err());
     api.check_forum(-5).unwrap();
     let thread = api.create_topic(-5, "Design: Review").unwrap();
+    assert!(matches!(
+        api.edit_topic(-5, thread, "Design: Final"),
+        TopicEdit::Confirmed
+    ));
     let target = Address::Topic { group: -5, thread };
     assert_eq!(api.typing(target), Duration::from_secs(4));
     assert!(api.post(target, "**done**".into()).is_ok());

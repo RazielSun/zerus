@@ -101,9 +101,19 @@ impl Host {
 }
 
 impl super::Sessions for Host {
-    fn stamp(&self, id: &Identity) -> Result<(Option<f64>, bool)> {
+    fn stamp(&self, id: &Identity) -> Result<super::Stamp> {
         let row = self.current(id)?;
-        Ok((row.updated_at, row.status == "working"))
+        Ok(super::Stamp {
+            updated_at: row.updated_at,
+            working: row.status == "working",
+            title: row.title,
+        })
+    }
+
+    fn legacy_project(&self, id: &Identity) -> Option<String> {
+        let run = self.current(id).ok()?.run_id?;
+        let (_, label, _) = self.pump.topic_context(&id.selection.computer, &run)?;
+        Some(label)
     }
 
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<Page> {
