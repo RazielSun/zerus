@@ -76,6 +76,7 @@ class NativeCodexInput(unittest.TestCase):
         if self._testMethodName in (
             'test_native_hook_turn_is_the_rollout_turn_of_the_input',
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
+            'test_terminal_activity_links_a_late_start_only_to_its_original_request',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
         ):
             self.native_features += 'hooks=true\n'
@@ -167,6 +168,7 @@ class NativeCodexInput(unittest.TestCase):
             return
         if self._testMethodName in (
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
+            'test_terminal_activity_links_a_late_start_only_to_its_original_request',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
             'test_busy_terminal_activity_groups_first_matching_append',
             'test_busy_terminal_activity_keeps_concurrent_different_manual_input',
@@ -929,6 +931,35 @@ class NativeCodexInput(unittest.TestCase):
                             and event['conversation_id'] == self.conversation_id for event in prompts[:3]))
         self.assertEqual(native_inputs(), ['Previous fixture request',
                          *[receipt['submitted_text'] for receipt in receipts], phrase])
+
+    def test_terminal_activity_links_a_late_start_only_to_its_original_request(self):
+        # Delay the one Enter on the fixture's private socket beyond Send's
+        # observation window. The prompt hook must recover the request ID that
+        # External Chat uses to suppress its own input, even for repeated text.
+        text = 'Repeat this message.'
+        wrapper = (self.bin / 'tmux').read_text()
+        delay = 'if [ "$1" = send-keys ] && [ "$4" = Enter ]; then sleep 0.35; fi\n'
+        self.script('tmux', wrapper.replace('exec ', delay + 'exec ', 1))
+        receipt = self.send(self.payload(text=text))
+        self.assertEqual(receipt['status'], 'submitted')
+        self.assertNotIn('codex_terminal_turn_id', receipt)
+        self.script('tmux', wrapper)
+
+        def finished(count):
+            events = completed_rollout_events(self.record['transcript'])
+            prompts = [e for e in events if e.get('payload', {}).get('type') == 'user_message']
+            return len(prompts) == count + 1 and json.loads(self.record_path.read_bytes())['activity'] == 'idle'
+
+        self.wait_for(lambda: finished(1))
+        self.tmux('send-keys', '-l', '-t', self.pane, text)
+        self.wait_for(lambda: f'› {text}' in self.screen().split('Worked for')[-1])
+        time.sleep(.2)
+        self.tmux('send-keys', '-t', self.pane, 'Enter')
+        self.wait_for(lambda: finished(2))
+        output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
+        prompts = [e for e in json.loads(output)['message_events'] if e['type'] == 'UserPromptSubmit']
+        self.assertEqual([e['message_text'] for e in prompts], [text, text])
+        self.assertEqual([e.get('codex_terminal_request_id') for e in prompts], [receipt['request_id'], None])
 
     def test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook(self):
         text = 'Manual input repeats an earlier original.'

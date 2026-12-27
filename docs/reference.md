@@ -2813,7 +2813,14 @@ indicator expires on its own. No status messages appear in chat history.
 
 Messages you send directly in Zerus carry the heading **👤 You via Zerus**
 in the app's interface language, including on the first attachment.
-The bot leaves agent replies unlabelled and skips echoes of Telegram input.
+The bot leaves final replies unlabelled and skips echoes of Telegram input.
+
+In **External Chat**, check **Send progress updates** when connecting a
+session or anytime after linking it. This option starts off for each group
+or topic. Only new text updates visible in Activity with **Detailed output**
+off are eligible. Telegram shows a localized **💭 Progress** heading and
+italic text. Tool output and attachments are excluded. Changing the view
+in Activity has no effect on delivery.
 
 Send photos or files up to 10 MiB each, with or without a caption.
 Each Telegram file and its caption arrive as one session message.

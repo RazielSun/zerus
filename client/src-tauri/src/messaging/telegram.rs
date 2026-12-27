@@ -438,7 +438,7 @@ fn send_text(
 ) -> std::result::Result<usize, PostFailure> {
     let text = part.text;
     let mut consumed = text.len();
-    post_with_fallback(chat, markdown(text), |rich| {
+    post_with_fallback(chat, !part.update && markdown(text), |rich| {
         if rich {
             let markdown = if part.heading {
                 let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
@@ -457,7 +457,24 @@ fn send_text(
                 chat,
                 json!({"text":plain, "link_preview_options":{"is_disabled":true}}),
             );
-            if let Some(entities) = heading_entities(part) {
+            if part.update {
+                // Use explicit UTF-16 ranges for literal progress text. It
+                // cannot introduce rich attachments or link previews.
+                let mut entities = Vec::new();
+                let mut offset = 0;
+                if part.heading {
+                    if let Some((title, _)) = plain.split_once('\n') {
+                        let length = title.encode_utf16().count();
+                        entities.push(json!({"type":"bold", "offset":0, "length":length}));
+                        offset = length + 1;
+                    }
+                }
+                let length = plain.encode_utf16().count() - offset;
+                if length > 0 {
+                    entities.push(json!({"type":"italic", "offset":offset, "length":length}));
+                }
+                body["entities"] = Value::Array(entities);
+            } else if let Some(entities) = heading_entities(part) {
                 body["entities"] = entities;
             }
             request("sendMessage", body)
@@ -809,6 +826,39 @@ mod tests {
         assert!(matches!(decode(&u),Some(Event::Message{text,file:Some(_),..}) if text.is_empty()));
         u["message"]["forward_origin"] = json!({});
         assert!(decode(&u).is_none());
+    }
+
+    #[test]
+    fn progress_uses_literal_text_and_utf16_entities_even_across_parts() {
+        let title = "💭 Ход работы";
+        let detail = "Проверяю 🛠 **пример**";
+        let text = format!("{title}\n{detail}");
+        for heading in [true, false] {
+            let text = if heading { text.as_str() } else { detail };
+            let part = Part {
+                text,
+                heading,
+                update: true,
+            };
+            let result = send_text(Address::Group(-9), part, |method, body| {
+                assert_eq!(method, "sendMessage");
+                assert_eq!(body["text"], text);
+                assert_eq!(body["link_preview_options"]["is_disabled"], true);
+                let mut expected = Vec::new();
+                let mut offset = 0;
+                if heading {
+                    let len = title.encode_utf16().count();
+                    expected.push(json!({"type":"bold","offset":0,"length":len}));
+                    offset = len + 1;
+                }
+                expected.push(
+                    json!({"type":"italic","offset":offset,"length":detail.encode_utf16().count()}),
+                );
+                assert_eq!(body["entities"], json!(expected));
+                Ok(json!({"chat":{"id":-9},"message_id":123}))
+            });
+            assert_eq!(result.ok(), Some(text.len()));
+        }
     }
 
     #[test]

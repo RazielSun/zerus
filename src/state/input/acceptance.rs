@@ -356,9 +356,9 @@ pub(in crate::state) fn pending_receipt_of(record: &Value) -> Option<Value> {
     stored_receipt(record)
 }
 
-/// Join a confirmed terminal submission to the native turn witnessed by
-/// Send while it still held the input lock. This is Activity
-/// provenance only. It does not settle unknown input or change a receipt.
+/// Join a confirmed terminal submission to the native turn observed at Send
+/// or recovered from its exact rollout position. This is Activity provenance
+/// only. It does not settle unknown input or change a receipt.
 pub(in crate::state) fn codex_terminal_prompt(
     record: &Value,
     event: &Value,
@@ -380,10 +380,13 @@ pub(in crate::state) fn codex_terminal_prompt(
     let receipt = stored_receipt(record)?;
     (receipt["status"] == "submitted"
         && receipt["transport"] == "terminal"
-        && receipt["codex_terminal_turn_id"] == turn
         && receipt.get("origin").is_none()
         && receipt["conversation_id"] == record["conversation_id"]
-        && hook_text("codex", event) == receipt["submitted_text"].as_str())
+        && hook_text("codex", event) == receipt["submitted_text"].as_str()
+        && match receipt.get("codex_terminal_turn_id") {
+            Some(observed) => *observed == turn,
+            None => codex_terminal::delayed_turn(record, &receipt).as_ref() == Some(&turn),
+        })
     .then(|| string(&receipt, "request_id").to_owned())
 }
 

@@ -23,12 +23,18 @@ pub(in crate::state) const DEFERRED_WINDOW: f64 = 30.0;
 #[derive(Deserialize, Serialize)]
 pub(in crate::state) struct BusyAppend {
     path: PathBuf,
+    #[serde(flatten)]
+    position: RolloutPosition,
+    pub turn: Value,
+    pub enter_at: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RolloutPosition {
     device: u64,
     inode: u64,
     offset: u64,
     prefix: [u8; 32],
-    pub turn: Value,
-    pub enter_at: f64,
 }
 
 fn prefix(file: &mut File, offset: u64) -> Option<[u8; 32]> {
@@ -52,22 +58,48 @@ impl BusyAppend {
     }
 
     pub(in crate::state) fn precedes(
-        &self, later: &Self, record: &Value, digest: &[u8], until: f64,
+        &self,
+        later: &Self,
+        record: &Value,
+        digest: &[u8],
+        until: f64,
     ) -> bool {
-        if self.path != later.path || (self.device, self.inode) != (later.device, later.inode) {
+        let (a, b) = (&self.position, &later.position);
+        if self.path != later.path || (a.device, a.inode) != (b.device, b.inode) {
             return false;
         }
-        let Some(length) = later.offset.checked_sub(self.offset) else { return false };
+        let Some(length) = b.offset.checked_sub(a.offset) else {
+            return false;
+        };
         // Only a complete user append within the later capture's prefix
         // separates two equal originals. More tool output alone does not.
-        self.read_bounded(record, digest, until.min(later.enter_at), length.min(DEFERRED_APPEND_BYTES)).is_some()
+        self.read_bounded(
+            record,
+            digest,
+            until.min(later.enter_at),
+            length.min(DEFERRED_APPEND_BYTES),
+        )
+        .is_some()
     }
 
-    fn read_bounded(
-        &self, record: &Value, digest: &[u8], until: f64, bytes: u64,
-    ) -> Option<f64> {
+    fn read_bounded(&self, record: &Value, digest: &[u8], until: f64, bytes: u64) -> Option<f64> {
+        if self.path != Path::new(string(record, "transcript")) {
+            return None;
+        }
+        let mut original = self.position.reopen(record)?;
+        let until = until.min(self.enter_at + DEFERRED_WINDOW);
+        original.read_append_with_limit(bytes, false, |row| {
+            busy_prompt(row, &self.turn, self.enter_at, until, |body| {
+                Sha256::digest(body.as_bytes()).as_slice() == digest
+            })
+        })?
+    }
+}
+
+impl RolloutPosition {
+    fn reopen(&self, record: &Value) -> Option<BeforeEnter> {
         let path = Path::new(string(record, "transcript"));
-        if self.path != path || !path.is_absolute() || record["agent"] != "codex" {
+        if !path.is_absolute() || record["agent"] != "codex" {
             return None;
         }
         let mut file = open(path)?;
@@ -79,17 +111,55 @@ impl BusyAppend {
         if prefix(&mut file, self.offset)? != self.prefix || stamp(&file)? != before {
             return None;
         }
-        let mut original = BeforeEnter {
-            file, path: self.path.clone(), device: self.device, inode: self.inode,
-            offset: self.offset, active_turn: None, prefix: None, awaiting_growth: None,
-        };
-        let until = until.min(self.enter_at + DEFERRED_WINDOW);
-        original.read_append_with_limit(bytes, false, |row| {
-            busy_prompt(row, &self.turn, self.enter_at, until, |body| {
-                Sha256::digest(body.as_bytes()).as_slice() == digest
-            })
-        })?
+        Some(BeforeEnter {
+            file,
+            path: path.into(),
+            device: self.device,
+            inode: self.inode,
+            offset: self.offset,
+            active_turn: None,
+            prefix: None,
+            awaiting_growth: None,
+        })
     }
+}
+
+// Send can finish before Codex records the turn. Keep only the position,
+// never a guessed turn ID. The prompt hook can then identify the first
+// native start without extending the wait under the input lock.
+#[derive(Deserialize, Serialize)]
+struct PendingStart {
+    position: RolloutPosition,
+    enter_at: f64,
+}
+
+pub(super) fn delayed_turn(record: &Value, receipt: &Value) -> Option<Value> {
+    let start: PendingStart =
+        serde_json::from_value(receipt.get("codex_pending_start")?.clone()).ok()?;
+    let seen = record["input_seen_at"].as_f64()?;
+    if start.enter_at < receipt["submitted_at"].as_f64()? || start.enter_at > seen {
+        return None;
+    }
+    let mut original = start.position.reopen(record)?;
+    original.read_append_with_limit(DEFERRED_APPEND_BYTES, false, |row| {
+        let payload = &row["payload"];
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("event_msg"), Some("task_started" | "turn_started")) => {
+                let turn = codex_turn(payload)?;
+                (start.enter_at..=seen)
+                    .contains(&timestamp(row)?)
+                    .then_some(Some(turn))
+            }
+            // Never scan past a different input to match a later manual repeat.
+            (
+                Some("event_msg"),
+                Some("user_message" | "task_complete" | "turn_complete" | "turn_aborted"),
+            )
+            | (Some("wire.gap"), _) => None,
+            (Some("response_item"), Some("message")) if payload["role"] == "user" => None,
+            _ => Some(None),
+        }
+    })?
 }
 
 pub(in crate::state::input) struct BeforeEnter {
@@ -121,17 +191,13 @@ impl BeforeEnter {
         let before @ (device, inode, offset, _) = stamp(&file)?;
         codex_header(&mut file, conversation)?;
         // The append starts at a complete row of the same held rollout.
-        file.seek(SeekFrom::Start(offset.checked_sub(1)?)).ok()?;
-        let mut last = [0];
-        file.read_exact(&mut last).ok()?;
-        if last != *b"\n" || stamp(&file)? != before {
+        let captured = prefix(&mut file, offset)?;
+        if stamp(&file)? != before {
             return None;
         }
         let active_turn = (record["activity"] == "busy")
             .then(|| active_turn(&mut file, offset))
             .flatten()
-            .filter(|_| stamp(&file) == Some(before));
-        let prefix = active_turn.as_ref().and_then(|_| prefix(&mut file, offset))
             .filter(|_| stamp(&file) == Some(before));
         Some(Self {
             file,
@@ -140,7 +206,7 @@ impl BeforeEnter {
             inode,
             offset,
             active_turn,
-            prefix,
+            prefix: Some(captured),
             awaiting_growth: None,
         })
     }
@@ -149,10 +215,32 @@ impl BeforeEnter {
         self.active_turn.as_ref()
     }
 
+    fn position(&self) -> Option<RolloutPosition> {
+        Some(RolloutPosition {
+            device: self.device,
+            inode: self.inode,
+            offset: self.offset,
+            prefix: self.prefix?,
+        })
+    }
+
+    pub(in crate::state::input) fn pending_start(&self, enter_at: f64) -> Option<Value> {
+        if self.active_turn.is_some() {
+            return None;
+        }
+        serde_json::to_value(PendingStart {
+            position: self.position()?,
+            enter_at,
+        })
+        .ok()
+    }
+
     pub(in crate::state::input) fn deferred(&self, enter_at: f64) -> Option<BusyAppend> {
         Some(BusyAppend {
-            path: self.path.clone(), device: self.device, inode: self.inode,
-            offset: self.offset, prefix: self.prefix?, turn: self.active_turn.clone()?, enter_at,
+            path: self.path.clone(),
+            position: self.position()?,
+            turn: self.active_turn.clone()?,
+            enter_at,
         })
     }
 
@@ -351,6 +439,45 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn delayed_start_requires_the_original_rollout_and_its_first_input() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session_meta","payload":{"id":"conversation"}})
+        )
+        .unwrap();
+        let mut record = json!({"agent":"codex","conversation_id":"conversation",
+            "transcript":file.path(),"input_seen_at":1_735_689_610.0});
+        let witness = BeforeEnter::capture(&record).unwrap();
+        let receipt = json!({"submitted_at":1_735_689_599.0,
+            "codex_pending_start":witness.pending_start(1_735_689_600.0).unwrap()});
+        let event = |payload: Value| {
+            json!({"type":"event_msg",
+            "timestamp":"2025-01-01T00:00:02Z","payload":payload})
+        };
+        let start = |id: &str| event(json!({"type":"task_started","turn_id":id}));
+        for first in [
+            event(json!({"type":"user_message","message":"same"})),
+            start(""),
+            json!({"type":"gap"}),
+        ] {
+            file.as_file().set_len(witness.offset).unwrap();
+            file.seek(SeekFrom::Start(witness.offset)).unwrap();
+            writeln!(file, "{first}\n{}", start("manual")).unwrap();
+            assert_eq!(delayed_turn(&record, &receipt), None);
+        }
+        file.as_file().set_len(witness.offset).unwrap();
+        file.seek(SeekFrom::Start(witness.offset)).unwrap();
+        writeln!(file, "{}\n{}", start("original"), start("manual")).unwrap();
+        assert_eq!(delayed_turn(&record, &receipt), Some(json!("original")));
+        let copy = tempfile::NamedTempFile::new().unwrap();
+        std::fs::copy(file.path(), copy.path()).unwrap();
+        record["transcript"] = json!(copy.path());
+        assert_eq!(delayed_turn(&record, &receipt), None);
+    }
 
     #[test]
     fn late_enter_return_preserves_only_the_first_on_time_native_start() {

@@ -18,6 +18,9 @@ export default function ExternalChatDialog(props: ChatTarget) {
   createEffect(() => { if (!current()) setChatTarget(undefined); });
   return <Show when={current()} keyed>{client => {
     const { provider, view, busy, problem, confirming, setConfirming, run } = client;
+    const [initialUpdates, setInitialUpdates] = createSignal(false);
+    const updateChoice = () => initialUpdates() ? { updates: true } : {};
+    createEffect(() => { if (view()?.binding) setInitialUpdates(false); });
     const topic = () => view()?.scope === "project" || view()?.scope === "global";
     const inactive = () => props.inactive || !props.selection.run || !props.selection.conversation;
     let dialog!: HTMLDialogElement;
@@ -83,6 +86,21 @@ export default function ExternalChatDialog(props: ChatTarget) {
             </Match>
             <Match when={view()?.account && !view()?.problem}>{tr(provider.groupHint)}</Match>
           </Switch>
+          <Show when={view()?.binding || (view()?.account && !inactive() && !view()?.problem)}>
+            <label class="check">
+              <input type="checkbox" disabled={busy() || confirming()}
+                checked={view()?.binding ? !!view()?.updates : initialUpdates()}
+                onChange={event => {
+                  const input = event.currentTarget;
+                  const key = view()?.binding;
+                  if (!key) return setInitialUpdates(input.checked);
+                  const enabled = input.checked;
+                  input.checked = !!view()?.updates;
+                  void run({ op: "updates", key, enabled });
+                }} />
+              {tr("Send progress updates")}
+            </label>
+          </Show>
           <Show when={view()?.account && !view()?.binding && !inactive() && !view()?.problem}>
             <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. Only your messages go to the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
           </Show>
@@ -108,7 +126,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
             </Match>
             <Match when={view()?.pending}>
               <button class="btn" disabled={busy()} onClick={() => run({ op: "cancel", ticket: view()!.pending! })}>{tr("Cancel")}</button>
-              <button class="btn primary" disabled={busy() || !view()?.group} onClick={() => run({ op: "confirm", ticket: view()!.pending! })}>{tr("Connect")}</button>
+              <button class="btn primary" disabled={busy() || !view()?.group} onClick={() => run({ op: "confirm", ticket: view()!.pending!, ...updateChoice() })}>{tr("Connect")}</button>
             </Match>
             <Match when={view()?.problem}><button class="btn" disabled={busy()} onClick={() => run({ op: "status" })}>{tr("Retry")}</button></Match>
             <Match when={view()?.account}>
@@ -116,7 +134,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
                 {view()?.suggested ? tr("Choose another group…") : tr(provider.selectGroup)}
               </button>
               <Show when={view()?.suggested}>{forum =>
-                <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "export", key: forum().key })}>
+                <button class="btn primary" disabled={busy() || inactive()} onClick={() => run({ op: "export", key: forum().key, ...updateChoice() })}>
                   <bdi>{tr("Connect to “%1”", forum().title)}</bdi>
                 </button>}
               </Show>

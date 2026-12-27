@@ -3730,6 +3730,8 @@ fn submit_core(
                     receipt["codex_terminal_turn_id"] = turn;
                 } else if let Some(turn) = witness.active_turn().filter(|_| fenced).cloned() {
                     codex_append = Some((witness, turn, enter_at, enter_clock));
+                } else if let Some(start) = witness.pending_start(enter_at) {
+                    receipt["codex_pending_start"] = start;
                 }
             }
             if process.fresh_clear() {

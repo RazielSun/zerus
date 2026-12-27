@@ -233,6 +233,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         forum: &Forum,
         name: &str,
         automatic: bool,
+        updates: bool,
     ) -> Result<()> {
         if self.store.index(&id.selection, Some(&id.machine)).is_some()
             || self
@@ -261,9 +262,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             chat.title = forum.title.clone();
             // The thread already exists. Fence both directions just like a
             // direct pair so messages sent while disabled cannot leak through.
-            return self.attach(id, chat);
+            return self.attach(id, chat, updates);
         }
-        let page = self.host.read(&id, 0)?;
+        let page = self.host.read(&id, 0, updates)?;
         if page.run != id.selection.run {
             return Err(STALE);
         }
@@ -272,7 +273,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let cursor = if automatic {
             Cursor::default()
         } else {
-            page.baseline()
+            page.link_cursor(updates)
         };
         self.activation.check()?;
         let thread = api.create_topic(forum.group, name)?;
@@ -391,6 +392,7 @@ impl<A: Messenger> Worker<A> {
         s: &Selection,
         key: &str,
         launch_project: Option<&str>,
+        updates: bool,
     ) -> Result<()> {
         let id = self.host.capture(s)?;
         let (forum, name) = self.suggestion(s, launch_project)?;
@@ -398,7 +400,7 @@ impl<A: Messenger> Worker<A> {
             return Err(STALE);
         }
         let forum = forum.clone();
-        self.attach_topic(id, &forum, &name, launch_project.is_some())?;
+        self.attach_topic(id, &forum, &name, launch_project.is_some(), updates)?;
         self.auto_error = None;
         Ok(())
     }
@@ -462,7 +464,7 @@ impl<A: Messenger> Worker<A> {
         let key = forum.key.clone();
         // Consume before any network call. An unknown createForumTopic
         // result must never be retried by the worker.
-        if let Err(e) = self.export(&s, &key, Some(&launch.project)) {
+        if let Err(e) = self.export(&s, &key, Some(&launch.project), false) {
             self.auto_error = Some(e);
         }
         (launch.changed)();

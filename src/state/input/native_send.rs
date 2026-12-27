@@ -819,6 +819,8 @@ mod tests {
                     receipt["codex_terminal_turn_id"] = turn;
                 } else if let Some(turn) = witness.active_turn().filter(|_| fenced).cloned() {
                     codex_append = Some((witness, turn, enter_at, enter_clock));
+                } else if let Some(start) = witness.pending_start(enter_at) {
+                    receipt["codex_pending_start"] = start;
                 }
             }
 "#,
@@ -924,10 +926,10 @@ mod tests {
             assert_eq!(original.matches(new).count(), 1);
             original = original.replace(new, prior);
         }
-        // Codex queue receipts now also retain their exact native client ID.
+        // Both task and outbox queue receipts retain the native client ID.
         let client_id = r#"            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if mode == SendMode::CodexQueue {
-                if let Some(client_id) = queue.client_id(&id) { receipt["codex_client_id"] = json!(client_id); }
+            if let Some(client_id) = queue.client_id(&id) {
+                receipt["codex_client_id"] = json!(client_id);
             }
 "#;
         assert_eq!(original.matches(client_id).count(), 1);

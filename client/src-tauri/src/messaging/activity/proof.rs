@@ -2,7 +2,7 @@
 //! reused turn identifier alone cannot identify a request.
 use super::{field, list, Cursor, Value, REQUEST_FIELDS};
 
-fn main_row(row: &Value, run: &str, conversation: &str) -> bool {
+pub(super) fn main_row(row: &Value, run: &str, conversation: &str) -> bool {
     field(row, "origin").is_empty() && same_context(row, run, conversation)
 }
 

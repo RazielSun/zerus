@@ -249,7 +249,10 @@ fn wire_messages(bytes: &[u8], clipped_start: bool) -> Vec<Value> {
     }
     let mut mirrored = BTreeSet::new();
     for (step, index) in steps {
-        if let Some((id, finish)) = finishes.get(&step) {
+        // Until step.end the same visible text may still become a final reply.
+        let finish = finishes.get(&step);
+        messages[index]["streaming"] = json!(finish.is_none());
+        if let Some((id, finish)) = finish {
             if !id.is_empty() {
                 mirrored.insert(id.clone());
             }
@@ -579,6 +582,7 @@ mod tests {
         assert_eq!(messages[0]["at"], 100.0);
         assert_eq!(messages[0]["message_phase"], "commentary");
         assert_eq!(messages[0]["message_id"], "kimi-step:step-17");
+        assert_eq!(messages[0]["streaming"], true);
     }
 
     #[test]
@@ -604,6 +608,7 @@ mod tests {
         assert_eq!(messages[1]["at"], 200.0);
         assert_eq!(messages[2]["at"], 300.0);
         assert_eq!(messages[2]["message_phase"], "final");
+        assert!(messages.iter().all(|message| message["streaming"] == false));
         assert_eq!(messages[2]["detail"], "Done");
     }
 

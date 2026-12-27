@@ -5348,6 +5348,7 @@
   "Send now requested. Waiting for the agent to accept the queue.": "Запрошена немедленная отправка. Ожидание, пока агент примет очередь.",
   "Send phase back": "Вернуть фазу на доработку",
   "Send phase back…": "Вернуть фазу на доработку…",
+  "Send progress updates": "Отправлять промежуточные сообщения",
   "Send questions to %1": "Передавать вопросы в %1",
   "Send queued message": "Отправка сообщения из очереди",
   "Send queued messages now": "Отправить сообщения из очереди сейчас",

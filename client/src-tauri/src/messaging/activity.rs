@@ -1,5 +1,5 @@
 //! Narrow, bounded Activity projection. A watch selection or an open WebView
-//! is not required. Never send provider transcripts, tool rows or question data.
+//! is not required. Only explicitly public progress is eligible for updates.
 use super::{Attachment, InputFailure, Result, Selection};
 use crate::{
     actions::{self, Actions},
@@ -13,6 +13,7 @@ use zerus_client_core::{ComputerId, Exit, Invocation, Outcome, Target, ViewRow};
 mod proof;
 #[cfg(test)]
 mod regression;
+mod updates;
 
 const CHANGED: &str = "The session or conversation changed. Reconnect External Chat.";
 const OFFLINE: &str = "The session is unavailable.";
@@ -100,11 +101,12 @@ impl Host {
 }
 
 impl super::Sessions for Host {
-    fn stamp(&self, id: &Identity) -> Result<Option<f64>> {
-        Ok(self.current(id)?.updated_at)
+    fn stamp(&self, id: &Identity) -> Result<(Option<f64>, bool)> {
+        let row = self.current(id)?;
+        Ok((row.updated_at, row.status == "working"))
     }
 
-    fn read(&self, id: &Identity, after: i64) -> Result<Page> {
+    fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<Page> {
         let row = self.current(id)?;
         let s = &id.selection;
         let mut args = Vec::new();
@@ -147,7 +149,7 @@ impl super::Sessions for Host {
         {
             return Err(CHANGED);
         }
-        Page::parse(&d, run, &s.conversation)
+        Page::inspect(&d, run, &s.conversation, updates)
     }
 
     fn prepare(&self, id: &Identity) -> Result<String> {
@@ -157,7 +159,7 @@ impl super::Sessions for Host {
         }
         // Verify a resumed run by a fresh native inspection, even when
         // there are still Activity rows waiting for publication.
-        Ok(self.read(id, 0)?.run)
+        Ok(self.read(id, 0, false)?.run)
     }
 
     fn attachment(
@@ -267,6 +269,8 @@ pub(super) struct Cursor {
     pub(super) recent: Vec<String>,
     newest: f64,
     pub requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updates: Option<updates::Position>,
     // A Stop hook can precede publication of its final wire step.
     #[serde(default)]
     waiting_turns: Vec<u64>,
@@ -310,11 +314,13 @@ impl Cursor {
 pub(super) struct Page {
     pub cursor: i64,
     pub run: String,
+    pub more_journal: bool,
     rows: Vec<(Value, Option<Files>)>,
     snapshot: bool,
     truncated: bool,
     kimi: Option<PairedTurns>,
     replies: proof::ReplyWindow,
+    updates: updates::Window,
     opencode: bool,
     finals: std::collections::BTreeMap<u64, Option<String>>,
 }
@@ -340,6 +346,7 @@ pub(super) struct Publication {
     pub text: String,
     pub digest: String,
     pub heading: bool,
+    pub update: bool,
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -503,7 +510,12 @@ fn public_row(d: &Value, row: &Value, run: &str, conversation: &str) -> (Value, 
 }
 
 impl Page {
+    #[cfg(test)]
     pub(super) fn parse(d: &Value, run: &str, conversation: &str) -> Result<Self> {
+        Self::inspect(d, run, conversation, true)
+    }
+
+    pub(super) fn inspect(d: &Value, run: &str, conversation: &str, updates: bool) -> Result<Self> {
         let snapshot = matches!(field(d, "agent"), "opencode" | "deepseek" | "dsh");
         let truncated = d["history_truncated"] == true;
         if truncated && !snapshot {
@@ -572,11 +584,24 @@ impl Page {
         Ok(Self {
             cursor,
             run: run.into(),
+            // inspect --after returns at most 200 events. The independent
+            // recent-message window can already contain the next prompt.
+            more_journal: updates
+                && !snapshot
+                && (events.len() >= 200
+                    || list(d, "message_events")
+                        .iter()
+                        .any(|r| r["seq"].as_i64().is_some_and(|seq| seq > cursor))),
             rows,
             snapshot,
             truncated,
             kimi,
             replies: proof::ReplyWindow::read(d, run, conversation, cursor),
+            updates: if updates {
+                updates::Window::read(d, run, conversation)
+            } else {
+                Default::default()
+            },
             opencode: d["agent"] == "opencode",
             finals: kimi_finals(d, run, conversation),
         })
@@ -667,6 +692,7 @@ impl Page {
             text,
             digest: format!("{:x}", Sha256::digest(bytes)),
             heading: false,
+            update: false,
         })
     }
 

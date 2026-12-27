@@ -439,3 +439,52 @@ it("names the suggested group and only opens the picker for another group", asyn
   button("Choose another group…").click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select", key: "account" }, target.selection);
 });
+
+function progressCheckbox() {
+  return document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+}
+
+it("opts into progress on confirmation for this session only", async () => {
+  mock.mockResolvedValueOnce(connected).mockResolvedValueOnce({ ...connected, pending: "t", group: "Group A" })
+    .mockResolvedValue({ ...linked, updates: true });
+  mount(true);
+  await vi.waitFor(() => expect(button("Select Telegram Group")).toBeTruthy());
+  expect(progressCheckbox().checked).toBe(false);
+  expect(progressCheckbox().parentElement?.textContent).toContain("Send progress updates");
+  progressCheckbox().click();
+  button("Select Telegram Group").click();
+  await vi.waitFor(() => expect(button("Connect")).toBeTruthy());
+  expect(progressCheckbox().checked).toBe(true);
+  button("Connect").click();
+  await vi.waitFor(() => expect(button("Open Chat")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "confirm", ticket: "t", updates: true }, target.selection);
+  expect(progressCheckbox().checked).toBe(true);
+});
+
+it("saves progress on a topic and can turn it off without disconnecting", async () => {
+  const suggested = { key: "all", project: null, title: "Forum" };
+  const topic = { ...linked, chat: suggested.title, scope: "global" };
+  mock.mockResolvedValueOnce({ ...connected, suggested })
+    .mockResolvedValueOnce({ ...topic, updates: true }).mockResolvedValue({ ...topic, updates: false });
+  mount(true);
+  await vi.waitFor(() => expect(button("Connect to “Forum”")).toBeTruthy());
+  progressCheckbox().click();
+  button("Connect to “Forum”").click();
+  await vi.waitFor(() => expect(button("Disconnect session")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "all", updates: true }, target.selection);
+  expect(progressCheckbox().checked).toBe(true);
+  progressCheckbox().click();
+  await vi.waitFor(() => expect(progressCheckbox().checked).toBe(false));
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: false }, target.selection);
+  expect(button("Disconnect session")).toBeTruthy();
+});
+
+it("keeps the previous progress preference on a rejected change", async () => {
+  mock.mockResolvedValueOnce(linked).mockRejectedValueOnce("Could not save external chat state. Delivery stopped.").mockResolvedValue(linked);
+  mount(true);
+  await vi.waitFor(() => expect(button("Open Chat")).toBeTruthy());
+  progressCheckbox().click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: true }, target.selection);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Could not save external chat state. Delivery stopped."));
+  expect(progressCheckbox().checked).toBe(false);
+});

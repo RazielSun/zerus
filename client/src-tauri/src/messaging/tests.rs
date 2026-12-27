@@ -119,23 +119,23 @@ struct FakeHost {
     page: RefCell<Option<serde_json::Value>>,
 }
 impl Sessions for FakeHost {
-    fn stamp(&self, _: &Identity) -> Result<Option<f64>> {
+    fn stamp(&self, _: &Identity) -> Result<(Option<f64>, bool)> {
         self.stamps.set(self.stamps.get() + 1);
         if self.changed.get() || self.before_send.get() && self.stamps.get() == 3 {
             return Err(STALE);
         }
-        Ok(Some(if self.reply.get() { 2. } else { 1. }))
+        Ok((Some(if self.reply.get() { 2. } else { 1. }), false))
     }
-    fn read(&self, id: &Identity, _: i64) -> Result<activity::Page> {
+    fn read(&self, id: &Identity, _: i64, updates: bool) -> Result<activity::Page> {
         self.stamp(id)?;
         if let Some(page) = self.page.borrow().as_ref() {
-            return activity::Page::parse(page, "run", "conversation");
+            return activity::Page::inspect(page, "run", "conversation", updates);
         }
         let mut d = json!({"cursor":2,"events":[]});
         if self.reply.get() {
             d = json!({"cursor":3,"events":[{"run_id":"run","type":"Stop","seq":3,"detail":"new answer"}]});
         }
-        activity::Page::parse(&d, "run", "conversation")
+        activity::Page::inspect(&d, "run", "conversation", updates)
     }
     fn prepare(&self, id: &Identity) -> Result<String> {
         self.stamp(id)?;
@@ -503,12 +503,12 @@ fn pairing_fences_only_its_own_backlog_and_keeps_the_open_chat_link() {
         .replace(vec![sibling, msg(11, 7, -18), msg(50, 8, -18)]);
     api.pending_failed.set(true);
     assert_eq!(
-        w.attach(second.id.clone(), second.chat.clone()),
+        w.attach(second.id.clone(), second.chat.clone(), false),
         Err(UNAVAILABLE)
     );
     assert_eq!(w.store.links.len(), 1);
     w.api.as_ref().unwrap().pending_failed.set(false);
-    w.attach(second.id, second.chat).unwrap();
+    w.attach(second.id, second.chat, false).unwrap();
     w.store = load(&w.file);
     assert_eq!(w.store.offset, 10);
     assert_eq!(w.store.links[1].chat.message, 5);
@@ -563,17 +563,17 @@ fn pairing_skips_history_and_never_steals_a_chat_or_session() {
     let (_temp, mut w) = fixture();
     let original = w.store.links.remove(0);
     w.host.reply.set(true);
-    w.attach(original.id.clone(), original.chat.clone())
+    w.attach(original.id.clone(), original.chat.clone(), false)
         .unwrap();
     assert_eq!(load(&w.file).links[0].cursor.seq, 3);
     w.tick().unwrap();
     assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
     let mut another = original.id.clone();
     another.selection.session = "elsewhere".into();
-    assert_eq!(w.attach(another, original.chat.clone()), Err(LINKED));
+    assert_eq!(w.attach(another, original.chat.clone(), false), Err(LINKED));
     let mut chat = original.chat;
     chat.id = Address::Group(-100);
-    assert_eq!(w.attach(original.id, chat), Err(LINKED));
+    assert_eq!(w.attach(original.id, chat, false), Err(LINKED));
     assert_eq!(w.store.links.len(), 1);
 }
 
@@ -992,7 +992,10 @@ fn aliases_share_one_binding_and_legacy_duplicates_are_paused() {
         Some(0)
     );
     assert_eq!(w.store.index(&other.id.selection, Some("another")), None);
-    assert_eq!(w.attach(other.id.clone(), other.chat.clone()), Err(LINKED));
+    assert_eq!(
+        w.attach(other.id.clone(), other.chat.clone(), false),
+        Err(LINKED)
+    );
     w.store.links.push(other);
     w.store.recover();
     assert!(w.store.links.iter().all(|l| l.paused));
@@ -1412,7 +1415,8 @@ fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
             w.store.links[0].id.clone(),
             &forum(-21, Some("p")),
             "Design",
-            true
+            true,
+            false
         ),
         Err(LINKED)
     );
@@ -1434,8 +1438,10 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let group = forum(-21, Some("design"));
     let mut sibling = id.clone();
     sibling.selection.session = "sibling".into();
-    w.attach_topic(id.clone(), &group, "Review", false).unwrap();
-    w.attach_topic(sibling, &group, "Spec", true).unwrap();
+    w.attach_topic(id.clone(), &group, "Review", false, true)
+        .unwrap();
+    w.attach_topic(sibling, &group, "Spec", true, false)
+        .unwrap();
     let first = Address::Topic {
         group: -21,
         thread: 42,
@@ -1447,6 +1453,8 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     w.store = load(&w.file);
     assert!(w.store.valid_topics());
     w.store.recover();
+    assert!(w.store.links[0].cursor.updates_enabled());
+    assert!(!w.store.links[1].cursor.updates_enabled());
     assert_eq!(w.store.accepts(first, 7), Some(0));
     assert_eq!(w.store.accepts(second, 7), Some(1));
     assert_eq!(w.store.accepts(first, 8), None);
@@ -1501,7 +1509,7 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
         .unwrap()
         .incoming
         .replace(vec![pending(first, 54), pending(second, 93)]);
-    w.attach_topic(id, &group, "Review", false).unwrap();
+    w.attach_topic(id, &group, "Review", false, false).unwrap();
     assert_eq!(w.store.links[1].input_after, 54);
     assert_eq!(w.store.links[1].chat.id, first);
     assert!(w.store.inactive_topics.is_empty());
@@ -1716,12 +1724,15 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     present(2, json!(["workstation\ncodex/repo/review"]));
     assert!(worker.launched_session(&launch).as_ref() == Some(&s));
     assert_eq!(worker.suggestion(&s, None).unwrap().1, "Review");
-    assert_eq!(worker.export(&s, "-20", None), Err(STALE));
+    assert_eq!(worker.export(&s, "-20", None, false), Err(STALE));
     worker
         .handle(Command::RemoveForum { key: "-21".into() }, None)
         .unwrap();
     assert_eq!(worker.suggestion(&s, None).unwrap().1, "Design: Review");
-    assert_eq!(worker.export(&s, "-20", Some("ungrouped")), Err(STALE));
+    assert_eq!(
+        worker.export(&s, "-20", Some("ungrouped"), false),
+        Err(STALE)
+    );
     let mut link = original;
     link.chat = Chat {
         scope: Scope::Project,
@@ -1787,4 +1798,235 @@ fn forum_picker_requires_owner_nonce_and_topics() {
         );
         assert!(w.store.forums.is_empty());
     }
+}
+
+fn commentary(id: &str, at: i64, body: &str) -> serde_json::Value {
+    json!({"type":"AgentMessage","source":"codex_transcript","message_phase":"commentary",
+        "message_id":id,"detail":body,"at":at})
+}
+
+#[test]
+fn progress_starts_at_opt_in_and_preserves_pending_replies_across_restart() {
+    let (_temp, mut w) = fixture();
+    let old = commentary("old", 2, "Already there");
+    let mut page = json!({"agent":"codex","cursor":1,
+        "events":[{"run_id":"run","type":"Stop","seq":1,"at":3,"detail":"Pending answer"}],
+        "provider_messages":[old]});
+    w.host.page.replace(Some(page.clone()));
+    assert!(!w.store.links[0].cursor.updates_enabled());
+    assert_eq!(w.set_updates(0, "replaced", true), Err(STALE));
+    w.set_updates(0, "binding", true).unwrap();
+    w.store = load(&w.file);
+    assert!(w.store.links[0].cursor.updates_enabled());
+    let first = commentary("p1", 4, "Checking ![Preview](shots/screen.png)");
+    page["provider_messages"] = json!([old, first, first, commentary("p2", 4, "Testing")]);
+    page["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"run_id":"run","type":"Stop","seq":2,"at":6,"detail":"Done"}));
+    page["cursor"] = json!(2);
+    w.host.page.replace(Some(page));
+    for _ in 0..6 {
+        w.tick().unwrap();
+        w.store = load(&w.file);
+    }
+    let api = w.api.as_ref().unwrap();
+    let sent = api.sent.borrow();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert_eq!(sent[0].1, "Pending answer");
+    assert!(sent[1].1.starts_with("💭 "));
+    assert!(sent[1]
+        .1
+        .ends_with("\nChecking ![Preview](shots/screen.png)"));
+    assert!(sent[2].1.ends_with("\nTesting"));
+    assert_eq!(sent[3].1, "Done");
+    assert!(api.uploads.borrow().is_empty());
+    assert!(w.host.reply_reads.borrow().is_empty());
+}
+
+#[test]
+fn switching_off_progress_cancels_only_its_retry_and_does_not_replay() {
+    let (_temp, mut w) = fixture();
+    w.set_updates(0, "binding", true).unwrap();
+    w.host.page.replace(Some(json!({"agent":"codex","cursor":1,
+        "events":[{"run_id":"run","type":"Stop","seq":1,"at":5,"detail":"Done"}],
+        "provider_messages":[commentary("p1", 4, "Working")]})));
+    w.api.as_ref().unwrap().rate_limit.set(true);
+    w.tick().unwrap();
+    assert!(load(&w.file).links[0].progress.as_ref().unwrap().update);
+    w.set_updates(0, "binding", false).unwrap();
+    assert!(load(&w.file).links[0].progress.is_none());
+    w.api.as_ref().unwrap().rate_limit.set(false);
+    w.tick().unwrap();
+    w.set_updates(0, "binding", true).unwrap();
+    w.tick().unwrap();
+    assert_eq!(
+        &*w.api.as_ref().unwrap().sent.borrow(),
+        &[(-17, "Done".into())]
+    );
+}
+
+#[test]
+fn a_split_progress_message_resumes_or_expires_without_blocking_the_answer() {
+    for expired in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.set_updates(0, "binding", true).unwrap();
+        let body = "🛠".repeat(2200);
+        let mut page = json!({"agent":"codex","cursor":1,
+            "events":[{"run_id":"run","type":"Stop","seq":1,"at":5,"detail":"Done"}],
+            "provider_messages":[commentary("p1", 4, &body)]});
+        w.host.page.replace(Some(page.clone()));
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        assert!(w.store.links[0].progress.as_ref().unwrap().update);
+        if expired {
+            page["provider_messages"] = json!([]);
+            w.host.page.replace(Some(page));
+        }
+        w.tick().unwrap();
+        w.tick().unwrap();
+        let sent = w.api.as_ref().unwrap().sent.borrow();
+        assert_eq!(sent.last().unwrap().1, "Done");
+        assert_eq!(sent.len(), if expired { 2 } else { 3 });
+        if !expired {
+            assert_eq!(
+                format!("{}{}", sent[0].1, sent[1].1),
+                format!("💭 Progress\n{body}")
+            );
+        }
+        assert!(load(&w.file).links[0].progress.is_none());
+    }
+}
+
+#[test]
+fn a_question_card_cannot_establish_the_initial_progress_boundary() {
+    let (_temp, mut w) = fixture();
+    let card = commentary("codex-async:call:0", 2, "Optional");
+    let mut page = json!({"agent":"codex","cursor":2,"last_event_at":1,"events":[],
+        "provider_messages":[card],"provider_messages_error":"Transcript unavailable"});
+    w.host.page.replace(Some(page.clone()));
+    w.set_updates(0, "binding", true).unwrap();
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    page.as_object_mut()
+        .unwrap()
+        .remove("provider_messages_error");
+    page["provider_messages"] = json!([card, commentary("old", 3, "Before opt-in")]);
+    w.host.page.replace(Some(page.clone()));
+    w.tick().unwrap();
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+
+    page["provider_messages"] = json!([commentary("new", 4, "After recovery")]);
+    w.host.page.replace(Some(page));
+    w.host.reply.set(true);
+    w.tick().unwrap();
+    let sent = w.api.as_ref().unwrap().sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.ends_with("\nAfter recovery"));
+}
+
+#[test]
+fn a_temporary_provider_error_resumes_progress_after_the_confirmed_bytes() {
+    let (_temp, mut w) = fixture();
+    w.set_updates(0, "binding", true).unwrap();
+    let body = "🛠".repeat(2200);
+    let ok = json!({"agent":"codex","cursor":2,"events":[],
+        "provider_messages":[commentary("p", 4, &body)]});
+    w.host.page.replace(Some(ok.clone()));
+    w.tick().unwrap();
+    let sent_bytes = w.api.as_ref().unwrap().sent.borrow()[0].1.len();
+    assert!(sent_bytes < body.len());
+    w.host
+        .page
+        .replace(Some(json!({"agent":"codex","cursor":2,"events":[],
+        "provider_messages":[],"provider_messages_error":"Transcript unavailable"})));
+    w.tick().unwrap();
+    w.store = load(&w.file);
+    assert_eq!(
+        w.store.links[0].progress.as_ref().map(|p| p.sent),
+        Some(sent_bytes)
+    );
+    w.host.page.replace(Some(ok));
+    w.tick().unwrap();
+    w.tick().unwrap();
+    let sent = w.api.as_ref().unwrap().sent.borrow();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        format!("{}{}", sent[0].1, sent[1].1),
+        format!("💭 Progress\n{body}")
+    );
+    assert!(load(&w.file).links[0].progress.is_none());
+}
+
+#[test]
+fn progress_waits_for_the_prompt_on_the_next_journal_page() {
+    let (_temp, mut w) = fixture();
+    w.store.links[0].cursor.seq = 1;
+    w.set_updates(0, "binding", true).unwrap();
+    let tools: Vec<_> = (2..=201)
+        .map(|i| json!({"seq":i,"at":i,"type":"PostToolUse","run_id":"run"}))
+        .collect();
+    let prompt =
+        json!({"seq":202,"at":202,"run_id":"run","type":"UserPromptSubmit","detail":"Check"});
+    let answer = json!({"seq":203,"at":204,"run_id":"run","type":"Stop","detail":"Done"});
+    let mut page = json!({"agent":"codex","cursor":201,"last_event_at":204,"events":tools,
+        "message_events":[prompt,answer],"provider_messages":[commentary("p",203,"Checking")]});
+    w.host.page.replace(Some(page.clone()));
+    w.tick().unwrap();
+    assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
+    assert_eq!(load(&w.file).links[0].cursor.seq, 201);
+    page["cursor"] = json!(203);
+    page["events"] = json!([prompt, answer]);
+    w.host.page.replace(Some(page));
+    for _ in 0..3 {
+        w.tick().unwrap();
+    }
+    let sent = w.api.as_ref().unwrap().sent.borrow();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[0].1.ends_with("\nCheck"));
+    assert!(sent[1].1.ends_with("\nChecking"));
+    assert_eq!(sent[2].1, "Done");
+}
+
+#[test]
+fn a_provider_outage_never_blocks_a_regular_answer_or_restarts_a_partial_update() {
+    for enabled in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.set_updates(0, "binding", enabled).unwrap();
+        let body = "x".repeat(4500);
+        let mut page = json!({"agent":"codex","cursor":2,"events":[],
+            "provider_messages":[commentary("p",4,&body)]});
+        w.host.page.replace(Some(page.clone()));
+        w.tick().unwrap();
+        // Even a reply without a usable timestamp must release a pending
+        // update without letting the first part reappear on recovery.
+        w.host.reply.set(true);
+        w.host.page.replace(Some(json!({"agent":"codex","cursor":3,
+            "events":[{"seq":3,"run_id":"run","type":"Stop","detail":"Done"}],
+            "provider_messages_error":"Transcript unavailable","provider_messages":[]})));
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        assert!(w.store.links[0].progress.is_none());
+        page["cursor"] = json!(3);
+        w.host.page.replace(Some(page));
+        w.tick().unwrap();
+        let sent = w.api.as_ref().unwrap().sent.borrow();
+        assert_eq!(sent.len(), if enabled { 2 } else { 1 });
+        assert_eq!(sent.last().unwrap().1, "Done");
+    }
+}
+
+#[test]
+fn missing_inherited_history_keeps_current_progress_available() {
+    let (_temp, mut w) = fixture();
+    w.set_updates(0, "binding", true).unwrap();
+    w.host
+        .page
+        .replace(Some(json!({"agent":"codex","cursor":2,"events":[],
+        "provider_history_notice":"Missing parent","provider_messages_error":"Missing parent",
+        "provider_messages":[commentary("p",4,"Current")]})));
+    w.tick().unwrap();
+    let sent = w.api.as_ref().unwrap().sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.ends_with("\nCurrent"));
 }

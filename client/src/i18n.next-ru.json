@@ -3617,6 +3617,7 @@
   "Send child questions to the parent session": "Передавать вопросы дочерних сессий родительской сессии",
   "Send phase back": "Вернуть фазу на доработку",
   "Send phase back…": "Вернуть фазу на доработку…",
+  "Send progress updates": "Отправлять промежуточные сообщения",
   "Send questions to %1": "Передавать вопросы в %1",
   "Send queued message": "Отправка сообщения из очереди",
   "Send rework to %1": "Отправить на доработку: %1",

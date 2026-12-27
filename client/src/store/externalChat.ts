@@ -114,7 +114,7 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
       if (closed || attempt !== generation) return;
       // Only fixed native errors are returned. The token must not be echoed.
       setError(chatError(provider, reason));
-      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "automatic", "inherit_automatic", "remove_forum"].includes(command.op))
+      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "updates", "automatic", "inherit_automatic", "remove_forum"].includes(command.op))
         setView(await request({ op: "status" }).catch(() => undefined));
     } finally {
       // Unlink can remove the binding even if leaving the group fails.

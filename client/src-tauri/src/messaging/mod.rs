@@ -72,8 +72,8 @@ enum PostFailure {
 }
 
 trait Sessions {
-    fn stamp(&self, id: &Identity) -> Result<Option<f64>>;
-    fn read(&self, id: &Identity, after: i64) -> Result<activity::Page>;
+    fn stamp(&self, id: &Identity) -> Result<(Option<f64>, bool)>;
+    fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<activity::Page>;
     fn prepare(&self, id: &Identity) -> Result<String>;
     fn attachment(
         &self,
@@ -120,12 +120,13 @@ trait Messenger: Adapter + Clone + Send + 'static {
     fn typing(&self, chat: Address) -> Duration;
 }
 
-/// The first line is an app-supplied heading only on the first part of
-/// the person's local message. Never infer authorship from the text.
+/// Only the first part can have an app-supplied heading. Progress text
+/// keeps its style across parts. Never infer either from the message body.
 #[derive(Clone, Copy)]
 struct Part<'a> {
     text: &'a str,
     heading: bool,
+    update: bool,
 }
 
 impl<'a> From<&'a str> for Part<'a> {
@@ -133,6 +134,7 @@ impl<'a> From<&'a str> for Part<'a> {
         Self {
             text,
             heading: false,
+            update: false,
         }
     }
 }
@@ -186,6 +188,8 @@ pub struct Selection {
 #[derive(Clone, Serialize, Deserialize)]
 struct Progress {
     digest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    update: bool,
     sent: usize,
     #[serde(default)]
     file_index: usize,
@@ -391,9 +395,17 @@ pub enum Command {
     },
     Export {
         key: String,
+        #[serde(default)]
+        updates: bool,
     },
     Confirm {
         ticket: String,
+        #[serde(default)]
+        updates: bool,
+    },
+    Updates {
+        key: String,
+        enabled: bool,
     },
     Cancel {
         ticket: String,
@@ -447,6 +459,7 @@ pub struct View {
     account: Option<String>,
     chat: Option<String>,
     binding: Option<String>,
+    updates: bool,
     cleanup: bool,
     paused: bool,
     missed_notice: Option<String>,
@@ -552,7 +565,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         Ok(())
     }
 
-    fn attach(&mut self, id: Identity, chat: Chat) -> Result<()> {
+    fn attach(&mut self, id: Identity, chat: Chat, show_updates: bool) -> Result<()> {
         if self.store.links.len() >= LIMIT {
             return Err("Disconnect an external chat before adding another.");
         }
@@ -572,7 +585,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err(LINKED);
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
-        let page = self.host.read(&id, 0)?;
+        let page = self.host.read(&id, 0, show_updates)?;
         if page.run != id.selection.run {
             return Err(STALE);
         }
@@ -595,7 +608,30 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 }
             }
         }
-        self.save_link(id, chat, input_after, page.baseline())
+        self.save_link(id, chat, input_after, page.link_cursor(show_updates))
+    }
+
+    fn set_updates(&mut self, i: usize, key: &str, enabled: bool) -> Result<()> {
+        let link = &mut self.store.links[i];
+        if link.key != key {
+            return Err(STALE);
+        }
+        if link.cursor.updates_enabled() == enabled {
+            return Ok(());
+        }
+        if enabled {
+            // Establish the boundary on the session computer. Never reset
+            // the normal Activity cursor or skip a pending answer.
+            let page = self.host.read(&link.id, link.cursor.seq, true)?;
+            page.start_updates(&mut link.cursor);
+        } else {
+            link.cursor.stop_updates();
+            if link.progress.as_ref().is_some_and(|p| p.update) {
+                link.progress = None;
+            }
+        }
+        link.polled = None;
+        self.persist()
     }
 
     fn save_link(
@@ -673,6 +709,7 @@ impl<A: Messenger> Worker<A> {
             account: account.map(|a| a.key.clone()),
             chat: link.map(|l| l.chat.title.clone()),
             binding: link.map(|l| l.key.clone()),
+            updates: link.is_some_and(|l| l.cursor.updates_enabled()),
             cleanup: self.store.cleanup.is_some(),
             paused: link.is_some_and(|l| l.paused),
             missed_notice: link.and_then(|l| l.missed_notice.clone()),
@@ -763,7 +800,7 @@ impl<A: Messenger> Worker<A> {
         Ok(())
     }
 
-    fn confirm(&mut self) -> Result<()> {
+    fn confirm(&mut self, updates: bool) -> Result<()> {
         self.clean_credentials()?;
         match &self.pending.as_ref().ok_or(EXPIRED)?.pairing {
             Pairing::Owner {
@@ -804,7 +841,7 @@ impl<A: Messenger> Worker<A> {
                 id,
                 candidate: Some(chat),
             } => {
-                self.attach(id.clone(), chat.clone())?;
+                self.attach(id.clone(), chat.clone(), updates)?;
             }
             _ => return Err(A::INCOMPLETE),
         }
@@ -918,8 +955,16 @@ impl<A: Messenger> Worker<A> {
                 self.set_automatic(&key, Some(&project), None)?;
             }
             Command::Automatic { .. } | Command::InheritAutomatic { .. } => return Err(STALE),
-            Command::Export { key } => {
-                self.export(s.ok_or(STALE)?, &key, None)?;
+            Command::Export { key, updates } => {
+                self.export(s.ok_or(STALE)?, &key, None, updates)?;
+            }
+            Command::Updates { key, enabled } => {
+                let s = s.ok_or(STALE)?;
+                let i = self.index(s).ok_or(STALE)?;
+                if enabled && self.store.links[i].id.selection.conversation != s.conversation {
+                    return Err(STALE);
+                }
+                self.set_updates(i, &key, enabled)?;
             }
             Command::Select { key } => {
                 let s = s.ok_or(STALE)?;
@@ -946,18 +991,18 @@ impl<A: Messenger> Worker<A> {
                     },
                 )?;
             }
-            Command::Confirm { ref ticket } | Command::Cancel { ref ticket } => {
+            Command::Confirm { ref ticket, .. } | Command::Cancel { ref ticket } => {
                 let p = self
                     .pending
                     .as_ref()
                     .filter(|p| &p.ticket == ticket && p.matches(s))
                     .ok_or(EXPIRED)?;
-                if matches!(command, Command::Confirm { .. }) {
+                if let Command::Confirm { updates, .. } = command {
                     if p.expires <= Instant::now() {
                         self.cancel();
                         return Err(EXPIRED);
                     }
-                    self.confirm()?;
+                    self.confirm(updates)?;
                 } else {
                     self.cancel();
                 }

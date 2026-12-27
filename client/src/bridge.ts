@@ -1326,13 +1326,17 @@ export type ChatCommand =
   | { op: "bindings" | "status" | "test" | "setup" }
   | { op: "connect"; token: string }
   | { op: "dismiss"; key: string; notice: string }
-  | { op: "confirm" | "cancel"; ticket: string }
+  | { op: "confirm"; ticket: string; updates?: boolean }
+  | { op: "cancel"; ticket: string }
   | { op: "select_forum"; key: string; project: string | null }
   | { op: "automatic"; key: string; project: string | null; enabled: boolean }
   | { op: "inherit_automatic"; key: string; project: string }
-  | { op: "export" | "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
+  | { op: "updates"; key: string; enabled: boolean }
+  | { op: "export"; key: string; updates?: boolean }
+  | { op: "remove_forum" | "select" | "disconnect" | "unlink" | "open"; key: string };
 type ChatPerson = { id: number; name: string };
 export interface ChatView {
+  updates?: boolean;
   scope?: ChatScope | null;
   suggested?: ChatForum | null;
   forums?: ChatForum[];

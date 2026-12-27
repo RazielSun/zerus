@@ -306,6 +306,7 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
         let owner = Part {
             text: &text,
             heading: true,
+            update: false,
         };
         assert_eq!(api.post(Address::Group(-5), owner).ok(), Some(text.len()));
         assert_eq!(
@@ -313,7 +314,8 @@ fn owner_label_is_bold_in_both_languages_without_touching_the_body() {
                 Address::Group(-5),
                 Part {
                     text: &formatted,
-                    heading: true
+                    heading: true,
+                    update: false,
                 }
             )
             .ok(),

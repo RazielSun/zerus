@@ -240,35 +240,51 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if link.progress.as_ref().is_some_and(|p| p.retry_at > now) {
             return Ok(false);
         }
-        let updated_at = self.host.stamp(&link.id)?;
-        if link.progress.is_none()
+        let (updated_at, working) = self.host.stamp(&link.id)?;
+        let pending_update = link.progress.as_ref().is_some_and(|p| p.update);
+        let poll_seconds = if pending_update || (working && link.cursor.updates_enabled()) {
+            3
+        } else {
+            20
+        };
+        if (link.progress.is_none() || pending_update)
             && link.polled.is_some_and(|(t, updated)| {
-                updated == updated_at && t.elapsed() < Duration::from_secs(20)
+                updated == updated_at && t.elapsed() < Duration::from_secs(poll_seconds)
             })
         {
             return Ok(false);
         }
-        let page = self.host.read(&link.id, link.cursor.seq)?;
-        let mut next = link.cursor.clone();
-        let resume = link
-            .progress
-            .as_ref()
-            .map(|p| (&link.cursor, p.digest.as_str()));
+        let page = self
+            .host
+            .read(&link.id, link.cursor.seq, link.cursor.updates_enabled())?;
+        let (next, message) = page.delivery(&link.cursor, link.progress.as_ref())?;
+        // A failed transcript read is not proof of expiry. Keep the confirmed
+        // offset until the window recovers or a regular message needs to go.
+        let expired = pending_update
+            && match &message {
+                Some(m) => !m.update,
+                None => page.updates_available(),
+            };
+        if expired {
+            link.progress = None;
+        }
         let Some(activity::Publication {
             text,
             digest,
             files,
             heading,
-        }) = page.outgoing(&mut next, resume)?
+            update,
+        }) = message
         else {
-            if link.progress.is_some() {
+            if link.progress.as_ref().is_some_and(|p| !p.update) {
                 return Err(activity::GAP);
             }
-            link.polled = Some((Instant::now(), updated_at));
+            let catching_up = page.more_journal && next.seq > link.cursor.seq;
+            link.polled = (!catching_up).then(|| (Instant::now(), updated_at));
             if link.inbox.is_empty() {
                 link.problem = None;
             }
-            if next != link.cursor || link.id.selection.run != page.run {
+            if expired || next != link.cursor || link.id.selection.run != page.run {
                 link.cursor = next;
                 link.id.selection.run = page.run;
                 self.persist()?;
@@ -330,6 +346,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 ),
                 Err(error) => {
                     link.progress = Some(Progress {
+                        update,
                         digest,
                         sent,
                         file_index,
@@ -379,6 +396,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let part = Part {
             text: first,
             heading: heading && start == 0 && file_index == 0,
+            update,
         };
         let result = match &file {
             Some(file) => api.post_file(link.chat.id, file, part).map(|_| first.len()),
@@ -392,8 +410,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 let consumed = start + bytes;
                 let file_index = file_index + usize::from(file_index < count);
                 if file_index < count || !text[consumed..].trim().is_empty() {
-                    link.cursor = prior;
+                    // Progress has its own cursor. Once Telegram has accepted
+                    // a part, losing the source must never restart it at zero.
+                    if !update {
+                        link.cursor = prior;
+                    }
                     link.progress = Some(Progress {
+                        update,
                         digest,
                         sent: consumed,
                         file_index,
@@ -409,6 +432,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             Err(PostFailure::Rejected(e, delay)) => {
                 link.cursor = prior;
                 link.progress = Some(Progress {
+                    update,
                     digest,
                     sent,
                     file_index,
