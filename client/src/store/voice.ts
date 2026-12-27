@@ -11,6 +11,7 @@ export interface VoiceShown {
   /** Recording: Stop and preview keeps the recording for review (Qt's voiceStopPreview). */
   stop_preview?: boolean;
   video_preview: boolean; voice_enabled: boolean; voice_icon: string; voice_label: string; voice_detail: string;
+  needs_save?: boolean; review_provider?: boolean; duration_ms?: number; waveform?: number[]; checking_providers?: boolean; retry_authorized?: boolean;
   mode_visible: boolean; mode_enabled: boolean; mode_icon: string; mode_label: string;
   cancel_visible: boolean; preview: string | null; play_label: string; play_enabled: boolean;
   discard_enabled: boolean; discard_label: string; providers: { label: string; profile: unknown }[];
@@ -22,7 +23,7 @@ export interface VoiceShown {
 }
 export type VoiceAsk = { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
 export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "send" | "discard" | "refresh" }
-  | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
+  | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
   | { kind: "inserted"; token: number; inserted: "refused" };
 export type VoiceOut = { kind: "shown"; shown: VoiceShown } | { kind: "level"; rms: number; peak: number }
@@ -42,6 +43,9 @@ export interface VoicePort {
 /** One mounted main composer, one driver, latest context only, and no retry of an action. */
 export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()) {
   const [shown, setShown] = createSignal<VoiceShown>();
+  // The driver can clear the draft before the next composer snapshot.
+  // Bridge that gap for this one preview, never across session changes.
+  const [receipt, setReceipt] = createSignal<Record<string, unknown>>();
   const [ask, setAsk] = createSignal<VoiceAsk>();
   const [permission, setPermission] = createSignal(false);
   /** The notice text the chip opened, as it read then (Qt's modal showResult). */
@@ -63,7 +67,19 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   const receive = (event: VoiceOut) => {
     if (closed) return;
     switch (event.kind) {
-      case "shown": if (event.shown.key === context?.key) setShown(event.shown); break;
+      case "shown":
+        if (event.shown.key === context?.key) {
+          if (event.shown.id && event.shown.id !== receipt()?.id) setReceipt(undefined);
+          setShown(event.shown);
+        }
+        break;
+      case "message": {
+        const message = event.message as Record<string, unknown> | null;
+        const current = shown();
+        if (event.key === context?.key && current?.id && !current.video_preview && message?.id === current.id)
+          setReceipt(message);
+        break;
+      }
       case "ask":
         if (shown()?.key === context?.key && context) setAsk(event.ask);
         else void input({ kind: "confirm", ticket: event.ask.ticket, confirmed: false });
@@ -93,7 +109,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     finally { changing = false; }
   };
   return {
-    shown, ask, permission, notice, frame, mirrored, error, stopPlayback, owner,
+    shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner,
     follow(next: VoiceContext | undefined) {
       const identity = JSON.stringify(next);
       if (identity === scope || closed) return;
@@ -103,7 +119,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       if (!next && previous && opened) {
         void opened.then(() => { if (!closed && !context) return port.input(owner, previous.handle, { kind: "stop", forget_send: true }); }).catch(() => {});
       }
-      if (moved) { setShown(undefined); setFrame(undefined); setAsk(undefined); setPermission(false); setNotice(undefined); setStopPlayback((n) => n + 1); }
+      if (moved) { setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setPermission(false); setNotice(undefined); setStopPlayback((n) => n + 1); }
       if (!next) return;
       if (!opened) {
         opened = port.open(owner, receive, (bytes) => { if (!closed && shown()?.key === context?.key && shown()?.video_preview) setFrame(bytes); });
@@ -123,7 +139,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     },
     closeNotice() { setNotice(undefined); },
     async close() {
-      closed = true; context = undefined; setShown(undefined); setFrame(undefined); setAsk(undefined); setNotice(undefined);
+      closed = true; context = undefined; setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setNotice(undefined);
       try { await opened; if (opened) await port.close(owner); } catch { /* Opening failed; no action to retry. */ }
     },
   };

@@ -284,6 +284,7 @@ pub const KEYS: &[Key] = &[
     // speech/microphone is not seeded: Qt keeps a QAudioDevice id, which
     // names no device of the client's.
     key("speech/preview_before_send", Kind::Flag(false)),
+    key("speech/global_stop", Kind::Flag(false)),
     key("speech/video_mode", Kind::Flag(false)),
     key("speech/manage_host", Kind::Text("")),
     // The computer Use as default chose on, and a provider change not yet

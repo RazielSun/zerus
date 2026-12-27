@@ -1,5 +1,6 @@
+import { VoiceFeed } from "./voice-draft";
 import { Dropdown } from "../lib/Dropdown";
-import { Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, useContext } from "solid-js";
 import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import { recordingLauncher } from "../../extensions/recording";
@@ -10,13 +11,13 @@ import { mediaPlayback } from "../../store/mediaPlayback";
 import { tr, trc } from "../../i18n";
 import { ChipPopover } from "./ChipPopover";
 
-const icon = (name: string) => ({ microphone: "mic", stop: "square" }[name] ?? name);
+const icon = (name: string) => ({ microphone: "mic", stop: "square", send: "arrow-up" }[name] ?? name);
 
 /** Mockup Composer.tsx:90-98; Qt decides Send versus Stop from the recording preference. */
 export function VoiceToolbar(props: { voice: SessionVoice }) {
   const shown = () => props.voice.shown();
   const recording = () => shown()?.state === "recording";
-  const notice = () => !!shown()?.notice_visible && !shown()?.recording;
+  const notice = () => !!shown()?.notice_visible && !shown()?.recording && (!shown()?.preview || shown()?.video_preview);
   const stopPreview = () => !!shown()?.stop_preview && shown()?.voice_icon !== "stop";
   const captureControls = () => stopPreview() || !!shown()?.cancel_visible;
   const { enabled, video, support, changing: changingMode, switchMode } = recordingLauncher(bridge.voiceVideo);
@@ -68,6 +69,8 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
 /** Qt's preview controls, in the placement approved by webui-ac for .9.38. */
 export function VoicePreview(props: { voice: SessionVoice }) {
   const voice = props.voice, shown = voice.shown;
+  const feed = useContext(VoiceFeed);
+  if (feed) onCleanup(feed.attach(voice));
   let player: HTMLMediaElement | undefined;
   let objectUrl = "", generation = 0, busy = false;
   let claim: ReturnType<typeof mediaPlayback.take> | undefined;
@@ -119,7 +122,7 @@ export function VoicePreview(props: { voice: SessionVoice }) {
   const state = (on: boolean) => { setPlaying(on); void voice.input({ kind: "playing", playing: on }); };
   const liveVideo = () => !!shown()?.video_preview && !!(jpeg() || videoFile());
   return <>
-    <Show when={liveVideo() || shown()?.preview}>
+    <Show when={liveVideo() || (shown()?.video_preview && shown()?.preview)}>
       <div class="cmp-voice-panel" role="region" aria-label={tr("Voice message")}>
         <Show when={liveVideo()}>
           <div class="cmp-voice-round">
@@ -142,7 +145,6 @@ export function VoicePreview(props: { voice: SessionVoice }) {
       </div>
     </Show>
     <Show when={shown()?.hint}><span class="sr-only" role="status">{shown()?.state === "recording" && shown()?.voice_icon === "send" ? tr("Recording. Send, or press Space / Esc to stop and preview.") : shown()?.hint}</span></Show>
-    <Show when={!shown()?.video_preview}><audio ref={(el) => { player = el; }} onPlaying={() => state(true)} onPause={() => state(false)} onEnded={() => state(false)} /></Show>
     <VoiceDialogs voice={voice} />
   </>;
 }

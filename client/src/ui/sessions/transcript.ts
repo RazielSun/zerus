@@ -45,15 +45,14 @@ export const VOICE_STATE_LABEL: Record<VoiceState, string> = {
   uncertain: trNoop("Delivery not confirmed"),
 };
 
+export const voiceStateLabel = (state: VoiceState) => tr(VOICE_STATE_LABEL[state]);
+
 /** Tooltip detail: only Accepted explains what it does not confirm. */
 export function voiceStateDetail(state: VoiceState): string {
   return state === "submitted"
     ? tr("The native app accepted the recognized text. Queue status, when present, is shown alongside this recording. This does not confirm model delivery, reading or completion.")
-    : tr(VOICE_STATE_LABEL[state]);
+    : voiceStateLabel(state);
 }
-
-/** States drawn with the warning glyph (VoicePlayerImage::deliveryIcon). */
-export const voiceStateIssue = (state: VoiceState) => state === "failed" || state === "uncertain";
 
 const EVENT_TITLE: Record<string, string> = {
   SessionStart: trNoop("Session started"), SessionEnd: trNoop("Session closed"),
@@ -326,7 +325,7 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
   return changed ? events : given;
 }
 
-function media(e: ActivityEvent, id: string): MediaMessage {
+export function mediaMessage(e: ActivityEvent, id: string): MediaMessage {
   const voice = (e.voice ?? {}) as Record<string, unknown>;
   const audio = (voice.audio ?? {}) as Record<string, unknown>;
   const video = (voice.video ?? undefined) as Record<string, unknown> | undefined;
@@ -337,7 +336,10 @@ function media(e: ActivityEvent, id: string): MediaMessage {
   const message = typeof e.message_id === "string" && e.message_id || (typeof voice.id === "string" ? voice.id : "");
   return {
     id, kind: "media", media: video && Object.keys(video).length ? "video" : "voice", at: timeText(e.at),
-    state: state in VOICE_STATE_LABEL ? state : "uncertain",
+    state: Object.hasOwn(VOICE_STATE_LABEL, state) ? state : "uncertain",
+    ...(message && message === audio.request_id && message === voice.id && typeof voice.run_id === "string" && typeof voice.conversation_id === "string"
+      ? { delivery:{ id:message, run:voice.run_id, conversation:voice.conversation_id } } : {}),
+    ...(typeof voice.created_at === "number" && voice.created_at > 0 && Number.isFinite(voice.created_at) ? { createdAt:voice.created_at } : {}),
     durationMs: Math.max(0, Number(audio.duration_ms) || 0),
     waveform: waveform.length === 64 ? waveform : [],
     posterMessageId: video?.poster_available === true && message ? message : undefined,
@@ -1058,7 +1060,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       i++; continue;
     }
     if (role === "user" && e.source === "hgs_voice") {
-      items.push(media(e, id));
+      items.push(mediaMessage(e, id));
       i++; continue;
     }
     if (e.type === "LocalMessage" && role === "user") {

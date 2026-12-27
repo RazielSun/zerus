@@ -1,0 +1,184 @@
+import { Show, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { voiceDelivery } from "../../bridge";
+import { toast } from "../../store/notices";
+import { menu, now, setMenu, type MenuEntry } from "../../store/ui";
+import type { VoiceShown } from "../../store/voice";
+import { tr, trc } from "../../i18n";
+import { Icon } from "../lib/icons";
+import type { MediaMessage } from "./types";
+import { VoiceFeed } from "./voice-draft";
+import { voiceStateDetail, voiceStateLabel } from "./transcript";
+import { extensionEnabled } from "../../extensions/registry";
+
+function choices(v: VoiceShown) {
+  return v.providers.filter(option => {
+    const profile = option.profile as { profile_id?: string; machine_id?: string } | null;
+    return profile?.machine_id && profile.profile_id;
+  });
+}
+
+/** Never grant retry or infer a failed provider from an elapsed timer. */
+export function draftStatus(v: VoiceShown) {
+  if (v.state === "uncertain") return { icon:"circle-alert", tone:"review", label:tr("Audio receipt unconfirmed"), action:"check" };
+  if (v.state === "submitting") return { icon:"arrow-up", label:tr("Sending recording…") };
+  if (v.state === "saving") return { icon:"clock", label:tr("Saving recording…") };
+  if (v.state !== "preview") return { icon:"clock", label:tr("Voice message") };
+  if (v.needs_save) return { icon:"circle-alert", tone:"error", label:tr("Could not save recording"), action:"save" };
+  if (v.checking_providers) return { icon:"clock", label:tr("Checking speech services…") };
+  if (v.retry_authorized) return { icon:"circle-alert", tone:"error", label:tr("Recording not accepted"), action:v.send_enabled ? "retry" : "refresh" };
+  if (v.provider_tooltip || v.provider == null || v.review_provider) {
+    if (v.provider_enabled && choices(v).length) return { icon:"circle-alert", tone:"review", label:tr("Choose a voice provider"), action:"choose" };
+    return { icon:"circle-alert", tone:"error", label:tr("No speech service available"), action:"refresh" };
+  }
+  if (v.notice_visible && v.notice_detail && !v.review_provider) {
+    return { icon:"circle-alert", tone:"error", label:v.notice_detail, action:v.send_enabled ? "send" : undefined };
+  }
+  return { icon:"mic", label:tr("Voice draft"), action:v.send_enabled ? "send" : undefined };
+}
+
+const duration = (start: number) => {
+  const sec = Math.max(0, Math.floor(now()-start));
+  return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+};
+
+interface Player {
+  canPlay(): boolean;
+  playing(): boolean;
+  play(): void;
+  expanded(): boolean;
+  toggle(): void;
+}
+
+export function voiceControls(it: MediaMessage, player: Player) {
+  const feed = useContext(VoiceFeed);
+  const driver = () => feed?.driverFor(it);
+  const shown = () => driver()?.shown();
+  const [busy, setBusy] = createSignal(false);
+  const delivery = () => {
+    const current = feed?.scope(), d = it.delivery;
+    return current && d && !it.inherited && current.run === d.run && current.conversation === d.conversation
+      ? { ...current, id:d.id } : undefined;
+  };
+  const lost = () => delivery()?.offline && !["submitted","failed","cancelled","uncertain"].includes(it.state);
+  const canCancel = () => delivery() && !lost() && ["queued","transcribing","ready","waiting_agent"].includes(it.state);
+  const canRecord = () => {
+    const v = feed?.session()?.shown();
+    return delivery() && v?.state === "idle" && v.voice_enabled && v.voice_icon === "microphone" && extensionEnabled("composer.recording");
+  };
+  const status = createMemo(() => {
+    const v = shown();
+    if (v?.state === "preview" && !v.needs_save && feed?.scope()?.offline)
+      return { icon:"wifi-off", tone:"review", label:tr("Connection lost"), action:"refresh" };
+    if (v) return draftStatus(v);
+    const state = it.state;
+    if (lost()) return { icon:"wifi-off", tone:"review", label:tr("Connection lost"), action:"status" };
+    const icon = state === "submitted" ? "check" : state === "cancelled" ? "x"
+      : state === "failed" || state === "uncertain" ? "circle-alert"
+      : state === "transcribing" ? "activity" : state === "delivering" || state === "uploading" ? "arrow-up"
+      : state === "ready" ? "message-square" : state === "waiting_agent" ? "hourglass" : "clock";
+    return { icon, tone:state === "failed" ? "error" : state === "uncertain" ? "review" : undefined,
+      label:state === "failed" && it.error ? it.error : voiceStateLabel(state),
+      action:state === "uncertain" && delivery() ? "status" : state === "failed" && canRecord() ? "record" : undefined };
+  });
+  const title = () => shown()?.notice_detail || shown()?.provider_tooltip || it.error
+    || (shown() || lost() ? status().label : voiceStateDetail(it.state));
+  const timing = () => {
+    const v = shown();
+    if (v) return v.checking_providers || v.state === "submitting" || v.state === "saving";
+    return !["submitted","failed","uncertain","cancelled"].includes(it.state);
+  };
+  let owned: MenuEntry[] | undefined;
+  onCleanup(() => { if (owned && menu()?.items === owned) setMenu(undefined); });
+  const [question, setQuestion] = createSignal<{ text:string; confirm?:() => void }>();
+  const check = async (cancel: boolean) => {
+    const target = delivery();
+    if (!target || busy() || (cancel && !canCancel())) return;
+    setBusy(true);
+    try { await voiceDelivery(target.handle, target.run, target.conversation, target.id, cancel); }
+    catch (error) { toast(tr("Voice notice"), String(error), "error", true); }
+    finally { setBusy(false); }
+  };
+  const actions = (anchor: HTMLElement, providersOnly = false) => {
+    const voice = driver(), v = voice?.shown(), id = it.id, target = delivery();
+    const safe = (fn: () => void) => () => {
+      if (id === it.id && voice === driver() && voice?.shown() === v && target?.handle === delivery()?.handle) fn();
+    };
+    const items: MenuEntry[] = [];
+    if (!providersOnly) {
+      items.push({ heading:v ? tr("Voice message") : voiceStateLabel(it.state) });
+      if (player.canPlay()) items.push({ label:player.playing() ? trc("media playback","Pause") : trc("media playback","Play"),
+        icon:player.playing() ? "pause" : "play", action:safe(player.play) });
+      if (it.transcript) items.push({ label:player.expanded() ? tr("Hide transcript") : tr("Show transcript"), action:safe(player.toggle) });
+      if (it.error || (v?.notice_visible && !v.review_provider))
+        items.push({ label:tr("Details"), icon:"info", action:safe(() => setQuestion({ text:title() })) });
+    }
+    if (voice && v?.provider_enabled && choices(v).length) {
+      items.push({ heading:tr("Voice provider") });
+      const available = new Set(choices(v));
+      v.providers.forEach((p,index) => {
+        if (available.has(p)) items.push({ label:p.label, checked:index === v.provider,
+          action:safe(() => { void voice.input({ kind:"choose_provider",index }); }) });
+      });
+    }
+    if (!providersOnly && voice && v?.refresh_enabled)
+      items.push({ label:tr("Refresh providers"), icon:"refresh-cw", action:safe(() => { void voice.input({kind:"refresh"}); }) });
+    if (!providersOnly && (canCancel() || (voice && v?.discard_enabled))) {
+      if (items.length) items.push({ separator:true });
+      if (v && voice && v.state !== "uncertain")
+        items.push({ label:tr("Delete draft"), icon:"trash", danger:true, action:safe(() => { void voice.input({kind:"discard"}); }) });
+      else items.push({ label:tr("Cancel delivery"), icon:"x", danger:true, action:safe(() => setQuestion({
+        text:tr("Cancel delivery of this voice message? The recording will stay in Activity."),
+        confirm:safe(() => { if (voice) void voice.input({kind:"discard"}); else void check(true); }),
+      })) });
+    }
+    if (!items.length) return;
+    const rect = anchor.getBoundingClientRect();
+    owned = items;
+    setMenu({ x:Math.max(8,rect.right-232), y:rect.bottom+4, items });
+  };
+  const act = () => status().action;
+  const click = (button: HTMLElement) => {
+    if (act() === "status") { void check(false); return; }
+    if (act() === "record" && canRecord()) { void feed?.session()?.input({kind:"press"}); return; }
+    const voice = driver(), v = shown();
+    if (!voice || !v) return;
+    if (act() === "choose") actions(button,true);
+    else if (act() === "save") void voice.input({kind:"save_again", id:v.id});
+    else if (act() === "refresh") { if (v.refresh_enabled) void voice.input({kind:"refresh"}); }
+    else if (["check","send","retry"].includes(act() ?? "") && v.send_enabled) void voice.input({kind:"send"});
+  };
+  const dialog = () => <Show when={question()}>{ask =>
+    <dialog class="dlg" role="alertdialog" aria-label={tr("Voice message")} onClose={() => setQuestion(undefined)}
+      ref={el => queueMicrotask(() => { if (el.isConnected) el.showModal(); })}>
+      <div class="dlg-body confirm-body">{ask().text}</div>
+      <div class="dlg-foot"><span class="spacer" />
+        <Show when={ask().confirm}>{confirm =>
+          <button type="button" class="btn solid-danger" onClick={() => { confirm()(); setQuestion(undefined); }}>{tr("Cancel delivery")}</button>
+        }</Show>
+        <button type="button" class="btn primary" autofocus onClick={() => setQuestion(undefined)}>{tr("Close")}</button>
+      </div>
+    </dialog>
+  }</Show>;
+  const head = () => <>
+    <span class="vm-state" data-state={shown()?.state ?? it.state} classList={{issue:!!status().tone, review:status().tone==="review"}}
+      role="img" aria-label={status().label} title={title()}>
+      <Icon name={status().icon} size={15}/>
+      <Show when={timing() && it.createdAt}>{start => <time class="tabular">{duration(start())}</time>}</Show>
+      <Show when={status().tone}><span class="vm-warning" role="status">{status().label}</span></Show>
+    </span>
+    <Show when={it.media === "voice" || it.error || canCancel()}>
+      <button type="button" class="icon-btn vm-more" aria-haspopup="menu" aria-label={tr("Voice message actions")}
+        onClick={e=>actions(e.currentTarget)}><Icon name="ellipsis" size={17}/></button>
+    </Show>
+  </>;
+  const primary = () => <Show when={act()}>{action=>
+    <button type="button" class="btn small vm-action" classList={{primary:action()==="send" || action()==="choose"}}
+      disabled={busy() || (action()==="refresh" ? !shown()?.refresh_enabled : ["check","send","retry"].includes(action()) && !shown()?.send_enabled)}
+      onClick={e=>click(e.currentTarget)}>
+      <span>{action()==="send" ? tr("Send") : action()==="retry" ? tr("Retry") : action()==="choose" ? tr("Choose")
+        : action()==="record" ? tr("Record again") : action()==="save" ? tr("Save") : tr("Check")}</span>
+      <Icon name={action()==="send" ? "arrow-up" : action()==="choose" ? "chevron-down" : action()==="record" ? "mic" : "refresh-cw"} size={16} stroke={2.4} />
+    </button>
+  }</Show>;
+  return { driver, shown, head, primary, action:act, dialog };
+}

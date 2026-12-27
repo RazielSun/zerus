@@ -78,6 +78,7 @@
   "sessions/favorites": "",
   "sessions/openCodePlanKeys": "",
   "sessions/showAccountMarks": true,
+  "speech/global_stop": false,
   "speech/host": "",
   "speech/machine_id": "",
   "speech/manage_host": "",

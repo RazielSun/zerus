@@ -112,12 +112,12 @@ pub enum Input {
         preferences: Preferences,
     },
     Press,
-    /// Stop and preview, Space or Esc; `forget_send` when the composer hid
-    /// or the application lost focus.
+    /// Stop and preview. Backgrounding the app alone never requests a stop.
     Stop {
         forget_send: bool,
     },
     Send,
+    SaveAgain(String),
     Discard,
     Refresh,
     ChooseProvider(usize),
@@ -368,6 +368,7 @@ impl Loop {
                 Input::Press => composer.press(),
                 Input::Stop { forget_send } => composer.stop_recording(forget_send),
                 Input::Send => composer.send(),
+                Input::SaveAgain(id) => composer.save_again(&id),
                 Input::Discard => composer.discard(),
                 Input::Refresh => composer.refresh(),
                 Input::ChooseProvider(index) => composer.choose_provider(index),

@@ -1578,6 +1578,8 @@ export async function voiceOpen(key: string, out: (event: import("./store/voice"
   await invoke("voice_open", { key, events, frames });
 }
 export const voiceInput = (key: string, handle: number, input: import("./store/voice").VoiceInput) => desktop<void>("voice_input", { key, handle, input });
+export const voiceDelivery = (handle: number, run: string, conversation: string, id: string, cancel: boolean) =>
+  desktop<void>("voice_delivery", { handle, run, conversation, id, cancel });
 export const voiceClose = (key: string) => desktop<void>("voice_close", { key });
 export async function voicePreview(key: string, id: string): Promise<ArrayBuffer> {
   const reply = await desktop<ArrayBuffer | number[]>("voice_preview", { key, id });

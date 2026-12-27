@@ -4040,3 +4040,110 @@ it("manages the selected Activity queue without borrowing the draft or counting 
   expect(pop()).toBeNull();
   expect(document.activeElement).toBe(chip);
 });
+
+it("keeps recording across app switches and hands one Activity preview over to the native voice receipt", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const delivery = vi.spyOn(bridge, "voiceDelivery").mockResolvedValue();
+  const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });
+  const commands = vi.spyOn(bridge, "voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge, "voiceClose").mockResolvedValue();
+  const preview = vi.spyOn(bridge, "voicePreview").mockResolvedValue(new ArrayBuffer(128));
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  onTestFinished(() => {
+    for (const mock of [height,width,connect,commands,close,preview,play,delivery]) mock.mockRestore();
+  });
+  const row = fixtureRow("Voice Activity");
+  const view = { ...sessionComposer(row), available:true, unavailable_reason:"", can_send:true };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const id = uuid(77700);
+  const show = (fields: Partial<import("../../store/voice").VoiceShown>) => emit({
+    kind:"shown", shown:{ key:view.key, state:"preview", id, preview:"Voice 0:04", waveform:[21,42], duration_ms:4224,
+      providers:[{ label:"Local", profile:{ machine_id:"local",profile_id:"one" } }], provider:0,
+      provider_enabled:true, refresh_enabled:true, play_enabled:true, discard_enabled:true, send_enabled:true,
+      ...fields } as import("../../store/voice").VoiceShown,
+  });
+  show({ state:"recording", recording:true, preview:null, voice_icon:"stop", voice_label:"Stop", voice_enabled:true });
+  commands.mockClear();
+  window.dispatchEvent(new Event("blur"));
+  window.dispatchEvent(new KeyboardEvent("keydown", { code:"Space", ctrlKey:true }));
+  await flush();
+  expect(commands).not.toHaveBeenCalled();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape" }));
+  await flush();
+  expect(commands).toHaveBeenCalledWith(expect.any(String), view.handle, { kind:"stop", forget_send:false });
+  show({});
+  const player = () => host.querySelector<HTMLButtonElement>(".act-scroll .media .vp-btn");
+  const action = () => host.querySelector<HTMLButtonElement>(".vm-action");
+  await vi.waitFor(() => expect(player()?.disabled).toBe(false));
+  const original = player()!;
+  expect(host.querySelector(".cmp-voice-panel")).toBeNull();
+  original.click();
+  await flush();
+  expect(preview).toHaveBeenCalledWith(connect.mock.calls.at(-1)![0], id);
+  expect(action()?.textContent).toBe("Send");
+  host.querySelector<HTMLButtonElement>(".vm-more")!.click();
+  expect(menu()?.items.some(item => "label" in item && item.label === "Local")).toBe(true);
+  expect(host.querySelector(".media")!.textContent).not.toContain("Delete draft");
+  setMenu(undefined);
+  show({ provider:null, send_enabled:false });
+  expect(action()?.textContent).toBe("Choose");
+  show({ state:"submitting", send_enabled:false, discard_enabled:false, refresh_enabled:false });
+  const before = now();
+  setNow(before + 3600);
+  expect(action()).toBeNull();
+  setNow(before);
+  expect(host.querySelector(".vm-warning")).toBeNull();
+  show({ state:"uncertain" });
+  expect(action()?.textContent).toBe("Check");
+  expect(host.querySelector(".vm-warning")?.textContent).toContain("unconfirmed");
+  show({ retry_authorized:true });
+  expect(action()?.textContent).toBe("Retry");
+  show({ needs_save:true });
+  action()!.click();
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String), view.handle, { kind:"save_again", id });
+  show({});
+  action()!.click();
+  await flush();
+  expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1);
+  const scope = { run_id:row.run_id, conversation_id:row.conversation_id };
+  const voice = { id, ...scope, created_at:now(), revision:2, state:"transcribing",
+    audio:{ request_id:id, index:0, duration_ms:4224 } };
+  const message = { source:"hgs_voice", type:"UserMessage", message_id:id, request_id:id, at:voice.created_at, voice };
+  emit({ kind:"message", key:view.key, message:voice });
+  show({ state:"idle", id:"", preview:null });
+  await flush();
+  expect(player()).toBe(original);
+  expect(action()).toBeNull();
+  receive({ ...emptyBatch(), activity:[{ computer:"", key:`run:${row.run_id}`, kind:"state", payload:{
+    rev:2, value:{ ...scope, voice_messages:[message] },
+  } }] });
+  await vi.waitFor(() => expect(host.querySelector(".vm-state")?.getAttribute("data-state")).toBe("transcribing"));
+  await flush();
+  expect(host.querySelectorAll(".media .vp-btn")).toHaveLength(1);
+  expect(player()).toBe(original);
+  expect(action()).toBeNull();
+  expect(composer.text()).toBe(view.text);
+  host.querySelector<HTMLButtonElement>(".vm-more")!.click();
+  const cancel = menu()!.items.find(item => "label" in item && item.label === "Cancel delivery");
+  setMenu(undefined);
+  if (!cancel || !("action" in cancel)) throw new Error("Missing voice cancellation");
+  cancel.action!();
+  await flush();
+  expect(delivery).not.toHaveBeenCalled();
+  host.querySelector<HTMLButtonElement>(".media dialog .solid-danger")!.click();
+  await flush();
+  expect(delivery).toHaveBeenCalledWith(view.handle, row.run_id, row.conversation_id, id, true);
+  const uncertain = { ...message, voice:{ ...voice, revision:3, state:"uncertain", transcript:"Message" } };
+  receive({ ...emptyBatch(), activity:[{ computer:"", key:`run:${row.run_id}`, kind:"state", payload:{
+    rev:3, value:{ ...scope, voice_messages:[uncertain] },
+  } }] });
+  await vi.waitFor(() => expect(action()?.textContent).toBe("Check"));
+  action()!.click();
+  await flush();
+  expect(delivery).toHaveBeenLastCalledWith(view.handle, row.run_id, row.conversation_id, id, false);
+  expect(commands.mock.calls.filter(([, , input]) => input.kind === "send")).toHaveLength(1);
+});

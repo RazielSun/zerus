@@ -20,13 +20,16 @@ import { For, Show, batch, createContext, createEffect, createMemo, createSignal
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { createImageHandoff } from "./attachment-image";
 import { ImageFrame } from "./ImageFrame";
-import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, inTauri } from "../../bridge";
+import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, inTauri, voicePreview } from "../../bridge";
 import { posterUrl, visiblePoster } from "./video-poster";
 import { createVirtualizer, elementScroll, observeElementOffset, type Range } from "@tanstack/solid-virtual";
 import { notify } from "../../store/actions";
 import { previews, type PreviewGeneration } from "../../store/attachments";
 import { mediaPlayback, retainedMediaId, setRetainedMediaId } from "../../store/mediaPlayback";
 import { pageHidden } from "../../store/visibility";
+import { computerOffline } from "../../store/catalog";
+import { VoiceFeed, createVoiceFeed, voiceInsertion } from "./voice-draft";
+import { voiceControls } from "./VoiceMessage";
 import { recordingBlob } from "./voice-playback";
 import { cardTarget, createOpen, readCards, rowScope } from "./attachment-card";
 import { createStore, reconcile } from "solid-js/store";
@@ -47,7 +50,7 @@ import { terminal } from "../../store/terminal";
 import type { ActivityEvent, LocalMessage } from "../../types";
 import { animationFrames, createActivityEnd, newLocalSends } from "./activity-end";
 import { replyVisible } from "../../store/viewedReply";
-import { buildTranscript, createActivityProjections, foldsIntoKeepWarm, isDetailedActivityEvent, VOICE_STATE_LABEL, voiceStateDetail, voiceStateIssue } from "./transcript";
+import { buildTranscript, createActivityProjections, foldsIntoKeepWarm, isDetailedActivityEvent } from "./transcript";
 import { DELETE_TEXT, DELETE_TITLE, retryReason, routeInspect } from "./local-actions";
 import { NOT_DELIVERED_HINT } from "./inbox-actions";
 import { createInboxRemoveScope, InboxRemove, RemoveQueuedDialog, type InboxRemovePorts, type InboxRemoveScope } from "./InboxRemove";
@@ -215,26 +218,6 @@ const mediaTime = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-/** Delivery state glyph (18 px); media state never claims reading or completion. */
-function DeliveryGlyph(props: { item: MediaMessage }) {
-  const state = () => props.item.state;
-  return (
-    <span class="vm-state" data-state={state()} classList={{ issue: voiceStateIssue(state()) }} title={voiceStateDetail(state())} role="img" aria-label={tr(VOICE_STATE_LABEL[state()])}>
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <Show when={state() === "submitted"} fallback={
-          <Show when={state() === "cancelled"} fallback={
-            <>
-              <circle cx="9" cy="9" r="6.5" />
-              <Show when={voiceStateIssue(state())} fallback={<path d="M9 5V9L12 10" />}><path d="M9 5V10M9 13H9.01" /></Show>
-            </>
-          }><path d="M5 5L13 13M13 5L5 13" /></Show>
-        }><path d="M3 9L7 13L15 5" /></Show>
-      </svg>
-      <span>{tr(VOICE_STATE_LABEL[state()])}</span>
-    </span>
-  );
-}
-
 /** 32×32 transcript toggle: a down arrow beside an "A", or a chevron when open. */
 function TranscriptButton(props: { open: boolean; onToggle: () => void }) {
   return (
@@ -295,6 +278,14 @@ function ToolMedia(props: { item: ActivityItem; source?: symbol }) {
 function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void }) {
   const it = props.item;
   const video = it.media === "video";
+  const controls = voiceControls(it, {
+    canPlay: () => !!(target() || localPreview()) && !loading(),
+    playing: () => isPlaying(),
+    play: () => { if (isPlaying()) pause(); else void play(); },
+    expanded: () => transcript(), toggle: () => toggleTranscript(),
+  });
+  const localPreview = () => controls.shown()?.play_enabled && ["preview","uncertain"].includes(controls.shown()?.state ?? "")
+    ? controls.driver() : undefined;
   const [transcript, toggleTranscript] = layoutDisclosure(() => props.expanded, props.onExpanded);
   const held = useContext(ActivityLayoutHeld);
   const [position, setPosition] = createSignal(0);
@@ -314,7 +305,7 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
   createEffect(() => { const enabled = !!props.postersEnabled; posterGate?.setEnabled(enabled); });
   onCleanup(() => posterGate?.dispose());
   const [error, setError] = createSignal("");
-  const visibleError = createMemo((previous: string) => held() ? previous : error() || it.error || "", "");
+  const visibleError = createMemo((previous: string) => held() ? previous : error() || (it.state === "failed" || it.state === "uncertain" ? "" : it.error || ""), "");
   const target = createMemo(() => it.file ? cardTarget(it.file, props.scope) : undefined,
     undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   let player: HTMLMediaElement | undefined, objectUrl = "";
@@ -328,13 +319,19 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = ""; pendingSeek = undefined; setUrl(""); setPosition(0);
   };
-  createEffect(on(target, () => { clear(); setPosition(0); setDuration(it.durationMs); setError(""); }));
+  createEffect(on(target, (next, previous) => {
+    // The local draft hands its own UUID to the native receipt. An in-progress
+    // player can keep its bytes when only the backing store changes.
+    if (!previous && next && objectUrl && it.id === "v" + next.ref.request_id) return;
+    clear(); setPosition(0); setDuration(it.durationMs); setError("");
+  }));
   createEffect(() => { if (pageHidden()) clear(); });
   onCleanup(clear);
   const ratio = () => duration() > 0 ? clamp(position() / duration(), 0, 1) : 0;
   const play = async (seekTo?: number) => {
     const current = target();
-    if (!current || loading()) return;
+    const preview = localPreview(), draftId = it.draftId;
+    if ((!current && !(preview && draftId)) || loading()) return;
     if (!claim?.current()) claim = mediaPlayback.take(clear, () => { if (loading()) clear(); else player?.pause(); });
     const mine = claim;
     setRetainedMediaId(it.id);
@@ -343,7 +340,8 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     try {
       if (!objectUrl) {
         setLoading(true);
-        const bytes = await attachmentMedia(current.computer, current.ref, video);
+        const bytes = current ? await attachmentMedia(current.computer, current.ref, video)
+          : await voicePreview(preview!.owner, draftId!);
         if (!mine.current() || target() !== current) return;
         objectUrl = URL.createObjectURL(recordingBlob(bytes, video));
         setUrl(objectUrl);
@@ -368,7 +366,7 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     setError(tr("Could not play recording: %1", (event.currentTarget as HTMLMediaElement).error?.message || tr("Recording is unavailable.")));
   };
   const seek = (e: MouseEvent) => {
-    if (!target() || !duration()) return;
+    if ((!target() && !localPreview()) || !duration()) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const next = Math.round(clamp((e.clientX - r.left) / r.width, 0, 1) * duration());
     if (objectUrl && player && claim?.current()) { player.currentTime = next / 1000; setPosition(next); }
@@ -379,13 +377,13 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
       <header>
         <b>{video ? tr("You (video)") : tr("You (voice)")}</b>
         <span class="act-time">{it.at}</span>
-        <DeliveryGlyph item={it} />
+        {controls.head()}
       </header>
       <Show when={video} fallback={
         <div class="vm-row">
           <div class="vp" style={{ "--p": String(ratio()) }}>
             <button class="vp-btn" aria-label={tr("Play or pause voice message (%1)", mediaTime(duration()))} aria-pressed={isPlaying()}
-              disabled={!target() || loading()} title={!target() ? tr("Recording is unavailable.") : undefined} aria-busy={loading()} onClick={() => { if (isPlaying()) pause(); else void play(); }}>
+              disabled={(!target() && !localPreview()) || loading()} title={!target() && !localPreview() ? tr("Recording is unavailable.") : undefined} aria-busy={loading()} onClick={() => { if (isPlaying()) pause(); else void play(); }}>
               <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
                 <Show when={isPlaying()} fallback={<path d="M17 12L31 22L17 32Z" />}>
                   <rect x="15" y="13" width="5" height="18" rx="1" /><rect x="24" y="13" width="5" height="18" rx="1" />
@@ -399,14 +397,15 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
               <span class="vp-caption tabular">{mediaTime(position())} / {mediaTime(duration())}</span>
             </div>
           </div>
-          <Show when={it.transcript}><TranscriptButton open={transcript()} onToggle={toggleTranscript} /></Show>
+          <Show when={it.transcript && !controls.action()}><TranscriptButton open={transcript()} onToggle={toggleTranscript} /></Show>
+          {controls.primary()}
         </div>
       }>
         {/* The round video plays in place: click plays or pauses; a ring shows progress. */}
         <div class="vm-row video">
           <button ref={posterCard} class="vm-poster" classList={{ playing: isPlaying(), started: position() > 0 && position() < duration() }}
             style={{ "--p": String(ratio()) }} aria-pressed={isPlaying()}
-            aria-label={isPlaying() ? tr("Pause video message (%1)", mediaTime(duration())) : tr("Play video message (%1)", mediaTime(duration()))} disabled={!target() || loading()} title={!target() ? tr("Recording is unavailable.") : undefined} aria-busy={loading()} onClick={() => { if (isPlaying()) pause(); else void play(); }}>
+            aria-label={isPlaying() ? tr("Pause video message (%1)", mediaTime(duration())) : tr("Play video message (%1)", mediaTime(duration()))} disabled={(!target() && !localPreview()) || loading()} title={!target() && !localPreview() ? tr("Recording is unavailable.") : undefined} aria-busy={loading()} onClick={() => { if (isPlaying()) pause(); else void play(); }}>
             <span class="vm-frames" classList={{ real: !!poster() || isPlaying() }} aria-hidden="true">
               <Show when={poster() && !isPlaying()}><img src={poster()} alt="" /></Show>
               <Show when={url()}><video ref={(el) => { player = el; }} src={url()} playsinline preload="metadata" style={{ position: "absolute", inset: "0", opacity: isPlaying() ? 1 : 0 }}
@@ -429,6 +428,7 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
       <Show when={transcript() && it.transcript}><p class="vm-text">{it.transcript}</p></Show>
       <Show when={!video}><audio ref={(el) => { player = el; }} src={url() || undefined} preload="none"
         onLoadedMetadata={loaded} onTimeUpdate={moved} onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={failed} /></Show>
+      {controls.dialog()}
       <Show when={visibleError()}><p class="vm-error">{visibleError()}</p></Show>
     </article>
   );
@@ -1063,7 +1063,13 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     onCleanup(() => refreshRouteActivity(undefined));
   }
   const [removedInbox, setRemovedInbox] = createSignal<{ target?: string; native: string[]; requests: string[] }>();
-  const built = createMemo(() => {
+  const voiceFeed = createVoiceFeed(() => {
+    const view = mainComposer(), row = s();
+    return view && row?.runId && row.conversationId ? { handle:view.handle, key:view.key, run:row.runId,
+      conversation:row.conversationId, offline:computerOffline(row.computer) } : undefined;
+  });
+  const insertDraft = voiceInsertion();
+  const projected = createMemo(() => {
     const composerView = mainComposer(), queueRemoval = composer.removedWaiting(), inboxRemoval = removedInbox();
     const removed = inboxRemoval?.target === displayTarget() ? inboxRemoval : undefined;
     return project(!!subagentOpen(), displayTarget(), source().events(), source().transcriptSummary?.() ?? source().summary(), local(),
@@ -1078,6 +1084,10 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
           receipt.run_id === s()?.runId && receipt.conversation_id === s()?.conversationId),
       });
   });
+  const built = createMemo(() => insertDraft(projected(), mainComposer()?.key, voiceFeed.draft()));
+  createEffect(on(() => voiceFeed.draft()?.draftId, (id) => {
+    if (id && mainComposer() && !preview()) jumpToLatest();
+  }, { defer: true }));
   createEffect(() => {
     const items = built(), loaded = source().loaded();
     const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
@@ -1729,6 +1739,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     },
   });
   return (
+    <VoiceFeed.Provider value={voiceFeed}>
     <InboxScope.Provider value={inboxScope}>
     <OutboxScope.Provider value={{ rows: outbox, done: () => { focusTranscript(); },
       inbox: () => mainComposer() && s()?.cmd === "opencode"
@@ -1905,5 +1916,6 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     {props.children}
     </OutboxScope.Provider>
     </InboxScope.Provider>
+    </VoiceFeed.Provider>
   );
 }
