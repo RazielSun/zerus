@@ -4294,6 +4294,161 @@ it("sends a composed draft through the voice controller without waiting and canc
   expect(host.querySelector(".voice-feedback")?.textContent).toContain("Sending…");
 });
 
+it("reviews a video transcript in place and sends text, video and a file with one action", async () => {
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge,"voiceOpen").mockImplementation(async (_, receive) => { emit=receive; });
+  const commands = vi.spyOn(bridge,"voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge,"voiceClose").mockResolvedValue();
+  const preview = vi.spyOn(bridge,"voicePreview").mockResolvedValue(new ArrayBuffer(16));
+  onTestFinished(() => { for (const mock of [connect, commands, close, preview]) mock.mockRestore(); });
+  const row = fixtureRow("Video and files");
+  const file = { name:"evidence.log", path:"draft/1/1/0", reference:"", mime:"text/plain", bytes:12, excerpt:null };
+  const view = {...sessionComposer(row), handle:452, available:true, unavailable_reason:"", can_send:true, attachments_available:true, attachments:[file], text:"Review the trace"};
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const id = uuid(114);
+  type Shown = import("../../store/voice").VoiceShown;
+  const show = (checking = false, transcript = "") => {
+    const shown: Partial<Shown> = {
+      key:view.key, state:checking ? "submitting" : "preview", id, preview:"Video 0:09", duration_ms:9000,
+      video_preview:true, combined:true, clips:[{id, waveform:[], duration_ms:9000, transcript, checking}],
+      provider:0, providers:[{label:"Local", profile:{ machine_id:"local",profile_id:"one" }}],
+      play_enabled:!checking, discard_enabled:!checking, send_enabled:!checking, provider_enabled:!checking,
+    };
+    emit({kind:"shown", shown:shown as Shown});
+  };
+  show();
+  expect(host.querySelectorAll(".cmp-actions .cmp-send")).toHaveLength(1);
+  expect(host.querySelector(".cmp-send")?.textContent).toBe("Send");
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("MP4");
+  expect(host.querySelector(".cmp-attachments")?.getAttribute("title")).toContain(file.name);
+  expect(host.querySelector(".cmp-clips")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".cmp-video-chip")!.click();
+  const panel = host.querySelector(".cmp-clip-pop")!;
+  panel.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
+  await flush();
+  expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"transcribe",id});
+  show(true);
+  expect(host.querySelector(".cmp-clip-pop")).toBe(panel);
+  expect(host.querySelector(".cmp-send")?.textContent).toContain("Transcribing");
+  show(false,"Look at the log");
+  expect(panel.querySelector(".vm-text")?.textContent).toBe("Look at the log");
+  expect(preview).toHaveBeenCalledOnce();
+  panel.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+  expect(composer.text()).toBe(view.text);
+  commands.mockClear();
+  host.querySelector<HTMLButtonElement>(".cmp-send")!.click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"send"});
+});
+
+it("anchors the video to one composer action and reads only the opened recording", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });
+  const commands = vi.spyOn(bridge, "voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge, "voiceClose").mockResolvedValue();
+  const preview = vi.spyOn(bridge, "voicePreview").mockResolvedValue(new ArrayBuffer(16));
+  const revoke = vi.spyOn(URL, "revokeObjectURL");
+  const play = vi.spyOn(HTMLMediaElement.prototype,"play").mockResolvedValue();
+  onTestFinished(() => { for (const mock of [height, width, connect, commands, close, preview, revoke, play]) mock.mockRestore(); });
+  const row = fixtureRow("Video preview");
+  const view = { ...sessionComposer(row), handle:449, text:"", attachments:[], available:true, unavailable_reason:"", can_send:true };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const id = uuid(113);
+  type Shown = import("../../store/voice").VoiceShown;
+  const show = (fields:Partial<Shown> = {}) => emit({kind:"shown", shown:{
+    key:view.key, state:"preview", id, preview:"Video 0:09", duration_ms:9000, video_preview:true,
+    provider:0, providers:[{label:"Local", profile:{ machine_id:"local",profile_id:"one" }}],
+    play_enabled:true, discard_enabled:true, send_enabled:true, provider_enabled:true, refresh_enabled:true,
+    ...fields,
+  } as Shown});
+  const field = host.querySelector(".cmp-editor");
+  const send = () => host.querySelector<HTMLButtonElement>(".cmp-actions .cmp-send")!;
+  show({ checking_providers:true, send_enabled:false, provider:null, providers:[] });
+  const chip = host.querySelector<HTMLButtonElement>(".cmp-video-chip")!;
+  expect(chip.getAttribute("aria-label")).toBe("Video recording, 0:09");
+  expect(chip.querySelector(".tabular")?.textContent).toBe("0:09");
+  expect(send().disabled).toBe(true);
+  expect(host.querySelector(".cmp-voice-panel, .cmp-voice-preview, video")).toBeNull();
+  expect(preview).not.toHaveBeenCalled();
+  show();
+  expect(host.querySelectorAll(".cmp-actions .cmp-send")).toHaveLength(1);
+  expect(send().textContent).toContain("Send video");
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Video ready to send");
+  expect(host.querySelector(".cmp-editor")).toBe(field);
+  expect(host.querySelector('[aria-label="Video message actions"]')).not.toBeNull();
+  commands.mockClear();
+  send().click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"send"});
+  const action = send();
+  show({countdown:17,send_enabled:false});
+  expect(send()).toBe(action);
+  expect(action.textContent).toContain("Stop");
+  commands.mockClear();
+  action.querySelector<HTMLElement>(".vm-clock")!.click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  show({countdown:18,send_enabled:false});
+  commands.mockClear();
+  chip.click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  show();
+  const panel = host.querySelector<HTMLElement>(".cmp-clip-pop")!;
+  const player = panel.querySelector("video")!;
+  expect(preview).toHaveBeenCalledExactlyOnceWith(connect.mock.calls.at(-1)![0], id);
+  expect(play).not.toHaveBeenCalled();
+  const url = player.src;
+  expect(url.startsWith("blob:")).toBe(true);
+  player.dispatchEvent(new Event("loadeddata"));
+  panel.querySelector<HTMLButtonElement>(".cmp-video-screen")!.click();
+  await flush();
+  expect(play).toHaveBeenCalledOnce();
+  const seek = panel.querySelector<HTMLInputElement>("input[type=range]")!;
+  seek.value = "3000";
+  seek.dispatchEvent(new Event("input",{bubbles:true}));
+  expect(player.currentTime).toBe(3);
+  panel.querySelector<HTMLButtonElement>(".vm-trash")!.click();
+  await flush();
+  expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard"});
+  emit({kind:"ask",ask:{kind:"discard",ticket:42,session:"test"}});
+  await flush();
+  const dialog = host.querySelector<HTMLDialogElement>('dialog[aria-labelledby="voice-dialog-title"][open]')!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("Discard video recording?");
+  const keep = dialog.querySelector<HTMLButtonElement>("[data-initial]")!;
+  keep.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
+  keep.click();
+  await flush();
+  expect(host.querySelector(".cmp-clip-pop")).toBe(panel);
+  panel.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+  expect(host.querySelector(".cmp-clip-pop")).toBeNull();
+  expect(document.activeElement).toBe(chip);
+  expect(revoke).toHaveBeenCalledWith(url);
+  show({provider_tooltip:"Update hgs on the conversation computer to send video messages.",send_enabled:false});
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Update Zerus");
+  expect(send().textContent).toContain("Check");
+  show({state:"submitting",send_enabled:false});
+  expect(chip.disabled).toBe(true);
+  expect(host.querySelector(".media .vm-poster")).toBeNull();
+  const message = {id,created_at:now(), run_id:row.run_id, conversation_id:row.conversation_id, state:"transcribing",
+    audio:{request_id:id,index:0,duration_ms:9000}, video:{request_id:id,index:1,duration_ms:9000}};
+  emit({kind:"message",key:view.key,message});
+  show({state:"idle",id:"",preview:null,video_preview:false});
+  await vi.waitFor(() => expect(host.querySelectorAll(".media .vm-poster")).toHaveLength(1));
+  expect(host.querySelector(".cmp-video-chip")).toBeNull();
+  receive({ ...emptyBatch(), activity:[{ computer:"", key:`run:${row.run_id}`, kind:"state", payload:{
+    rev:2, value:{run_id:row.run_id, conversation_id:row.conversation_id,voice_messages:[{
+      source:"hgs_voice",type:"UserMessage",message_id:id,request_id:id,at:message.created_at,voice:message,
+    }]},
+  } }] });
+  await flush();
+  expect(host.querySelectorAll(".media .vm-poster")).toHaveLength(1);
+});
+
 it("keeps the recordings list open through discard decisions until the last clip is removed", async () => {
   let emit!: Parameters<typeof bridge.voiceOpen>[1];
   const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });

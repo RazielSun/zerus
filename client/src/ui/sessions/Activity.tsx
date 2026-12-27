@@ -250,7 +250,7 @@ function ToolMedia(props: { item: ActivityItem; source?: symbol }) {
   return <Show when={history()?.media.length}><MediaStrip scope={scope()} refs={history()!.media} quiet /></Show>;
 }
 
-function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void }) {
+function MediaCard(props: { item: MediaMessage; embedded?: boolean; scope?: AttachmentScope; sourceId?: string; postersEnabled?: boolean; expanded?: boolean; onExpanded?: (open: boolean) => void }) {
   const it = props.item;
   const video = it.media === "video";
   const controls = voiceControls(it, {
@@ -351,13 +351,7 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     if (objectUrl && player && claim?.current()) { localPreview()?.stopCountdown(); player.currentTime = next / 1000; setPosition(next); }
     else void play(next);
   };
-  return (
-    <article class="act-msg k-user media" id={`item-${it.id}`} classList={{ inherited: !!it.inherited }}>
-      <header>
-        <b>{video ? tr("You (video)") : tr("You (voice)")}</b>
-        <span class="act-time">{it.at}</span>
-        {controls.head()}
-      </header>
+  const body = () => <>
       <Show when={video} fallback={
         <div class="vm-row">
           <div class="vp" style={{ "--p": String(ratio()) }}>
@@ -409,6 +403,16 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
         onLoadedMetadata={loaded} onTimeUpdate={moved} onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={failed} /></Show>
       {controls.dialog()}
       <Show when={visibleError()}><p class="vm-error">{visibleError()}</p></Show>
+  </>;
+  if (props.embedded) return body();
+  return (
+    <article class="act-msg k-user media" id={`item-${it.id}`} classList={{ inherited: !!it.inherited }}>
+      <header>
+        <b>{video ? tr("You (video)") : tr("You (voice)")}</b>
+        <span class="act-time">{it.at}</span>
+        {controls.head()}
+      </header>
+      {body()}
     </article>
   );
 }
@@ -685,6 +689,15 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
       </Show>
       <For each={composed()?.clips.map(c => c.id)}>{id => {
         const clip = () => composed()!.clips.find(c => c.id === id)!;
+        if (clip().file.mime === "video/mp4") {
+          // Keep the parent message as the sole row and playback owner.
+          return <MediaCard embedded scope={props.scope} item={{
+            kind:"media", id:it().id, media:"video", at:it().at, state:"submitted",
+            durationMs:clip().duration_ms, waveform:[],
+            get file() { return clip().file; },
+            get transcript() { return clip().transcript; },
+          }}/>;
+        }
         return <RecordingStrip clip={clip()} target={cardTarget(clip().file, props.scope)} />;
       }}</For>
       <Show when={it().outbox}>{(queued) => <OutboxActions item={queued()} />}</Show>

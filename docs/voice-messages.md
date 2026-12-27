@@ -129,14 +129,26 @@ Editing text, adding files or recording another clip stops the countdown. Press 
 or Enter to send the combined message. Zerus immediately requests the
 missing transcripts in recording order. An interrupted speech job is checked
 by its saved job ID. A failed transcription keeps all clips, text and files.
-Changing the original draft or its recipient invalidates the pending send. Direct audio and
-round video remain standalone modes.
+Changing the original draft or its recipient invalidates the pending send.
+Direct audio remains a standalone mode.
 
-The desktop gives the regular guarded message queue or direct send one
-request containing the text, transcript sections, files and original WAVs.
+On desktop, the live camera floats above the editor only while recording.
+Once saved, a video replaces the camera button with a play button and its
+duration. Open it to stop the countdown, play or seek through the video,
+or delete it with confirmation. Closing the player stops playback and keeps
+the draft. Speech options are in the same menu as for voice recordings.
+**Send video** and its automatic countdown share the normal send button.
+Adding text or files before or after recording keeps the video for review.
+Open the video to request or read its transcript. **Send** or Enter sends the
+text, files, transcript and original MP4 together. The speech service receives
+only the audio. The agent can access the MP4 as an ordinary attachment.
+
+A combined desktop message contains up to five audio recordings or one
+video. The regular message queue or direct send receives one request with
+the text, transcript sections, files and original WAVs or MP4.
 The 64 KiB text limit includes transcripts. The 32 files and 20 MiB combined
 limit include recordings. Activity groups the complete receipt as one message.
-Older clients can read the transcript text and open the WAV files. A receipt
+Older clients can read the transcript text and open the attached recordings. A receipt
 with incomplete metadata keeps the text visible.
 
 For a standalone recording, Activity shows the message on host acceptance. The elapsed time describes
@@ -164,7 +176,7 @@ silently resume a deferred send, and cold-context confirmation remains explicit.
 
 Video recordings use ordinary MP4 files displayed through a circular viewport.
 Their audio is extracted from the same recording on a background worker and
-converted to the existing mono 16 kHz PCM16 speech input. One durable message UUID
+converted to the existing mono 16 kHz PCM16 speech input. For a standalone video, one durable message UUID
 owns original video, derived audio, transcription, provider pin and delivery
 state. Acceptance saves both media before acknowledging; recognition and native
 delivery continue without the originating client. Only recognized text enters
@@ -202,11 +214,12 @@ the choice includes a machine, profile and revision. The conversation
 computer must verify its route. Other computers load separately and cannot
 replace the selection. Older CLIs use the full discovery request.
 
-Finishing a single automatic voice recording in an empty editor can start
+Finishing a single automatic voice or video recording in an empty editor can start
 the three-second countdown while that exact choice is still being checked.
 The draft must be saved and the conversation must require no confirmation.
 Only a matching service confirmed by the end of the countdown can receive
-the recording. Switching sessions ends the countdown immediately and uses
+the recording. Video also requires confirmed video support on the conversation
+computer. Switching sessions ends the countdown immediately and uses
 the same check. If verification is still pending, the recording stays in
 preview. Once ready, the editor offers **Send**. A provider reply never
 starts or extends the countdown, submits audio or undoes a cancellation.

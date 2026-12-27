@@ -1026,6 +1026,191 @@ fn providers_follow_the_saved_choice_and_its_revision() {
 }
 
 #[test]
+fn short_video_requires_both_the_pinned_profile_and_video_support() {
+    for (supported, with_text) in [(true, false), (false, false), (true, true)] {
+        let current = Target {
+            draft_revision: with_text.then_some(1),
+            ..target()
+        };
+        let mut d = Driver::new(
+            current,
+            Preferences {
+                video_mode: true,
+                ..pinned()
+            },
+        );
+        let effects = d.composer.press();
+        d.take(effects);
+        let (token, Call::Voice { payload, .. }) = d.call() else {
+            panic!()
+        };
+        assert_eq!(payload["preferred_machine_id"], MACHINE);
+        let effects = d.composer.started();
+        d.take(effects);
+        let effects = d.composer.finish_recording();
+        d.take(effects);
+        let video = Video {
+            mp4: vec![1, 2, 3],
+            meta: json!({"duration_ms":1000,"format":"mp4"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let effects = d.composer.recorded(pcm(1), Some(video));
+        d.take(effects);
+        d.save(true);
+        let shown = d.shown();
+        assert_eq!(shown.preview.as_deref(), Some("Video 0:01"));
+        assert_eq!(
+            shown.send_label,
+            if with_text { "Send" } else { "Send video" }
+        );
+        assert_eq!(shown.countdown.is_some(), !with_text);
+        assert!(shown.video_preview && !shown.send_enabled);
+        assert_ne!(shown.notice_detail, VIDEO_NEEDS_UPDATE);
+        let mut reply = providers();
+        if !supported {
+            reply["features"] = json!([]);
+        }
+        d.answer(token, Ok(reply));
+        if !supported {
+            assert_eq!(d.shown().provider_tooltip, VIDEO_NEEDS_UPDATE);
+            assert!(d.shown().countdown.is_none() && !d.shown().send_enabled);
+            assert!(d
+                .composer
+                .countdown_elapsed(shown.countdown.unwrap(), elapsed())
+                .is_empty());
+        } else if with_text {
+            assert!(d.shown().countdown.is_none() && d.shown().send_enabled);
+        } else {
+            d.expire();
+            d.save(true);
+            let (_, Call::Voice { payload, .. }) = d.call() else {
+                panic!()
+            };
+            assert_eq!(payload["action"], "submit");
+            assert_eq!(payload["video"]["data_base64"], "AQID");
+        }
+        assert!(d.calls.is_empty());
+    }
+}
+
+#[test]
+fn mixed_video_recovers_the_same_speech_job_and_hands_off_only_the_original_mp4_once() {
+    let current = Target {
+        draft_revision: Some(19),
+        ..target()
+    };
+    let prefs = Preferences {
+        video_mode: true,
+        ..pinned()
+    };
+    let mut d = Driver::new(current.clone(), prefs.clone());
+    let effects = d.composer.press();
+    d.take(effects);
+    d.profiles(providers());
+    d.composer.started();
+    d.composer.finish_recording();
+    let video = Video {
+        mp4: vec![1, 2, 3],
+        meta: json!({"duration_ms":999,"format":"mp4"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let effects = d.composer.recorded(pcm(1), Some(video));
+    d.take(effects);
+    d.save(true);
+    assert!(d.shown().combined && d.shown().countdown.is_none());
+    let id = d.shown().id;
+    let effects = d.composer.send();
+    d.take(effects);
+    assert!(d.shown().countdown.is_none());
+    let saved = d.save(true);
+    let (token, Call::Clip { payload, .. }) = d.call() else {
+        panic!()
+    };
+    assert_eq!(saved.form_state["clip_jobs"][&id], payload["request_id"]);
+    assert_eq!(payload["audio"], voice::audio(&pcm(1)));
+    assert!(payload.get("video").is_none());
+    d.answer(token, Err("no receipt".into()));
+    assert!(d.shown().notice_visible && d.calls.is_empty());
+    assert_eq!(d.composer.preview(&id).unwrap().video, [1, 2, 3]);
+
+    let mut broken = saved.clone();
+    broken.draft.attachments.pop();
+    let invalid = Driver::with_draft(current.clone(), prefs.clone(), Some(broken));
+    assert!(invalid.shown().notice_visible && !invalid.shown().send_enabled);
+    assert!(invalid.calls.is_empty());
+
+    let mut failed = Driver::with_draft(current.clone(), prefs.clone(), Some(saved.clone()));
+    failed.profiles(providers());
+    failed.save(true);
+    let effects = failed.composer.transcribe(id.clone());
+    failed.take(effects);
+    let (
+        token,
+        Call::Clip {
+            payload: status, ..
+        },
+    ) = failed.call()
+    else {
+        panic!()
+    };
+    assert_eq!(status["action"], "draft_status");
+    failed.answer(
+        token,
+        Ok(json!({"schema":1,"state":"failed","job_id":status["job_id"]})),
+    );
+    let kept = failed.save(true);
+    assert_eq!(kept.draft.attachments.len(), 2);
+    assert_eq!(&*kept.draft.attachments[1].bytes, &[1, 2, 3]);
+    assert!(failed.shown().notice_visible && failed.calls.is_empty());
+
+    let mut r = Driver::with_draft(current.clone(), prefs.clone(), Some(saved));
+    r.profiles(providers());
+    r.save(true);
+    assert!(r.shown().video_preview && r.shown().combined);
+    let effects = r.composer.send();
+    r.take(effects);
+    assert!(r.shown().countdown.is_none());
+    let (
+        token,
+        Call::Clip {
+            payload: status, ..
+        },
+    ) = r.call()
+    else {
+        panic!()
+    };
+    assert_eq!(status["action"], "draft_status");
+    assert_eq!(status["job_id"], payload["request_id"]);
+    r.answer(
+        token,
+        Ok(json!({"schema":1,"state":"completed","text":"тест","job_id":status["job_id"]})),
+    );
+    r.save(true);
+    let checkpoint = r.save(true);
+    assert_eq!(checkpoint.form_state["combined_handoff"], true);
+    let (token, Call::Compose(message)) = r.call() else {
+        panic!()
+    };
+    assert_eq!(message.target, current);
+    assert_eq!(message.recordings.len(), 1);
+    let (file, text) = &message.recordings[0];
+    assert_eq!(text, "тест");
+    assert_eq!(file.name, format!("zerus-video-{id}-8-999.mp4"));
+    assert_eq!(file.mime, "video/mp4");
+    assert_eq!(&*file.bytes, &[1, 2, 3]);
+    let mut restored = Driver::with_draft(current, prefs, Some(checkpoint));
+    assert_eq!(restored.shown().state, State::Uncertain);
+    assert!(restored.shown().handed && restored.composer.send().is_empty());
+    r.answer(token, Ok(json!({"accepted":true})));
+    assert!(r.save(true).draft.attachments.is_empty());
+    assert!(r.calls.is_empty());
+}
+
+#[test]
 fn a_video_needs_a_computer_that_takes_video() {
     let mut driver = Driver::new(
         target(),

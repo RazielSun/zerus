@@ -167,6 +167,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       case "background_failure": port.notice(tr("%1\n%2", event.session, voiceNotice(event.detail))); break;
       case "shown":
         if (event.shown.key === context?.key) {
+          if (!event.shown.video_preview || event.shown.state !== "recording") setFrame(undefined);
           if (event.shown.id && event.shown.id !== receipt()?.id) setReceipt(undefined);
           if (shown()?.countdown !== event.shown.countdown || shown()?.id !== event.shown.id) arm(event.shown);
           setShown(event.shown);
@@ -175,7 +176,8 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       case "message": {
         const message = event.message as Record<string, unknown> | null;
         const current = shown();
-        if (event.key === context?.key && current?.id && !current.video_preview && message?.id === current.id)
+        if (event.key === context?.key && current?.id && message?.id === current.id
+            && (!current.video_preview || (message.video && typeof message.video === "object")))
           setReceipt(message);
         break;
       }
@@ -256,7 +258,10 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       if (moved) { clearTimer(); setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setPermission(false); setNotice(undefined); setStopPlayback((n) => n + 1); }
       if (!next) return;
       if (!opened) {
-        opened = port.open(owner, receive, (bytes) => { if (!closed && shown()?.key === context?.key && shown()?.video_preview) setFrame(bytes); });
+        opened = port.open(owner, receive, (bytes) => {
+          const current = shown();
+          if (!closed && current?.video_preview && current.state === "recording" && current.key === context?.key) setFrame(bytes);
+        });
       }
       pending = true; void update();
     },

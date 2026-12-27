@@ -116,20 +116,12 @@ async function previewWith(notice: Partial<VoiceShown>) {
   return { voice, dialog, button, input, host };
 }
 
-it("keeps the video duration and puts the clickable countdown in Stop", async () => {
-  const { host, input, voice } = await previewWith({
+it("leaves the saved video and countdown to the composer without a floating copy", async () => {
+  const { host, voice } = await previewWith({
     state:"preview", video_preview:true, preview:"Video 0:09", countdown:17, send_enabled:false, providers:[],
   });
   try {
-    const panel = host.querySelector(".cmp-voice-preview")!;
-    expect(panel.querySelector(".muted")?.textContent).toBe("Video 0:09");
-    const button = panel.querySelector<HTMLButtonElement>("button.vm-countdown")!;
-    expect(button.disabled).toBe(false);
-    expect(button.textContent).toContain("Stop");
-    input.mockClear();
-    button.querySelector<HTMLElement>(".vm-clock")!.click();
-    await tick();
-    expect(input).toHaveBeenCalledExactlyOnceWith("private-owner",1,{kind:"stop",forget_send:false});
+    expect(host.querySelector(".cmp-voice-panel, .cmp-voice-preview, .vm-countdown, video")).toBeNull();
   } finally { await voice.close(); }
 });
 

@@ -1,15 +1,10 @@
 import { VoiceFeed } from "./voice-draft";
-import { Dropdown } from "../lib/Dropdown";
-import { type JSX, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, useContext } from "solid-js";
+import { type JSX, Show, createEffect, createSignal, onCleanup, useContext } from "solid-js";
 import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import { recordingLauncher } from "../../extensions/recording";
-import { toast } from "../../store/notices";
-import { voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../store/voice";
-import { recordingBlob } from "./voice-playback";
-import { mediaPlayback } from "../../store/mediaPlayback";
-import { tr, trc } from "../../i18n";
-import { VoiceCountdown } from "./VoiceCountdown";
+import type { SessionVoice, VoiceShown } from "../../store/voice";
+import { tr } from "../../i18n";
 
 const icon = (name: string) => ({ microphone: "mic", stop: "square", send: "arrow-up" }[name] ?? name);
 
@@ -23,7 +18,7 @@ export function VoiceToolbar(props: { voice: SessionVoice; hasAudio: boolean; ch
   const recording = () => shown()?.state === "recording";
   const append = () => shown()?.state === "preview" && !shown()?.video_preview;
   const isVideo = () => !props.hasAudio && video();
-  const notice = () => !!shown()?.notice_visible && !shown()?.recording && (!shown()?.preview || shown()?.video_preview);
+  const notice = () => !!shown()?.notice_visible && !shown()?.recording && !shown()?.preview;
   const stopPreview = () => !!shown()?.stop_preview && shown()?.voice_icon !== "stop";
   const captureControls = () => stopPreview() || !!shown()?.cancel_visible;
   const { enabled, video, support, changing: changingMode, switchMode } = recordingLauncher(bridge.voiceVideo);
@@ -78,32 +73,15 @@ export function VoiceToolbar(props: { voice: SessionVoice; hasAudio: boolean; ch
   </Show>;
 }
 
-/** Qt's preview controls, in the placement approved by webui-ac for .9.38. */
+/** Only live camera frames float over Activity. Saved media belongs to the editor. */
 export function VoicePreview(props: { voice: SessionVoice }) {
-  const voice = props.voice, shown = voice.shown;
+  const voice = props.voice;
   const feed = useContext(VoiceFeed);
-  const countdownId = createUniqueId();
-  const counting = () => shown()?.countdown != null;
   if (feed) onCleanup(feed.attach(voice));
-  let player: HTMLMediaElement | undefined;
-  let objectUrl = "", generation = 0, busy = false;
-  let claim: ReturnType<typeof mediaPlayback.take> | undefined;
-  const [playing, setPlaying] = createSignal(false);
-  const [videoFile, setVideoFile] = createSignal("");
   const [jpeg, setJpeg] = createSignal("");
-  const clear = () => {
-    claim?.release(); claim = undefined;
-    generation++; player?.pause(); setPlaying(false);
-    if (player) { player.removeAttribute("src"); player.load(); }
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = "";
-    setVideoFile("");
-  };
-  const recordingId = createMemo(() => shown()?.id ?? "");
-  createEffect(on(recordingId, () => { clear(); setJpeg(""); }));
-  createEffect(() => { void voice.stopPlayback(); generation++; player?.pause(); setPlaying(false); });
   createEffect(() => {
-    const bytes = shown()?.video_preview ? voice.frame() : undefined;
+    const current = voice.shown();
+    const bytes = current?.video_preview && current.state === "recording" ? voice.frame() : undefined;
     if (!bytes?.length || bytes.length > 1024 * 1024) { setJpeg(""); return; }
     // Existing img-src permits data: previews. One reader/frame at most;
     // superseded JPEGs are aborted, with no CSP or protocol change.
@@ -112,62 +90,14 @@ export function VoicePreview(props: { voice: SessionVoice }) {
     reader.readAsDataURL(new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }));
     onCleanup(() => { reader.onload = null; reader.abort(); });
   });
-  onCleanup(clear);
-  const play = async () => {
-    if (busy) return;
-    if (playing()) { player?.pause(); return; }
-    const id = shown()?.id;
-    if (!id) return;
-    voice.stopCountdown();
-    if (!claim?.current()) claim = mediaPlayback.take(clear);
-    const mine = generation;
-    busy = true;
-    try {
-      if (!objectUrl) {
-        const bytes = await bridge.voicePreview(voice.owner, id);
-        if (mine !== generation || shown()?.id !== id) return;
-        objectUrl = URL.createObjectURL(recordingBlob(bytes, !!shown()?.video_preview));
-      }
-      if (shown()?.video_preview) setVideoFile(objectUrl);
-      await Promise.resolve();
-      if (mine === generation && claim?.current() && player) { if (player.src !== objectUrl) player.src = objectUrl; await player.play(); }
-    } catch (failure) { if (mine === generation) { state(false); toast(tr("Voice notice"), tr("Could not play recording: %1", String(failure)), "error", true); } }
-    finally { busy = false; }
-  };
-  const state = (on: boolean) => { setPlaying(on); void voice.input({ kind: "playing", playing: on }); };
-  const liveVideo = () => !!shown()?.video_preview && !!(jpeg() || videoFile());
   return <>
-    <Show when={liveVideo() || (shown()?.video_preview && shown()?.preview)}>
-      <div class="cmp-voice-panel" role="region" aria-label={tr("Voice message")}>
-        <Show when={liveVideo()}>
-          <div class="cmp-voice-round">
-            <Show when={videoFile()} fallback={<Show when={jpeg()}><img src={jpeg()} alt={tr("Live video preview")} style={{ transform: voice.mirrored() ? "scaleX(-1)" : undefined }} /></Show>}>
-              <video ref={(el) => { player = el; }} playsinline preload="metadata" poster={jpeg()} src={videoFile()} onPlaying={() => state(true)} onPause={() => state(false)} onEnded={() => state(false)} />
-            </Show>
-          </div>
-        </Show>
-        <Show when={shown()?.preview}>
-          <div class="cmp-voice-preview">
-            <span class="muted">{shown()?.preview}</span>
-            <button type="button" class="btn small" disabled={!shown()?.play_enabled || (shown()?.state !== "preview" && shown()?.state !== "uncertain")} onClick={() => { void play(); }}>{playing() ? trc("media playback", "Pause") : trc("media playback", "Play")}</button>
-            <Dropdown class="field" aria-label={tr("Voice provider")} title={shown()?.provider_tooltip} value={shown()?.provider ?? -1} disabled={!shown()?.provider_enabled}
-              onChange={(value) => { void voice.input({ kind: "choose_provider", index: Number(value) }); }} options={[...(shown()?.provider == null ? [{ value: -1, label: shown()?.provider_placeholder }] : []), ...((shown()?.providers ?? []) ?? []).map((provider, i) => ({ value: i, label: voiceProviderLabel(provider) }))]} />
-            <button type="button" class="btn small" title={tr("Refresh available voice providers without recording again")} disabled={!shown()?.refresh_enabled} onClick={() => { void voice.input({ kind: "refresh" }); }}>{shown()?.refresh_label}</button>
-            <button type="button" class="btn small" disabled={!shown()?.discard_enabled} onClick={() => { void voice.input({ kind: "discard" }); }}>{shown()?.discard_label}</button>
-            <button type="button" class="btn small vm-action" classList={{primary:!counting(), "vm-countdown":counting()}}
-              disabled={!counting() && !shown()?.send_enabled}
-              aria-describedby={counting() ? countdownId : undefined}
-              title={counting() ? tr("Stop sending and keep the recording") : undefined}
-              onClick={e=>{ if (counting()) voice.stopCountdown(); else if (e.detail <= 1) void voice.input({kind:"send"}); }}>
-              <Show when={counting()} fallback={shown()?.send_label}>
-                <VoiceCountdown voice={voice} descriptionId={countdownId}/>
-              </Show>
-            </button>
-          </div>
-        </Show>
+    <Show when={jpeg()}>
+      <div class="cmp-voice-panel">
+        <div class="cmp-voice-round">
+          <img src={jpeg()} alt={tr("Live video preview")} style={{ transform: voice.mirrored() ? "scaleX(-1)" : undefined }}/>
+        </div>
       </div>
     </Show>
-    <Show when={shown()?.hint}><span class="sr-only" role="status">{recordingHint(shown()!)}</span></Show>
     <VoiceDialogs voice={voice} />
   </>;
 }
@@ -190,14 +120,23 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
     queueMicrotask(() => dialog.querySelector<HTMLElement>("[data-initial]")?.focus());
   });
   createEffect(() => { if (voice.permission()) void bridge.voicePermission().then(setPermission); });
-  const title = () => kind() === "permission" ? tr("Microphone access") : kind() === "notice" ? tr("Voice message")
-    : voice.ask()?.kind === "discard" ? tr("Discard voice recording?") : voice.ask()?.kind === "direct_audio" ? tr("Send audio directly to Codex?") : tr("Continue with a cold cache?");
+  const video = () => voice.shown()?.video_preview;
   const shownHanded = () => voice.shown()?.handed;
+  const title = () => {
+    if (kind() === "permission") return tr("Microphone access");
+    if (kind() === "notice") return video() ? tr("Video recording") : tr("Voice message");
+    if (voice.ask()?.kind === "discard") return video() ? tr("Discard video recording?") : tr("Discard voice recording?");
+    return voice.ask()?.kind === "direct_audio" ? tr("Send audio directly to Codex?") : tr("Continue with a cold cache?");
+  };
   const body = () => {
     const ask = voice.ask();
-    return kind() === "permission" ? permission()?.text : kind() === "notice" ? voice.notice()
-      : ask?.kind === "direct_audio" ? [tr("Send the recording to %1 on %2 using %3? Codex may keep the audio in later requests. A transcript may be unavailable.", ask.model, ask.host || tr("This computer"), ask.account), ask.warning].filter(Boolean).join("\n\n")
-      : ask?.kind === "discard" ? shownHanded() ? tr("Discard the saved recordings? This will not cancel a message already sent.") : tr("Delete the saved, unsent voice recording for %1?", ask.session) : ask?.warning;
+    if (kind() === "permission") return permission()?.text;
+    if (kind() === "notice") return voice.notice();
+    if (ask?.kind === "discard") {
+      if (shownHanded()) return tr("Discard the saved recordings? This will not cancel a message already sent.");
+      return video() ? tr("Delete the unsent video for %1?", ask.session) : tr("Delete the saved, unsent voice recording for %1?", ask.session);
+    }
+    return ask?.kind === "direct_audio" ? [tr("Send the recording to %1 on %2 using %3? Codex may keep the audio in later requests. A transcript may be unavailable.", ask.model, ask.host || tr("This computer"), ask.account), ask.warning].filter(Boolean).join("\n\n") : ask?.warning;
   };
   return <dialog class="dlg" ref={dialog} role="alertdialog" aria-labelledby="voice-dialog-title" style={{ width: "520px" }}
     onCancel={(event) => { event.preventDefault(); cancel(); }} onClose={() => { cancel(); if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true }); }}>

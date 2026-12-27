@@ -3146,8 +3146,21 @@ fn cold_queue_rechecks_selection_input_and_compaction_before_delivery() {
 
 #[test]
 fn a_composed_message_reserves_exactly_one_entry_and_never_takes_newer_edits() {
+    check_composed_reservation(false);
+}
+
+#[test]
+fn text_file_transcript_and_original_video_share_one_reservation() {
+    check_composed_reservation(true);
+}
+
+fn check_composed_reservation(video: bool) {
     use zerus_client_core::voice_composer::Composed;
-    let root = dir("composed-outbox");
+    let root = dir(if video {
+        "composed-video-outbox"
+    } else {
+        "composed-outbox"
+    });
     let store = drafts(&root);
     let (c, fake) = send_hub_on(&store);
     let editor = present(&c, &fake, &target_session("codex"), "codex");
@@ -3169,10 +3182,18 @@ fn a_composed_message_reserves_exactly_one_entry_and_never_takes_newer_edits() {
     }
     let mut message = Composed {
         target: c.voice_target(handle).unwrap(),
-        recordings: vec![
+        recordings: if video {
+            let mp4 = Attachment {
+                name: "original.mp4".into(),
+                mime: "video/mp4".into(),
+                reference: String::new(),
+                bytes: b"original video".to_vec().into(),
+            };
+            vec![(mp4, "speech".into())]
+        } else { vec![
             (make("one.wav"), "first".into()),
             (make("two.wav"), "second".into()),
-        ],
+        ] },
     };
     c.edit(
         handle,
@@ -3193,12 +3214,19 @@ fn a_composed_message_reserves_exactly_one_entry_and_never_takes_newer_edits() {
     assert!(composer.draft.attachments.is_empty() && composer.draft.text.is_empty());
     assert_eq!(composer.outbox.len(), 1);
     let entry = &composer.outbox[0];
+    assert_eq!(entry.attachments[0].name, "example.txt");
+    if video {
+        assert_eq!(entry.text, "check this\n\nVideo 1\nspeech");
+        assert_eq!(entry.attachments.len(), 2);
+        assert_eq!(entry.attachments[1].mime, "video/mp4");
+        assert_eq!(&*entry.attachments[1].bytes, b"original video");
+        return;
+    }
     assert_eq!(
         entry.text,
         "check this\n\nVoice 1\nfirst\n\nVoice 2\nsecond"
     );
     assert_eq!(entry.attachments.len(), 3);
-    assert_eq!(entry.attachments[0].name, "example.txt");
     assert_eq!(entry.attachments[2].name, "two.wav");
 }
 
