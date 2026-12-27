@@ -21,10 +21,17 @@ fn header(file: &mut File) -> Option<Value> {
 
 pub(super) fn first_start(record: &Value, parent: &str) -> bool {
     let query = || -> Option<bool> {
+        // SQLite NOFOLLOW also rejects aliased ancestors such as macOS /var.
+        // Resolve only the directory, keeping the journal itself link-free.
+        let state = root();
+        if !std::fs::symlink_metadata(&state).ok()?.is_dir() {
+            return None;
+        }
+        let path = crate::platform::canonical(state).ok()?.join("events.sqlite3");
         #[cfg(unix)]
-        let identity = crate::sqlite_file::existing(&root().join("events.sqlite3")).ok()?;
+        let identity = crate::sqlite_file::existing(&path).ok()?;
         let mut db = rusqlite::Connection::open_with_flags(
-            root().join("events.sqlite3"),
+            path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
