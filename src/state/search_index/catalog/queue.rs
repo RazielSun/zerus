@@ -2,6 +2,11 @@
 //! full bindings; authoritative metadata is read again for every source step.
 use super::*;
 
+type QueueRow = (i64, PathBuf, String);
+const SOURCE_WINDOW: &str =
+    "SELECT source,id,path,kind,done FROM catalog_queue INDEXED BY catalog_source
+     WHERE source>? ORDER BY source,id LIMIT ?";
+
 #[derive(Default, Serialize)]
 pub(crate) struct CatchupProgress {
     pub visited_paths: usize,
@@ -211,6 +216,11 @@ impl Store {
         } else {
             self.prioritize_revisit(&mut rows, pass)?
         };
+        let regular = if pass == Pass::Worker && revisit.is_none() {
+            self.group_worker_rows(&mut rows).map_err(|e| e.to_string())?
+        } else {
+            None
+        };
         for (id, path, kind) in rows {
             // Group short visits but let a long history release the writer
             // before starting another. The first source retains its normal
@@ -254,6 +264,11 @@ impl Store {
             }
         }
         self.step_open()?;
+        // Only the regular head advanced in queue order. Never jump past a
+        // pending row because a nearby source was processed opportunistically.
+        if let Some(id) = regular.filter(|_| progress.visited_paths > 0) {
+            self.queue_cursor(id)?;
+        }
         let catalog = self.catalog_status()?;
         let coverage = self.index.status().map_err(|e| e.to_string())?;
         let ready = catalog["discovery"] == "complete"
@@ -513,11 +528,52 @@ impl Store {
         }
         Ok(pruned)
     }
+    // The regular queue always gets its next visit. During a large initial
+    // backlog the rest of the page can share B-tree leaves in the message,
+    // source and input cursor indexes. The hint is local to this open store
+    // and only affects locality. It never advances an input or marks work done.
+    fn group_worker_rows(&mut self, rows: &mut Vec<QueueRow>) -> rusqlite::Result<Option<i64>> {
+        let limit = Pass::Worker.limit();
+        if rows.len() < limit {
+            return Ok(None);
+        }
+        let db = self.index.connection();
+        let dense: bool = db.query_row(
+            "SELECT pending >= 512 AND pending * 4 >= paths FROM catalog_totals WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        if !dense {
+            return Ok(None);
+        }
+        // Limit before checking done. A sparse range must never turn this
+        // into an unbounded walk in search of pending rows.
+        let head = rows[0].0;
+        let mut stmt = db.prepare(SOURCE_WINDOW)?;
+        let mut found = stmt.query(params![self.source_hint, limit - 1])?;
+        let mut neighbors = Vec::with_capacity(limit - 1);
+        let mut next = String::new();
+        while let Some(row) = found.next()? {
+            next = row.get(0)?;
+            let id: i64 = row.get(1)?;
+            if id != head && !row.get::<_, bool>(4)? {
+                neighbors.push((id, PathBuf::from(row.get::<_, String>(2)?), row.get(3)?));
+            }
+        }
+        self.source_hint = next;
+        if neighbors.len() < limit / 2 {
+            return Ok(None);
+        }
+        rows.truncate(1);
+        rows.extend(neighbors);
+        Ok(Some(head))
+    }
+
     // Promote at most one pending row without expanding the regular page.
     // The slot stores a local queue id, never a path or a search expression.
     fn prioritize_revisit(
         &self,
-        rows: &mut Vec<(i64, PathBuf, String)>,
+        rows: &mut Vec<QueueRow>,
         pass: Pass,
     ) -> Result<Option<i64>> {
         let db = self.index.connection();
@@ -539,7 +595,7 @@ impl Store {
         Ok(hint)
     }
 
-    fn queue_page(&self, after: i64, pass: Pass) -> Result<Vec<(i64, PathBuf, String)>> {
+    fn queue_page(&self, after: i64, pass: Pass) -> Result<Vec<QueueRow>> {
         let metadata_only = pass == Pass::Headers;
         let sql = if metadata_only {
             "SELECT id,path,kind FROM catalog_queue WHERE reader_version<? AND id>=? ORDER BY reader_version,id LIMIT ?"

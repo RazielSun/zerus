@@ -146,6 +146,8 @@ pub(crate) struct Store {
     wire_roots: std::collections::BTreeMap<PathBuf, std::sync::Arc<wire::Snapshot>>,
     /// An owned source-step transaction is open (see `begin_step`).
     step: bool,
+    /// Advisory position in catalog_source, never a proof of ingestion.
+    source_hint: String,
     census: std::cell::RefCell<Option<catalog::Census>>,
 }
 impl Store {
@@ -261,6 +263,7 @@ impl Store {
             index,
             wire_roots: Default::default(),
             step: false,
+            source_hint: String::new(),
             census: Default::default(),
         })
     }

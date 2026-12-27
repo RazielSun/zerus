@@ -591,6 +591,66 @@ mod tests {
         ));
     }
     #[test]
+    fn worker_sorts_each_discovery_window_and_keeps_staging_commits_small() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let (temp, mut store) = metadata_fixture(1100);
+        let batch = Arc::new(AtomicUsize::new(0));
+        let largest = Arc::new(AtomicUsize::new(0));
+        let observed = batch.clone();
+        store
+            .index
+            .connection_mut()
+            .update_hook(Some(
+                move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                    if table == "catalog_queue" {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+            ))
+            .unwrap();
+        let peak = largest.clone();
+        store
+            .index
+            .connection_mut()
+            .commit_hook(Some(move || {
+                peak.fetch_max(batch.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+                false
+            }))
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut last = 0i64;
+        let mut total = 0;
+        for _ in 0..256 {
+            let progress = store.discover_for_worker(temp.path(), &cancel).unwrap();
+            assert!(progress.entries <= 1024 && progress.staged <= 1024);
+            assert!(progress.path_bytes <= 1 << 20);
+            let mut query = store
+                .index
+                .connection()
+                .prepare("SELECT id,path FROM catalog_queue WHERE id>? ORDER BY id LIMIT 1025")
+                .unwrap();
+            let mut rows = query.query([last]).unwrap();
+            let mut previous = String::new();
+            let mut count = 0;
+            while let Some(row) = rows.next().unwrap() {
+                last = row.get(0).unwrap();
+                let path: String = row.get(1).unwrap();
+                assert!(path > previous);
+                previous = path;
+                count += 1;
+            }
+            assert_eq!(count, progress.staged);
+            total += count;
+            if progress.complete {
+                assert_eq!(total, 1100);
+                assert!((1..=256).contains(&largest.load(Ordering::Relaxed)));
+                return;
+            }
+        }
+        panic!("worker census did not converge");
+    }
+
+    #[test]
     fn one_preparation_slice_has_a_bounded_number_of_durable_commits() {
         use std::sync::{atomic::AtomicUsize, Arc};
         let temp = tempfile::tempdir().unwrap();

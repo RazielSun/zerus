@@ -18,8 +18,12 @@ request. Public Codex, Claude and Kimi text keeps the existing parser, redaction
 source fingerprint and exact run/conversation/archive checks. DeepSeek and other
 unsupported histories retain their bounded native/legacy fallback.
 
-The helper stages at most 256 directory entries / 1 MiB of paths / 25 ms in a
-slice. Small search headers are prepared across the catalog before historical
+The helper enumerates up to 1,024 entries, 1 MiB of paths or 25 ms per
+slice, whichever limit comes first. It sorts just that window by path to
+keep adjacent headers on nearby SQLite pages. It stages the window in
+transactions of at most 256 entries before yielding the directory iterator.
+The explicit discovery command keeps its existing traversal order and budgets.
+Small search headers are prepared across the catalog before historical
 message ingestion, so a long history cannot hide later sessions from fresh
 fallback. Each slice consumes at most 128 public records, 4 MiB of retained
 metadata and history, and 250 ms. Preparation and interactive catch-up use at
@@ -46,6 +50,17 @@ not republished. The worker commits messages, source checkpoints, queue position
 and coverage together. A failed page rolls back and resumes from the previous
 commit. Individual provider problems still have their own fallback status.
 Exact-target diagnostic steps retain their per-source commits.
+
+On large backlogs, the detached worker takes the next regular queue entry
+first and can group the remaining visits by source key. This reuses index
+pages for messages, sources and input cursors. The optimization requires
+at least 512 pending rows and at least a quarter of the catalog pending.
+It probes at most 31 consecutive source entries, counting completed rows
+against the limit. Fewer than 16 usable neighbors leave the normal page
+unchanged. A priority request or its reserved regular turn also keeps the
+normal order. Only the regular head advances the durable queue cursor on a
+grouped page. The source position is an in-memory hint that can be lost on
+restart. Every source still undergoes the same independent binding checks.
 
 New caches use partial indexes for unknown headers, invalid records and
 references with fallback disabled. Fallback totals come from the existing
