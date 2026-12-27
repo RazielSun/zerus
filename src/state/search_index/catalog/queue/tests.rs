@@ -650,6 +650,105 @@ fn prepared_archives(count: usize) -> (tempfile::TempDir, PathBuf, Store) {
 }
 
 #[test]
+fn dense_source_windows_preserve_the_regular_head_and_query_priority() {
+    let (_temp, state, mut store) = prepared_archives(520);
+    let limit = Pass::Worker.limit();
+    let cancel = AtomicBool::new(false);
+    let mut rows = store.queue_page(0, Pass::Worker).unwrap();
+    let head = rows[0].0;
+    assert_eq!(store.group_worker_rows(&mut rows).unwrap(), Some(head));
+    assert_eq!(rows[0].0, head);
+    assert!((limit - 1..=limit).contains(&rows.len()));
+    let db = store.index.connection();
+    let plan = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {SOURCE_WINDOW}"))
+        .unwrap()
+        .query_map(params!["", limit - 1], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n");
+    assert!(
+        plan.contains("SEARCH catalog_queue USING INDEX catalog_source"),
+        "{plan}"
+    );
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    let mut previous = String::new();
+    for (id, _, _) in &rows[1..] {
+        assert_ne!(*id, head);
+        let source: String = db
+            .query_row("SELECT source FROM catalog_queue WHERE id=?", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(source > previous);
+        previous = source;
+    }
+
+    // A real page must leave the durable cursor at the first regular id.
+    // Missing the hint after a restart cannot strand the rest of the queue.
+    store.source_hint.clear();
+    for _ in 0..16 {
+        if store
+            .consume_worker_page(&state, &cancel)
+            .unwrap()
+            .visited_paths
+            > 0
+        {
+            break;
+        }
+    }
+    let db = store.index.connection();
+    let cursor: i64 = db
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='queue_cursor'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cursor, head);
+    let next = store.queue_page(head, Pass::Worker).unwrap()[0].0;
+    let priority: i64 = db
+        .query_row("SELECT max(id) FROM catalog_queue WHERE done=0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    db.execute(
+        "INSERT INTO meta VALUES('query_revisit', ?)",
+        [priority.to_string()],
+    )
+    .unwrap();
+    drop(store);
+    let mut store = Store::open(&state.join("content-search-v1")).unwrap();
+    for expected in [priority, next] {
+        let mut visited = false;
+        for _ in 0..16 {
+            let page = store
+                .consume_mode(&state, &budget(1), &cancel, Pass::Worker)
+                .unwrap();
+            if page.ingestion.records == 1 {
+                visited = true;
+                break;
+            }
+        }
+        assert!(visited);
+        let indexed: bool = store.index.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE source=(SELECT source FROM catalog_queue WHERE id=?))",
+            [expected], |r| r.get(0),
+        ).unwrap();
+        assert!(indexed);
+    }
+    for _ in 0..600 {
+        if totals(&store) == (0, 0) {
+            assert_eq!(store.index.status().unwrap().messages, 520);
+            return;
+        }
+        store.consume_worker_page(&state, &cancel).unwrap();
+    }
+    panic!("worker restart stranded pending sources");
+}
+
+#[test]
 fn worker_page_bounds_include_the_priority_visit_and_resume_the_regular_queue() {
     let (_temp, state, mut store) = prepared_archives(65);
     let db = store.index.connection();

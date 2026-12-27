@@ -5,6 +5,7 @@ use super::*;
 use std::collections::VecDeque;
 
 const BATCH: usize = 256;
+const WORKER_WINDOW: usize = BATCH * 4;
 pub(super) const DISCOVERY_BUSY: &str = "Search discovery is already being continued";
 
 // Only this bounded owner retains native directory iterators. A crash drops the
@@ -276,7 +277,7 @@ impl Store {
         state: &Path,
         cancel: &AtomicBool,
     ) -> Result<DiscoveryProgress> {
-        self.discover_bounded(state, 256, 1 << 20, None, cancel)
+        self.discover_bounded(state, WORKER_WINDOW, 1 << 20, None, cancel)
     }
 
     fn discover_bounded(
@@ -376,7 +377,8 @@ impl Store {
         let census = owned.as_mut().expect("census was initialized");
         census.changed |= census.stamp != before;
         let generation = census.generation.clone();
-        let mut batch = Vec::with_capacity(BATCH);
+        let worker = deadline.is_none();
+        let mut batch = Vec::with_capacity(if worker { WORKER_WINDOW } else { BATCH });
         let mut exhausted = true;
         // SQLite commits and Windows path checks can spend the entire slice.
         // A retained worker budgets enumeration after setup so its cursor advances.
@@ -385,6 +387,7 @@ impl Store {
             if cancel.load(Ordering::Relaxed)
                 || Instant::now() >= scan_until
                 || progress.entries >= entries
+                || batch.len() >= WORKER_WINDOW
             {
                 exhausted = false;
                 break;
@@ -436,15 +439,21 @@ impl Store {
             );
             progress.path_bytes += path_text.len();
             batch.push((path_text.to_owned(), kind, stamp));
-            if batch.len() == BATCH {
+            if !worker && batch.len() == BATCH {
                 self.stage(&batch, &generation)?;
                 progress.staged += batch.len();
                 batch.clear();
             }
         }
-        if !batch.is_empty() {
-            self.stage(&batch, &generation)?;
-            progress.staged += batch.len();
+        // Neighboring paths share index pages during staging and subsequent
+        // header preparation. Sort only this bounded window, never a directory.
+        // Commit every enumerated entry before yielding the retained iterator.
+        if worker {
+            batch.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        for chunk in batch.chunks(BATCH) {
+            self.stage(chunk, &generation)?;
+            progress.staged += chunk.len();
         }
         let after = directory_stamp(&roots)?;
         let same_namespace = directory_identity(&roots)? == census.identity;
