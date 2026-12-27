@@ -168,7 +168,7 @@ const commonErrors = [
   trNoop("Zerus could not send this message. Check the session."),
 ];
 
-function chatError(provider: Messenger, reason: unknown): string {
+export function chatError(provider: Messenger, reason: unknown): string {
   const known = commonErrors.find(error => error === reason) ?? provider.errors.find(error => error === reason);
   return known ? tr(known) : tr("External chat is unavailable.");
 }

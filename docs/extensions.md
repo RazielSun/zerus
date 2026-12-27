@@ -1401,9 +1401,16 @@ commands by ID, checks the local switch and owns the session and delivery
 logic. Disabling an adapter drops its worker and cancels pending pairing
 without deleting the local data. See [Telegram and External Chat](reference.md#telegram-and-external-chat).
 
+The built-in Telegram adapter decodes manual forwards, private account
+selections and direct replies for guest management. It checks group admin
+status through the Bot API. The native messaging host owns access scopes,
+time-limited selection tickets and revocation. Guest inbox items authenticate
+their grant identity along with their encrypted content. The host checks
+the grant again before processing a queued item.
+
 Voice notes reuse the [headless speech service](../client/core/src/voice/transcription.rs).
 The messaging adapter identifies voice notes and owns the bounded download.
-The messaging host checks the owner and destination, asks for a speech job
+The messaging host checks the sender and destination, asks for a speech job
 and delivers the transcript through the same encrypted inbox as ordinary text.
 Speech owns decoding, provider discovery and the job protocol. It receives
 no bot token or session authority. The composer, microphone and Voice analytics

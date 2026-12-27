@@ -1,5 +1,6 @@
 //! Device-local external chats. Each built-in adapter serializes pairing,
 //! disconnect, provider offsets and native requests, even with no Activity open.
+mod access;
 mod activity;
 mod delivery;
 mod inbox;
@@ -45,7 +46,15 @@ struct Incoming {
 enum Event {
     PairOwner(String, Person),
     PairChat(String, i64, Chat, bool),
+    SharedUser {
+        actor: i64,
+        request: i32,
+        person: Person,
+    },
+    Manage(access::Management),
     Message {
+        date: i64,
+        forward: Option<String>,
         chat: Address,
         actor: i64,
         message: i64,
@@ -84,7 +93,7 @@ struct Stamp {
 trait Sessions {
     fn recognizer(&self, id: &Identity, run: &str) -> voice::Recognize;
     fn stamp(&self, id: &Identity) -> Result<Stamp>;
-    fn legacy_project(&self, id: &Identity) -> Option<String>;
+    fn project(&self, id: &Identity) -> Option<(String, String)>;
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<activity::Page>;
     fn prepare(&self, id: &Identity) -> Result<String>;
     fn attachment(
@@ -168,6 +177,8 @@ trait Adapter {
     ) -> std::result::Result<(), PostFailure>;
     /// Number of source bytes confirmed, including a shorter plain-text fallback.
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure>;
+    fn request_user(&self, owner: i64, request: i32) -> Result<()>;
+    fn check_admin(&self, group: i64, actor: i64) -> Result<()>;
     fn check_forum(&self, group: i64) -> Result<()>;
     fn create_topic(&self, group: i64, title: &str) -> Result<i64>;
     fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit;
@@ -217,6 +228,8 @@ struct Progress {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
+    #[serde(default)]
+    access: access::Session,
     key: String,
     id: Identity,
     chat: Chat,
@@ -328,14 +341,6 @@ impl Store {
                 })
             })
     }
-    fn accepts(&self, chat: Address, actor: i64) -> Option<usize> {
-        if actor != self.account.as_ref()?.owner.id {
-            return None;
-        }
-        self.links
-            .iter()
-            .position(|l| l.chat.id == chat && !l.paused)
-    }
 }
 
 enum Pairing {
@@ -382,6 +387,11 @@ impl Pending {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Access {
+        key: String,
+        project: Option<String>,
+        action: access::Action,
+    },
     Bindings,
     Status,
     Setup,
@@ -477,6 +487,8 @@ impl From<&Binding> for ChatBinding {
 #[derive(Default, Serialize)]
 pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<access::Panel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     voice: Option<SpeechProvider>,
     #[serde(skip_serializing_if = "Option::is_none")]
     voice_options: Option<Vec<voice::Consent>>,
@@ -514,6 +526,7 @@ fn forget<A: Messenger>(key: &str) -> Result<()> {
 }
 
 struct Worker<A, H = Host> {
+    picker: Option<access::Picker>,
     voice_job: Option<voice::Job>,
     voice_options: Vec<voice::Consent>,
     activation: runtime::Activation,
@@ -547,6 +560,7 @@ impl<A: Messenger> Worker<A> {
             return Err(STATE);
         }
         let mut worker = Self {
+            picker: None,
             voice_job: None,
             voice_options: Vec::new(),
             activation,
@@ -565,6 +579,7 @@ impl<A: Messenger> Worker<A> {
             auto_error: None,
         };
         worker.store.recover();
+        worker.prune_access();
         if let Err(e) = worker.clean_credentials() {
             worker.fault = Some(e);
         }
@@ -631,16 +646,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let updates = api.pending_updates()?;
         self.activation.check()?;
         for update in updates {
-            if let Some(Event::Message {
-                chat: group,
-                actor,
-                message,
-                ..
-            }) = update.event
-            {
-                if group == chat.id && actor == owner {
-                    input_after = input_after.max(message);
-                }
+            // A standalone session starts owner-only. A reused topic may
+            // already have inherited senders and delegated managers.
+            let (group, message) = match update.event {
+                Some(Event::Message {
+                    chat: group,
+                    actor,
+                    message,
+                    ..
+                }) if actor == owner || chat.id.thread().is_some() => (group, message),
+                Some(Event::Manage(c)) if chat.id.thread().is_some() => (c.chat, c.message),
+                _ => continue,
+            };
+            if group == chat.id {
+                input_after = input_after.max(message);
             }
         }
         self.save_link(id, chat, input_after, page.link_cursor(show_updates))
@@ -680,6 +699,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             .inactive_topics
             .retain(|old| old.chat.id != chat.id);
         self.store.links.push(Binding {
+            access: Default::default(),
             key: Uuid::new_v4().to_string(),
             chat,
             input_after,
@@ -695,6 +715,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             posting: false,
             progress: None,
         });
+        self.pin_access(self.store.links.len() - 1)?;
         self.persist()
     }
 
@@ -736,6 +757,7 @@ impl<A: Messenger> Worker<A> {
         let account = self.store.account.as_ref();
         let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
         let mut v = View {
+            access: None,
             voice: account
                 .and_then(|a| a.voice.as_ref())
                 .filter(|_| s.is_none())
@@ -813,7 +835,10 @@ impl<A: Messenger> Worker<A> {
 
 impl<A, H> Worker<A, H> {
     fn polling(&self) -> bool {
-        self.api.is_some() && (self.pending.is_some() || self.store.links.iter().any(|l| !l.paused))
+        self.api.is_some()
+            && (self.picker.is_some()
+                || self.pending.is_some()
+                || self.store.links.iter().any(|l| !l.paused))
     }
 
     // An idle worker has no next successful poll to clear a transient
@@ -909,6 +934,32 @@ impl<A: Messenger> Worker<A> {
         let s = s.as_ref();
         let account = self.store.account.as_ref();
         match command {
+            Command::Access {
+                key,
+                project,
+                action,
+            } => {
+                let target = if let Some(s) = s {
+                    let i = self
+                        .index(s)
+                        .filter(|i| {
+                            let l = &self.store.links[*i];
+                            l.key == key
+                                && l.id.selection.conversation == s.conversation
+                                && project.is_none()
+                        })
+                        .ok_or(STALE)?;
+                    self.pin_access(i)?;
+                    access::Target::Session(i)
+                } else {
+                    self.validate_project(project.as_deref())?;
+                    self.store.access_target(&key, project)?
+                };
+                let panel = self.access(target, action)?;
+                let mut view = self.view(s);
+                view.access = Some(panel);
+                return Ok(view);
+            }
             Command::Bindings => {
                 return Ok(View {
                     bindings: self.store.links.iter().map(ChatBinding::from).collect(),
@@ -993,6 +1044,7 @@ impl<A: Messenger> Worker<A> {
                     return Err(STALE);
                 }
                 self.voice_options.clear();
+                self.picker = None;
                 self.launches.clear();
                 self.auto_error = None;
                 self.store = Store {
@@ -1028,6 +1080,7 @@ impl<A: Messenger> Worker<A> {
                     .ok_or(STALE)?;
                 let removed = self.store.forums.remove(i);
                 self.discard_launches_for(removed.project.as_deref());
+                self.prune_access();
                 self.auto_error = None;
                 self.persist()?;
             }

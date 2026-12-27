@@ -29,6 +29,8 @@ pub(super) struct Consent {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Note {
+    #[serde(default)]
+    pub header: String,
     pub consent: Option<String>,
     pub file: Option<RemoteFile>,
     pub text: String,
@@ -138,7 +140,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let Some(file) = &note.file else {
             // The transcript is already sealed. A failed delivery preflight
             // may revisit this item, but must never resubmit its audio.
-            return Ok(Step::Ready(note.text));
+            return Ok(Step::Ready(access::attributed(&note.header, note.text)));
         };
         if file
             .voice_seconds
@@ -183,13 +185,16 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             {
                 return Ok(Step::Refused(UNSAFE));
             }
+            if note.text.len() > MAX_TEXT_BYTES {
+                return Ok(Step::Refused(UNSAFE));
+            }
             note.file = None;
             let Ok(saved) = key.seal_voice(&note) else {
                 return Ok(Step::Refused(UNSAFE));
             };
             self.store.links[i].inbox[0] = saved;
             self.persist()?;
-            return Ok(Step::Ready(note.text));
+            return Ok(Step::Ready(access::attributed(&note.header, note.text)));
         }
 
         let provider = consent.provider.clone();

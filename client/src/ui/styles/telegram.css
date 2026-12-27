@@ -53,7 +53,7 @@
   .tg-pair li + li { margin-top: 5px; }
   .tg-notice { align-items: baseline; }
   .tg-notice svg { align-self: flex-start; margin-top: 2px; }
-  @container telegram (width < 590px) {
+  @container telegram (width < 720px) {
     .tg-groups .tg-line, .tg-voice .tg-line, .tg-project { flex-direction: column; align-items: stretch; gap: 12px; }
     .tg-destination { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     .tg-destination > :nth-child(3) { grid-column: 1 / -1; }
@@ -67,4 +67,18 @@
     .tg-bot { flex-wrap: wrap; }
     .tg-bot .tg-copy { flex-basis: calc(100% - 44px); }
   }
+}
+
+@layer components {
+  .dlg.tg-access { width: min(530px, 94vw); overflow-wrap: anywhere; }
+  .tg-access .dlg-body { display: flex; flex-direction: column; gap: 12px; }
+  .tg-access .tg-line { flex-wrap: wrap; gap: 8px; }
+  .tg-access .tg-route { color: var(--z-color-muted); }
+  .tg-access .tg-route strong { color: var(--z-color-text); }
+  .tg-access .tg-member { padding-block-start: 10px; border-top: 1px solid var(--z-color-divider); }
+  .tg-access .tg-copy { flex-basis: 135px; gap: 2px; }
+  .tg-access bdi span { font-size: var(--fs-sm); color: var(--z-color-muted); }
+  .tg-access .tg-buttons .btn { white-space: normal; height: auto; min-height: var(--control-h); }
+  .tg-access .tg-inherit, .tg-access .tg-pick { padding: 12px; border-radius: var(--z-radius-md); background: var(--z-color-surface); }
+  .tg-access .tg-pick { display: grid; gap: 10px; }
 }

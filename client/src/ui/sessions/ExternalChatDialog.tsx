@@ -4,6 +4,7 @@ import { availableMessengers } from "../../extensions/messaging";
 import { tr } from "../../i18n";
 import { createChatView, setChatTarget, type ChatTarget } from "../../store/externalChat";
 import { Dropdown } from "../lib/Dropdown";
+import { AccessButton } from "./ChatAccess";
 import { Icon } from "../lib/icons";
 
 export default function ExternalChatDialog(props: ChatTarget) {
@@ -63,6 +64,13 @@ export default function ExternalChatDialog(props: ChatTarget) {
               <div class="set-row"><span>{tr("Status")}</span>
                 <strong>{view()?.paused || problem() || view()?.missed_notice ? tr("Needs attention") : tr("Connected")}</strong>
               </div>
+              <Show when={provider.id === "messaging.telegram" && view()?.bot}>
+                <div class="set-row">
+                  <span>{tr("Trusted accounts")}</span>
+                  <AccessButton scopeKey={view()!.binding!} selection={props.selection} title={props.title} group={view()!.chat!}
+                    bot={view()!.bot!.name} disabled={busy() || confirming()} />
+                </div>
+              </Show>
               <Show when={view()?.missed_notice}>{notice =>
                 <div class="set-row">
                   <span role="alert">{tr("An incoming message was not delivered to this session. Check Activity before resending.")}</span>
@@ -102,7 +110,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
             </label>
           </Show>
           <Show when={view()?.account && !view()?.binding && !inactive() && !view()?.problem}>
-            <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. Only your messages go to the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
+            <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. You and trusted accounts can message the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
           </Show>
           <Show when={(!inactive() || view()?.binding) && problem()}>{issue => <div class="dlg-error" role="alert">{issue()}</div>}</Show>
         </div>

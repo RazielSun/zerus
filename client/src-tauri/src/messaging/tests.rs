@@ -1,5 +1,6 @@
 //! Exercise the real ordering and persistence boundary with no network,
 //! keychain, hgs subprocess, renderer or live agent.
+mod trusted;
 use super::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -95,6 +96,16 @@ impl Adapter for FakeAdapter {
                 .parts(text)
         }
     }
+    fn request_user(&self, _: i64, _: i32) -> Result<()> {
+        Ok(())
+    }
+    fn check_admin(&self, _: i64, _: i64) -> Result<()> {
+        if self.no_network.get() {
+            Err(UNAVAILABLE)
+        } else {
+            Ok(())
+        }
+    }
     fn check_forum(&self, _: i64) -> Result<()> {
         Ok(())
     }
@@ -126,6 +137,7 @@ struct FakeHost {
     reply_reads: RefCell<Vec<String>>,
     reply_version: Cell<u8>,
     changed: Cell<bool>,
+    moved: Cell<bool>,
     refuse: Cell<bool>,
     denied: Cell<bool>,
     before_send: Cell<bool>,
@@ -167,8 +179,11 @@ impl Sessions for FakeHost {
             title: self.title.borrow().clone(),
         })
     }
-    fn legacy_project(&self, _: &Identity) -> Option<String> {
-        Some("Design".into())
+    fn project(&self, _: &Identity) -> Option<(String, String)> {
+        Some((
+            if self.moved.get() { "new" } else { "design" }.into(),
+            "Design".into(),
+        ))
     }
     fn read(&self, id: &Identity, _: i64, updates: bool) -> Result<activity::Page> {
         self.stamp(id)?;
@@ -252,6 +267,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         conversation: "conversation".into(),
     };
     let binding = Binding {
+        access: Default::default(),
         id: Identity {
             selection,
             machine: "computer".into(),
@@ -299,6 +315,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
     (
         temp,
         Worker {
+            picker: None,
             voice_job: None,
             voice_options: Vec::new(),
             activation: Default::default(),
@@ -334,6 +351,8 @@ fn msg(id: i64, actor: i64, chat: i64) -> Incoming {
     Incoming {
         id,
         event: Some(Event::Message {
+            date: chrono::Utc::now().timestamp() + 1,
+            forward: None,
             chat: Address::Group(chat),
             actor,
             message: id,
@@ -1154,6 +1173,8 @@ fn file_message(actor: i64, chat: i64, caption: &str) -> Incoming {
     Incoming {
         id: 10,
         event: Some(Event::Message {
+            date: chrono::Utc::now().timestamp() + 1,
+            forward: None,
             actor,
             chat: Address::Group(chat),
             message: 10,
@@ -1428,6 +1449,7 @@ fn changed_reply_file_is_not_substituted_on_retry_and_unknown_is_not_replayed() 
 
 fn forum(group: i64, project: Option<&str>) -> Forum {
     Forum {
+        access: Default::default(),
         automatic_since: None,
         overrides: Default::default(),
         group,
@@ -1559,6 +1581,8 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let pending = |chat, message| Incoming {
         id: 10,
         event: Some(Event::Message {
+            date: chrono::Utc::now().timestamp() + 1,
+            forward: None,
             chat,
             actor: 7,
             message,
@@ -1961,7 +1985,7 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     // A rename can arrive through the catalog while Activity is closed.
     // The durable session and conversation still identify the export.
     assert_eq!(
-        worker.host.legacy_project(&original.id).as_deref(),
+        worker.host.project(&original.id).map(|p| p.1).as_deref(),
         Some("Design")
     );
     let mut renamed = worker.host.current(&original.id).unwrap();

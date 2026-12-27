@@ -8,6 +8,7 @@ import { AnchoredTooltip } from "../../lib/AnchoredTooltip";
 import { Dropdown } from "../../lib/Dropdown";
 import { Icon } from "../../lib/icons";
 import { TextInput } from "../../lib/TextField";
+import { AccessButton } from "../../sessions/ChatAccess";
 import { Actions, Group, Row } from "./ui";
 import "../../styles/telegram.css";
 
@@ -201,6 +202,7 @@ function PairGroup(props: { chat: Chat }) {
             <p>{tr("This replaces %1 for new exports. Existing sessions keep their groups.", old().title)}</p>}
           </Show>
           <p class="tg-notice"><Icon name="lock" />{tr("Everyone in this group can read exported messages and files.")}</p>
+          <p>{tr("Only you can send messages to the agent at first. After linking, choose Access to add trusted accounts.")}</p>
           <p>{previous()?.automatic ? tr("New sessions will be exported automatically.")
             : tr("After linking, add sessions manually or turn on automatic export.")}</p>
           <Show when={Object.keys(previous()?.overrides ?? {}).length}>
@@ -261,7 +263,7 @@ function Exceptions(props: { chat: Chat; forum: ChatForum; projects: ChatForum[]
   const [adding, setAdding] = createSignal(false);
   const [selected, setSelected] = createSignal("");
   const dedicated = createMemo(() => new Set(props.projects.map(f => f.project)));
-  const ids = createMemo(() => Object.keys(props.forum.overrides ?? {}).filter(id => !dedicated().has(id)));
+  const ids = createMemo(() => [...new Set([...Object.keys(props.forum.overrides ?? {}), ...Object.keys(props.forum.access_projects ?? {})])].filter(id => !dedicated().has(id)));
   const available = createMemo(() => {
     const excluded = new Set([...dedicated(), ...ids()]);
     return grouping().headers.filter(h => h.accessible && !excluded.has(h.id));
@@ -271,12 +273,18 @@ function Exceptions(props: { chat: Chat; forum: ChatForum; projects: ChatForum[]
     return <div class="tg-destination tg-exception">
       <bdi>{projectName(row.project)}</bdi>
       <AutoExport chat={props.chat} forum={props.forum} project={row.project} onChange={row.draft ? close : undefined} />
-      <Show when={!row.draft}>
-        <button class="btn ghost" aria-label={tr("Use default for %1", projectName(row.project))} disabled={props.chat.busy()}
-          onClick={() => props.chat.run({ op: "inherit_automatic", key: props.forum.key, project: row.project })}>
-          {tr("Use default")}
-        </button>
-      </Show>
+      <div class="tg-buttons">
+        <AccessButton scopeKey={props.forum.key} project={row.project} count={props.forum.access_projects?.[row.project] ?? props.forum.access_count}
+          title={projectName(row.project)} group={props.forum.title}
+          bot={props.chat.view()!.bot!.name} disabled={props.chat.busy() || !headerOf(row.project)?.accessible}
+          refresh={() => { close(); void props.chat.run({ op: "status" }); }} />
+        <Show when={!row.draft && Object.hasOwn(props.forum.overrides ?? {}, row.project)}>
+          <button class="btn ghost" aria-label={tr("Use default for %1", projectName(row.project))} disabled={props.chat.busy()}
+            onClick={() => props.chat.run({ op: "inherit_automatic", key: props.forum.key, project: row.project })}>
+            {tr("Use default")}
+          </button>
+        </Show>
+      </div>
     </div>;
   }
   return <>
@@ -333,6 +341,9 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
           <AutoExport chat={props.chat} forum={row.forum} project={row.forum.project} />
           <div class="tg-buttons">
             <Show when={!row.forum.project || headerOf(row.forum.project)?.accessible}>
+              <AccessButton scopeKey={row.forum.key} project={row.forum.project} count={row.forum.access_count}
+                title={name()} group={row.forum.title}
+                bot={view()!.bot!.name} disabled={busy()} refresh={() => void run({ op: "status" })} />
               <button class="btn" disabled={busy()} aria-label={tr("Change group for %1", name())} onClick={() => choose(row.forum.project)}>
                 {tr("Change group")}<Icon name="external-link" />
               </button>

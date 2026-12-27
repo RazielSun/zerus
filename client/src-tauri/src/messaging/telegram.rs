@@ -1,5 +1,6 @@
 //! Only this adapter knows Bot API payloads, limits and links. Never surface
 //! a transport error: HTTP diagnostics can contain the token in the URL.
+mod access;
 mod media;
 #[cfg(test)]
 mod transport_tests;
@@ -273,15 +274,13 @@ fn decode(update: &Value) -> Option<Event> {
     let chat = &m["chat"];
     let id = chat["id"].as_i64()?;
     let sender = &m["from"];
-    if sender["is_bot"] != false
-        || !m["sender_chat"].is_null()
-        || !m["forward_origin"].is_null()
-        || !m["via_bot"].is_null()
-        || !m["forward_date"].is_null()
-    {
-        return None;
+    let actor = access::human(m)?;
+    let forward = access::forward(m);
+    if !m["users_shared"].is_null() {
+        return (id == actor && chat["type"] == "private" && forward.is_none())
+            .then(|| access::shared(actor, &m["users_shared"]))
+            .flatten();
     }
-    let actor = sender["id"].as_i64().filter(|x| *x > 0)?;
     let (text, file) = if let Some(text) = m["text"].as_str() {
         (text, None)
     } else {
@@ -297,7 +296,7 @@ fn decode(update: &Value) -> Option<Event> {
         })
         .map(|(_, t)| t.to_owned());
     match chat["type"].as_str()? {
-        "private" if id == actor => Some(Event::PairOwner(
+        "private" if id == actor && forward.is_none() => Some(Event::PairOwner(
             nonce?,
             Person {
                 id: actor,
@@ -305,7 +304,7 @@ fn decode(update: &Value) -> Option<Event> {
             },
         )),
         "group" | "supergroup" if id < 0 => {
-            if let Some(key) = nonce {
+            if let Some(key) = nonce.filter(|_| forward.is_none()) {
                 // Use the pairing message only. Group settings can change after linking.
                 if !chat["username"].is_null() {
                     return None;
@@ -321,6 +320,22 @@ fn decode(update: &Value) -> Option<Event> {
                 let forum = chat["is_forum"] == true && candidate.large;
                 return Some(Event::PairChat(key, actor, candidate, forum));
             }
+            let address = if chat["is_forum"] == true || m["is_topic_message"] == true {
+                if m["is_topic_message"] != true || chat["is_forum"] != true {
+                    return None;
+                }
+                Address::Topic {
+                    group: id,
+                    thread: m["message_thread_id"].as_i64().filter(|v| *v > 0)?,
+                }
+            } else {
+                Address::Group(id)
+            };
+            if forward.is_none() && text.trim_start().starts_with('/') {
+                if let Some(command) = access::management(m, address, actor) {
+                    return Some(command);
+                }
+            }
             // Ignore bot commands but keep paths such as /help/capture.png.
             let command = text.trim_start().starts_with('/')
                 && zerus_client_core::send::is_terminal_command(text);
@@ -333,17 +348,9 @@ fn decode(update: &Value) -> Option<Event> {
                 return None;
             }
             Some(Event::Message {
-                chat: if chat["is_forum"] == true || m["is_topic_message"] == true {
-                    if m["is_topic_message"] != true || chat["is_forum"] != true {
-                        return None;
-                    }
-                    Address::Topic {
-                        group: id,
-                        thread: m["message_thread_id"].as_i64().filter(|v| *v > 0)?,
-                    }
-                } else {
-                    Address::Group(id)
-                },
+                chat: address,
+                forward,
+                date: m["date"].as_i64().unwrap_or_default(),
                 message: m["message_id"].as_i64()?,
                 actor,
                 text: text.to_owned(),
@@ -550,6 +557,12 @@ impl Adapter for Telegram {
         self.upload(chat, file, caption)
     }
 
+    fn request_user(&self, owner: i64, request: i32) -> Result<()> {
+        self.choose_user(owner, request)
+    }
+    fn check_admin(&self, group: i64, actor: i64) -> Result<()> {
+        self.verify_admin(group, actor)
+    }
     fn check_forum(&self, group: i64) -> Result<()> {
         let chat = self.call("getChat", json!({"chat_id":group}))?;
         if chat["id"] != group
@@ -775,7 +788,7 @@ mod tests {
                 ..
             })
         ));
-        for field in ["forward_origin", "sender_chat", "via_bot"] {
+        for field in ["is_automatic_forward", "sender_chat", "via_bot"] {
             u["message"][field] = json!({});
             assert!(decode(&u).is_none());
             u["message"][field] = Value::Null;
@@ -819,7 +832,7 @@ mod tests {
         assert!(parts.iter().all(|p| p.encode_utf16().count() <= 4096));
     }
     #[test]
-    fn accept_largest_photo_or_document_with_optional_caption_only_from_direct_messages() {
+    fn accept_largest_photo_or_document_with_optional_caption_and_forward_origin() {
         let mut u = json!({"message":{"message_id":12,"chat":{"type":"group","id":-3},"from":{"id":2,"is_bot":false},
             "photo":[{"file_id":"large","width":120,"height":120},{"file_id":"small","width":10,"height":10}]}});
         assert!(
@@ -839,20 +852,32 @@ mod tests {
         assert!(decode(&u).is_none());
         u["message"]["caption"] = Value::Null;
         assert!(matches!(decode(&u),Some(Event::Message{text,file:Some(_),..}) if text.is_empty()));
-        u["message"]["forward_origin"] = json!({});
-        assert!(decode(&u).is_none());
+        u["message"]["forward_origin"] = json!({"type":"hidden_user"});
+        assert!(matches!(
+            decode(&u),
+            Some(Event::Message {
+                forward: Some(_),
+                ..
+            })
+        ));
     }
 
     #[test]
-    fn only_a_direct_voice_note_enters_transcription() {
+    fn direct_and_forwarded_voice_notes_enter_transcription() {
         let mut u = json!({"message":{"message_id":12,"chat":{"type":"supergroup","id":-3,"is_forum":true},
             "from":{"id":2,"is_bot":false},"message_thread_id":42,"is_topic_message":true,
             "voice":{"file_id":"note","duration":5,"mime_type":"audio/ogg"}}});
         assert!(
             matches!(decode(&u),Some(Event::Message{chat:Address::Topic{group:-3,thread:42},file:Some(f),..}) if f.voice_seconds==Some(5) && f.id=="note")
         );
-        u["message"]["forward_origin"] = json!({});
-        assert!(decode(&u).is_none());
+        u["message"]["forward_origin"] = json!({"type":"hidden_user"});
+        assert!(matches!(
+            decode(&u),
+            Some(Event::Message {
+                forward: Some(_),
+                ..
+            })
+        ));
         u["message"]["forward_origin"] = Value::Null;
         u["message"]["audio"] = u["message"]["voice"].take();
         assert!(

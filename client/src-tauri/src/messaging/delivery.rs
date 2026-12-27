@@ -26,6 +26,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 continue;
             }
             let mut staged = false;
+            let mut notice = None;
+            let chat = match &update.event {
+                Some(Event::Message { chat, .. }) => Some(*chat),
+                Some(Event::Manage(c)) => Some(c.chat),
+                _ => None,
+            };
+            if let Some(i) = chat.and_then(|chat| {
+                self.store
+                    .links
+                    .iter()
+                    .position(|l| l.chat.id == chat && !l.paused)
+            }) {
+                self.pin_access(i)?;
+            }
             match update.event {
                 Some(Event::PairOwner(key, owner)) => {
                     if let Some(Pending {
@@ -67,17 +81,37 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                         }
                     }
                 }
+                Some(Event::SharedUser {
+                    actor,
+                    request,
+                    person,
+                }) => self.shared_user(actor, request, person),
+                Some(Event::Manage(command)) => {
+                    let chat = command.chat;
+                    notice = self.manage(command)?.map(|value| (chat, value));
+                }
                 Some(Event::Message {
+                    date,
+                    forward,
                     chat,
                     actor,
                     message,
                     text,
                     file,
                 }) => {
-                    if let Some(i) = self.store.accepts(chat, actor).filter(|&i| {
-                        let link = &self.store.links[i];
-                        message > link.input_after.max(link.chat.message)
-                    }) {
+                    if let Some((i, (grant, header))) = self
+                        .store
+                        .accepts(chat, actor)
+                        .filter(|&i| {
+                            let link = &self.store.links[i];
+                            message > link.input_after.max(link.chat.message)
+                        })
+                        .and_then(|i| {
+                            self.store
+                                .attribution(i, actor, date, forward)
+                                .map(|from| (i, from))
+                        })
+                    {
                         // Keep a bounded private inbox while a machine or its
                         // catalog is offline. Leave overflow on the provider.
                         let queued: usize = self.store.links.iter().map(|l| l.inbox.len()).sum();
@@ -90,6 +124,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                             .ok_or(LOCKED)
                             .and_then(|api| api.inbox_key(&self.store.links[i]))
                             .and_then(|key| {
+                                let key = key.for_grant(grant);
                                 if file.as_ref().is_some_and(|f| f.voice_seconds.is_some()) {
                                     let consent = self
                                         .store
@@ -98,13 +133,14 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                                         .and_then(|a| a.voice.as_ref())
                                         .map(|c| c.key.clone());
                                     key.seal_voice(&voice::Note {
+                                        header,
                                         consent,
                                         file,
                                         text,
                                         reservation: None,
                                     })
                                 } else {
-                                    key.seal_message(text, file)
+                                    key.seal_message(access::attributed(&header, text), file)
                                 }
                             });
                         let pending = match sealed {
@@ -127,6 +163,18 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             self.store.offset = update.id + 1;
             self.store.last_update = now;
             dirty = true;
+            if let Some((chat, text)) = notice {
+                // Commit the ACL with the update cursor before sending a receipt.
+                self.persist()?;
+                dirty = false;
+                self.activation.check()?;
+                let _ = self
+                    .api
+                    .as_ref()
+                    .ok_or(LOCKED)?
+                    .post(chat, text.as_str().into());
+                break;
+            }
             if staged {
                 break;
             }
@@ -187,11 +235,37 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
     }
 
     fn receive(&mut self, i: usize) -> Result<bool> {
+        let grant = self.store.links[i]
+            .inbox
+            .front()
+            .ok_or(STATE)?
+            .grant
+            .clone();
+        if grant.is_some() {
+            if !self.pin_access(i)? {
+                return Ok(false);
+            }
+            self.prune_access();
+            if self.store.links[i]
+                .inbox
+                .front()
+                .and_then(|p| p.grant.as_ref())
+                != grant.as_ref()
+            {
+                self.persist()?;
+                return Ok(true);
+            }
+        }
         let run = self.host.prepare(&self.store.links[i].id)?;
         self.activation.check()?;
         let request = Uuid::new_v4().to_string();
         let link = &mut self.store.links[i];
-        let key = self.api.as_ref().ok_or(LOCKED)?.inbox_key(link)?;
+        let key = self
+            .api
+            .as_ref()
+            .ok_or(LOCKED)?
+            .inbox_key(link)?
+            .for_grant(grant);
         let (text, attachment) = match key.open_message(link.inbox.front().ok_or(STATE)?)? {
             inbox::Input::Ordinary(text, file) => {
                 let api = self.api.as_ref().ok_or(LOCKED)?;

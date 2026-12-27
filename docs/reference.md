@@ -2734,8 +2734,8 @@ leave this switch unchanged.
    store. The desktop app contacts the Telegram Bot API directly.
    **Manage bot → Test connection** checks the token, webhook and group permissions.
 3. For a dedicated session group, choose a private Telegram group without topics. Everyone with access
-   to the group can read the messages and replies shared there. Only messages
-   from the Telegram account you verified in Zerus go to the agent.
+   to the group can read the messages and replies shared there. By default only
+   the account verified in Zerus can write to the agent.
    Zerus does not check the member list or pause delivery when people join
    or leave. You manage who can read the conversation in Telegram.
    In the session's context menu choose **External Chat → Select Telegram
@@ -2764,7 +2764,7 @@ enabled or use an existing one.
    picker did not open, click **Open Telegram again** in Zerus.
 3. Return to Zerus, check the project and the group name, and click **Use
    group**. Everyone in that group can read the exported messages and files.
-   Only your verified Telegram account can send input to the agent.
+   The new group starts with owner-only access.
 
 **External Chat → Choose another group…** uses a private group without topics
 for just that session. Each session has a single active destination.
@@ -2808,11 +2808,46 @@ topic and skips messages sent while disabled. Up to 64 bindings can be active
 at once. **Unlink → Unlink group** stops using a group for future exports. Removing
 a project default restores the all-projects fallback if configured.
 
+#### Trusted accounts and forwards
+
+In **Settings → Integrations → Telegram**, choose **Access** next to the
+shared or project group. **Customize by project** lets a project in the
+shared group use its own list. For one linked session, open **External
+Chat → Access**. A separate list starts with just you. **Use group list**
+discards that override and follows the parent list again. A dedicated group
+starts independently. Replacing or unlinking a group retires its grants.
+Moving a session keeps its topic and ends inherited access when Zerus
+verifies the move. A session-specific list stays with that session.
+The owner always has access.
+
+Choose **Add account via Telegram**, open your private chat with the bot
+and tap **Choose account**. Check the name and numeric ID in Zerus, then
+click **Grant access** within five minutes. Zerus uses the Telegram ID even
+after a rename. Trusted accounts can give the agent tasks with its current
+permissions. Revoking a grant cancels its queued messages. Tasks already
+sent to the agent can continue.
+
+**Allow managing guests** is optional. Only the owner can designate a
+manager. The bot checks its own and the selected person's Telegram group
+administrator status on assignment and again for every guest change.
+An authorized administrator can reply to a person's own message in a
+linked topic or session group with `/allow` or `/revoke`. This changes
+guest access only in that session. Guests can message the agent. Managers
+cannot add other managers, change owner-defined entries or edit bindings.
+Removing a manager's delegation in Zerus also removes their guests.
+Losing Telegram admin status prevents further guest changes. It leaves
+the separately granted messaging access in place.
+
+Zerus checks who forwarded a message, even when the original author is hidden.
+Manual forwards from the owner or a trusted sender arrive as quotations
+with the original author when available. Telegram bots, anonymous senders,
+automatic channel posts and forwarded commands cannot grant access.
+A forwarded message from an unknown sender cannot borrow the author's access.
+
 #### Messaging
 
-While the desktop app runs, including in the tray, messages from your
-account go to the bound agent through ordinary session input. Treat
-access to this Telegram account as access to the agent. Everyone in the
+While the desktop app runs, including in the tray, messages from authorized
+accounts go to the bound agent through ordinary session input. Everyone in the
 group can see new public messages, their attachments and agent replies.
 Telegram stores them in its cloud. Zerus uses Telegram Rich Markdown for
 formatted replies, including headings, links, lists, tables and code.
@@ -2844,11 +2879,11 @@ GigaAM processes recordings on the chosen computer. An HTTP provider sends
 audio to the service configured in that profile. Changing the profile
 requires choosing it again. Zerus never switches providers automatically.
 
-Record a voice note directly in the linked group or topic using the verified
-Telegram account. Send up to two minutes in Ogg Opus format, up to 10 MiB.
+Record or forward a voice note in the linked group or topic using an
+authorized Telegram account. Send up to two minutes in Ogg Opus format, up to 10 MiB.
 The agent receives one text message with the optional caption followed by
 the transcript. Review the agent's interpretation for important requests.
-Ordinary audio files remain attachments. Forwarded notes are ignored.
+Ordinary audio files remain attachments.
 
 A pending transcription holds later messages in the same chat in order.
 Other chats can continue. The desktop keeps the pending file reference and
@@ -2887,7 +2922,7 @@ as a plain caption. Longer captions continue in a separate message. If a
 linked file is unavailable, the chat receives a notice and the reply continues.
 
 OpenCode input can appear while still queued, as it does in Activity.
-Earlier history, tool output, forwarded input, routed questions, native
+Earlier history, tool output, routed questions, native
 question replies, slash commands and permission controls stay outside the
 bridge. Use Zerus to handle approvals. Keep the computer online.
 Telegram retains pending updates for at most 24 hours. Update the CLI
