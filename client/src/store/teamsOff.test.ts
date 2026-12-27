@@ -72,6 +72,24 @@ describe("discovery and visibility", () => {
     expect(store.off()).toBe("inactive");
   });
 
+  it.each(["teams_inactive", "unavailable"])("retires the create dialog on %s and keeps its existing intent", async code => {
+    const { transport } = fake();
+    const store = createTeams(transport);
+    const active = entry("list", "list", { teams: [], truncated: false, next: null });
+    store.apply([active]);
+    await store.openNewTeam();
+    const intent = store.claimCreate();
+    expect(store.newTeamOpen()).toBe(true);
+    store.apply([entry("list", "failed", { code, message: "off" })]);
+    expect(store.newTeamOpen()).toBe(false);
+    await store.openNewTeam(); // A pending catalog return must not reopen an inactive workspace.
+    expect(store.newTeamOpen()).toBe(false);
+    await store.recheck();
+    store.apply([active]);
+    expect(store.newTeamOpen()).toBe(false);
+    expect(store.createIntent()).toEqual(intent);
+  });
+
   it("a positive off answer unfollows, stops the reads and hides the entry points", async () => {
     const { transport, calls } = fake();
     const store = createTeams(transport);

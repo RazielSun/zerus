@@ -1,7 +1,7 @@
 import { For, Show, onMount } from "solid-js";
 import { Icon } from "../lib/icons";
 import { ZerusLogo } from "./ZerusLogo";
-import { page, setPage, counts, setMenu, logoMotion, type Page } from "../../store/ui";
+import { page, setPage, counts, setMenu, logoMotion } from "../../store/ui";
 import { markAllEntry } from "../sessions/mark-entries";
 import { expandAllCollapsedEntry } from "../sessions/background-menu";
 import { windowLayer, setWindowLayer } from "../../store/windowLayer";
@@ -13,8 +13,7 @@ import { openAbout } from "../../store/desk";
 import { trNoop, tr } from "../../i18n";
 import { appBuildInfo, refreshAppBuildInfo } from "../../store/buildInfo";
 import { installedAppName, railVersion } from "../screens/settings/about-version";
-import { teams } from "../../store/teams";
-import { workspacePages } from "../../extensions/workspace";
+import { workspaceRail, type RailEntry } from "../../extensions/workspace";
 
 // The side screen switcher stays on the side (owner decision 2026-10-27).
 // Order follows SessionsWindow: brand -> Overview, New session, Sessions,
@@ -22,8 +21,9 @@ import { workspacePages } from "../../extensions/workspace";
 // Settings and the version stay at the bottom.
 // Glyphs and the 24px icon size follow tray/src/SessionsWindow.cpp:328-351.
 
-const ITEMS: { id: Page; icon: string; label: string; tip: string; command: string }[] = [
-  { id: "sessions", icon: "sessions", label: "Sessions", tip: "Sessions", command: "go.sessions" },
+const sessionsTip = () => counts().attention > 0 ? tr("Sessions — %1 need attention", counts().attention) : tr("Sessions");
+const ITEMS: RailEntry[] = [
+  { id: "sessions", icon: "sessions", label: "Sessions", tip: sessionsTip, command: "go.sessions", badge: () => counts().attention },
   { id: "projects", icon: "projects", label: "Projects", tip: "Projects", command: "go.projects" },
   { id: "machines", icon: "machines", label: "Machines", tip: trNoop("Machines and connection status"), command: "go.machines" },
   { id: "accounts", icon: "accounts", label: "Accounts", tip: trNoop("Agent accounts"), command: "go.accounts" },
@@ -31,13 +31,15 @@ const ITEMS: { id: Page; icon: string; label: string; tip: string; command: stri
 ];
 
 export function Rail() {
-  const waitingTip = () => {
-    const count = teams.waitingCount();
-    return count > 0 ? tr("Waiting for you — %1", count) : tr("Waiting for you");
-  };
   onMount(() => { void refreshAppBuildInfo(); });
   const active = (id: string) => page() === id || (id === "accounts" && page() === "account-priority");
-  const shown = () => [...ITEMS, ...workspacePages.filter(item => item.visible()).map(item => item.rail)];
+  const shown = () => [...ITEMS, ...workspaceRail.filter(item => item.visible())];
+  const tooltip = (item: RailEntry) => {
+    // The capped Sessions badge keeps its exact count on hover in either rail layout.
+    if (labeled() && !(item.id === "sessions" && counts().attention > 0)) return undefined;
+    const tip = typeof item.tip === "function" ? item.tip() : tr(item.tip);
+    return item.command ? shortcutTooltip(tip, item.command) : tip;
+  };
   const labeled = () => skin().layout.rail === "labeled";
   return (
     <nav class="rail" classList={{ labeled: labeled() }} aria-label={tr("Screens")}>
@@ -52,32 +54,17 @@ export function Rail() {
       <For each={shown()}>
         {(item) => (
           <button class="rail-btn" classList={{ on: active(item.id) }} aria-current={active(item.id) ? "page" : undefined}
-            aria-label={item.id === "sessions" && counts().attention > 0 ? tr("Sessions — %1 need attention", counts().attention) : tr(item.label)}
-            // A labeled rail shows its names, but the capped badge keeps its exact count on hover, as Qt always did (zerus-nfmh1).
-            data-tip={item.id === "sessions" && counts().attention > 0 ? shortcutTooltip(tr("Sessions — %1 need attention", counts().attention), item.command)
-              : labeled() ? undefined : shortcutTooltip(tr(item.tip), item.command)} data-tip-pos="right" onClick={() => setPage(item.id)}
+            aria-label={typeof item.tip === "function" ? item.tip() : tr(item.label)}
+            data-tip={tooltip(item)} data-tip-pos="right" onClick={() => setPage(item.id)}
             onContextMenu={(e) => { if (item.id !== "sessions") return; e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: [markAllEntry(), expandAllCollapsedEntry()] }); }}>
             <Icon name={item.icon} size={24} />
-            <Show when={item.id === "sessions" && counts().attention > 0}>
-              <span class="rail-badge" aria-hidden="true">{attentionBadgeText(counts().attention)}</span>
-            </Show>
+            <Show when={item.badge?.()}>{count =>
+              <span class="rail-badge" aria-hidden="true">{attentionBadgeText(count())}</span>
+            }</Show>
             <Show when={labeled()}><span>{tr(item.label)}</span></Show>
           </button>
         )}
       </For>
-      <Show when={teams.available() === true}>
-        <button class="rail-btn" classList={{ on: page() === "teams" }} aria-current={page() === "teams" ? "page" : undefined}
-          data-tip={labeled() ? undefined : tr("Teams")} data-tip-pos="right" aria-label={tr("Teams")} onClick={() => setPage("teams")}>
-          <Icon name="users" size={24} />
-          <Show when={labeled()}><span>{tr("Teams")}</span></Show>
-        </button>
-        <button class="rail-btn" classList={{ on: page() === "waiting" }} aria-current={page() === "waiting" ? "page" : undefined}
-          data-tip={labeled() ? undefined : waitingTip()} data-tip-pos="right" aria-label={waitingTip()} onClick={() => setPage("waiting")}>
-          <Icon name="message-square" size={24} />
-          <Show when={teams.waitingCount() > 0}><span class="rail-badge" aria-hidden="true">{teams.waitingCount() > 99 ? "99+" : teams.waitingCount()}</span></Show>
-          <Show when={labeled()}><span>{tr("Waiting")}</span></Show>
-        </button>
-      </Show>
       <div class="grow" />
       <button class="rail-btn pin" classList={{ pinned: windowLayer().on }} aria-pressed={windowLayer().on} aria-label={tr("Keep Zerus above other windows")} disabled={!windowLayer().supported}
         data-tip={!windowLayer().supported ? windowLayer().hint : windowLayer().on ? tr("Unpin Zerus") : tr("Keep Zerus above other windows")} data-tip-pos="right"

@@ -1,4 +1,4 @@
-use super::{issue, worker, Counts, Result, HELP, MAX_BYTES, TEAM, TOOLS};
+use super::{issue, worker, Counts, Result, HELP, MAX_BYTES, METRICS, TEAM, TOOLS};
 use crate::extension_tools::delivery::{hex, number};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,7 @@ use zerus_client_core::{
 };
 
 const WORKER: &str = "--metric-worker-v1";
+const CHECK: &str = "--metric-check-v1";
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 fn usage() -> Value {
@@ -26,7 +27,7 @@ fn unavailable() -> Value {
     )
 }
 
-fn read(path: &OsStr) -> Result<Vec<u8>> {
+pub(super) fn read(path: &OsStr) -> Result<Vec<u8>> {
     let bad = || {
         issue(
             "input",
@@ -67,9 +68,19 @@ pub(super) fn run(args: &[OsString]) -> Result<String> {
     if pin != "--sha256" || flag != "--grant" {
         return Err(usage());
     }
-    let (grant, first, second) = match grant.to_str() {
-        Some(TEAM) => (TEAM, "--accepted", "--remaining"),
-        Some(TOOLS) => (TOOLS, "--finished", "--failed"),
+    let grant = grant.to_str().ok_or_else(usage)?;
+    if (path == WORKER || path == CHECK) && rest.is_empty() && matches!(grant, TEAM | TOOLS) {
+        return worker::receive(digest, path == CHECK);
+    }
+    let counts = inputs(grant, rest)?;
+    let bytes = read(path)?;
+    Ok(measure(grant, digest, bytes, counts)?.to_string())
+}
+
+pub(super) fn inputs(grant: &str, rest: &[OsString]) -> Result<Counts> {
+    let (first, second) = match grant {
+        TEAM => ("--accepted", "--remaining"),
+        TOOLS => ("--finished", "--failed"),
         _ => {
             return Err(issue(
                 "grant",
@@ -77,30 +88,48 @@ pub(super) fn run(args: &[OsString]) -> Result<String> {
             ))
         }
     };
-    if path == WORKER && rest.is_empty() {
-        return worker::receive(digest);
-    }
     let [left, a, right, b] = rest else {
         return Err(usage());
     };
     if left != first || right != second {
         return Err(usage());
     }
-    let counts = Counts::new(
+    Counts::new(
         number(a).map_err(|_| usage())?,
         number(b).map_err(|_| usage())?,
-    )?;
-    let bytes = read(path)?;
-    check_digest(&bytes, digest)?;
-    let value = invoke(grant, digest, bytes, counts)?;
-    Ok(json!({
-        "apiVersion":1,"kind":"zerus-wasm-metric","sha256":digest,"grant":grant,
-        "basisPoints":value,"source":"module"
-    })
-    .to_string())
+    )
 }
 
-fn invoke(grant: &str, digest: &str, mut bytes: Vec<u8>, counts: Counts) -> Result<Option<u16>> {
+pub(super) fn measure(grant: &str, digest: &str, bytes: Vec<u8>, counts: Counts) -> Result<Value> {
+    let line = invoke(grant, digest, bytes, Some(counts))?;
+    let value = std::str::from_utf8(&line)
+        .ok()
+        .and_then(|s| s.strip_suffix('\n'))
+        .and_then(|s| s.parse::<i32>().ok())
+        .ok_or_else(unavailable)?;
+    if format!("{value}\n").as_bytes() != line {
+        return Err(unavailable());
+    }
+    Ok(json!({
+        "apiVersion":1,"kind":METRICS,"sha256":digest,"grant":grant,
+        "basisPoints":counts.result(value)?,"source":"module"
+    }))
+}
+
+pub(super) fn validate(grant: &str, digest: &str, bytes: Vec<u8>) -> Result<()> {
+    if invoke(grant, digest, bytes, None)? != b"ok\n" {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+fn invoke(
+    grant: &str,
+    digest: &str,
+    mut bytes: Vec<u8>,
+    inputs: Option<Counts>,
+) -> Result<Vec<u8>> {
+    check_digest(&bytes, digest)?;
     // This single-use process runs no other services. Require ownership of
     // the child wait before using the bounded helper's PID-based cleanup.
     // SAFETY: sigaction with a null action reads the current disposition.
@@ -119,13 +148,14 @@ fn invoke(grant: &str, digest: &str, mut bytes: Vec<u8>, counts: Counts) -> Resu
     };
     #[cfg(target_os = "macos")]
     let exe = crate::self_exec::current().map_err(|_| unavailable())?;
+    let counts = inputs.unwrap_or(Counts(0, 0));
     bytes.extend(counts.0.to_le_bytes());
     bytes.extend(counts.1.to_le_bytes());
     let request = Invocation {
         args: [
             "extension",
             "run",
-            WORKER,
+            if inputs.is_some() { WORKER } else { CHECK },
             "--sha256",
             digest,
             "--grant",
@@ -145,19 +175,19 @@ fn invoke(grant: &str, digest: &str, mut bytes: Vec<u8>, counts: Counts) -> Resu
             "The metric did not finish in two seconds.",
         ));
     }
-    let line = match reply {
+    match reply {
         Ok(Exit::Code {
             code: 0,
             stdout,
             stderr,
-        }) if stderr.is_empty() => stdout,
+        }) if stderr.is_empty() => Ok(stdout),
         Ok(Exit::Code {
             code: 1, stderr, ..
         }) => {
             // Map only known failures. No worker-supplied diagnostic text,
             // paths, or guest data may enter the public response.
             let error = serde_json::from_str::<Value>(&stderr).unwrap_or_default();
-            return Err(match error["error"].as_str() {
+            Err(match error["error"].as_str() {
                 Some("module") => issue(
                     "module",
                     "Use a valid integer Wasm module within the documented limits.",
@@ -170,17 +200,8 @@ fn invoke(grant: &str, digest: &str, mut bytes: Vec<u8>, counts: Counts) -> Resu
                 Some("trap") => issue("trap", "The module trapped during execution."),
                 Some("result") => issue("result", "The module returned an invalid metric."),
                 _ => unavailable(),
-            });
+            })
         }
-        _ => return Err(unavailable()),
-    };
-    let value = std::str::from_utf8(&line)
-        .ok()
-        .and_then(|s| s.strip_suffix('\n'))
-        .and_then(|s| s.parse::<i32>().ok())
-        .ok_or_else(unavailable)?;
-    if format!("{value}\n").as_bytes() != line {
-        return Err(unavailable());
+        _ => Err(unavailable()),
     }
-    counts.result(value)
 }

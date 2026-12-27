@@ -1,4 +1,4 @@
-# Run a local WebAssembly metric
+# Package and run a local WebAssembly metric
 
 A person or agent can run a reviewed third-party calculation once with
 `hgs extension run`. The caller supplies two counts and approves the exact
@@ -6,9 +6,10 @@ module for this invocation. The module chooses a metric over these counts.
 For instance, a reviewer can calculate accepted work as a percentage of one
 team phase, or tool failures as a percentage of a session's tool outcomes.
 
-This is an offline CLI feature for Linux x86-64, Linux arm64 and macOS.
-Catalog packages, desktop installation and website links remain data-only.
-There is no background activation or saved approval. Running a metric grants
+The offline runtime supports Linux x86-64, Linux arm64 and macOS.
+The data catalog and website links never run a module. Local metric packages
+can be installed and enabled separately. Enabling only makes the package
+available for an explicit invocation. Running a metric grants
 no access to live teams, messages, credentials, history or actions.
 
 ## Try a team progress metric
@@ -81,6 +82,116 @@ grant, unsupported import, timeout, trap or invalid result produces a nonzero
 exit and no metric. Diagnose the JSON error on standard error. Use a clean
 launcher with no inherited descriptors beyond standard input, output and
 error. A launcher that ignores SIGCHLD prevents safe worker supervision.
+
+## Use the desktop manager
+
+Open **Settings → Extensions → More → Executable metrics** on a supported
+computer. The same view is reachable from **Local packages**. The first
+read lists this computer's installed metric packages only. It never starts
+a module. **Refresh** reads changes made in a terminal.
+
+1. Choose **Review a module file** and open the
+   [example JSON](../examples/extensions/wasm-phase-progress.json).
+   Compare the grant and the module and package fingerprints against
+   a trusted copy supplied by the author. A local ID does not prove authorship.
+2. Choose **Install**, then separately review **Enable**. No guest function
+   runs in either step. An update shows the previous version and any
+   previous input grant and leaves the new version disabled.
+3. Enter 3 accepted and 2 remaining. Choose **Run once**. The example
+   returns 60%. This is the module's assertion. Change an input to clear
+   the result. The host supplies no team identifier or history.
+4. Choose **Disable** to keep a package for later or **Remove** to confirm
+   deletion. After an unconfirmed change refresh the list before continuing.
+
+The desktop sends only fixed CLI commands to the local executable.
+Checks and installation read bounded package text from stdin. Only the
+chosen metric receives the two counts. Calls use a background thread,
+a single operation at a time and bounded output. The manager never accepts
+a path or execution request from a catalog link. Replay and development
+identities cannot operate on this store. The CLI remains independently
+available to local authors and their agents.
+
+## Install a reviewed metric
+
+The [sample package](../examples/extensions/wasm-phase-progress.json) contains
+the module shown above and one grant. Its canonical package digest is
+`025eaf98a225ceeb4d1884eee7ed538b03e3995067dd902ae97bc13be11eb48c`.
+Keep that pin in a trusted review record. A package digest covers the
+identity, version, grant and bytes. The separate `sha256` field covers the
+raw module alone. Neither digest establishes who published it.
+
+Inspect `hgs extension wasm --describe` for platform support, commands, grants
+and limits. The following walkthrough uses a disposable, empty package store
+and starts at the repository root. Read each result before continuing. In an
+existing store, use its actual revision from `list` for every change.
+
+```sh
+(
+  set -eu
+  root=$(mktemp -d)
+  trap 'rm -rf -- "$root"' EXIT
+  export XDG_DATA_HOME="$root"
+  id=ember.phase-progress
+  file=examples/extensions/wasm-phase-progress.json
+  pin=025eaf98a225ceeb4d1884eee7ed538b03e3995067dd902ae97bc13be11eb48c
+  hgs extension wasm check "$file"
+  hgs extension wasm list
+  hgs extension wasm install "$file" "$id" --digest "$pin" --revision 0
+  hgs extension wasm enable "$id" --digest "$pin" --revision 1
+  hgs extension wasm run "$id" --digest "$pin" --grant teams.progress/1 --accepted 3 --remaining 2
+  hgs extension wasm disable "$id" --digest "$pin" --revision 2
+  hgs extension wasm remove "$id" --digest "$pin" --revision 3
+)
+```
+
+The run returns 6,000 basis points. A successful change returns the complete
+new inventory with its next revision. The inventory never contains code.
+On an error, missing response or interrupted write, read `list` before
+deciding what to do. Never replay a mutation automatically. A stale revision
+requires fresh review. Every run also requires the exact package digest,
+its one grant and the two matching counts. Installing, checking, updating
+or enabling validates the module in a fresh worker without calling its export.
+Only a run can expose a trap, fuel exhaustion or an incorrect computation.
+
+### Package format and updates
+
+To package a reviewed binary, use a fresh output file and the raw SHA-256
+from your build review. To update a metric, compare both versions and grants,
+then supply the old and new **package** digests. The version must increase.
+The new version starts disabled even when its grant is unchanged.
+
+```sh
+hgs extension wasm pack ember.phase-progress 1.1.0 progress.wasm \
+  --sha256 "$REVIEWED_SHA256" --grant teams.progress/1 > progress.json
+hgs extension wasm check progress.json
+hgs extension wasm list
+hgs extension wasm update progress.json ember.phase-progress \
+  --digest "$NEW" --revision "$REVISION" --current "$OLD"
+```
+
+Package schema 1 is a single UTF-8 JSON object up to 8,192 bytes.
+No duplicate, missing or extra fields are allowed. The digest covers
+compact ASCII JSON in this order without a final newline.
+
+| Field | Value |
+| --- | --- |
+| `schema` | Integer 1 |
+| `kind` | `zerus-wasm-metric` |
+| `id` | Dotted lowercase extension ID up to 96 bytes. The namespaces `studio`, `zerus` and `review` are reserved. |
+| `version` | Three decimal u32 components without leading zeros |
+| `grant` | One grant from the table above |
+| `sha256` | Lowercase hex SHA-256 of the decoded binary |
+| `wasm` | Canonical standard base64 with padding |
+
+Use `-` for package JSON from stdin with `check`, `install` or `update`.
+No command accepts a URL or downloads code. The local store holds up to
+32 metrics in `$XDG_DATA_HOME/hgs/wasm-metrics-v1`, falling back to
+`$HOME/.local/share/hgs/wasm-metrics-v1` on both supported systems. It uses
+a private directory, a nonblocking lock and a bounded atomic snapshot.
+A missing store is empty. Deleting a package also removes its version
+history. This local store neither authenticates a publisher nor detects
+complete deletion, replacement by the same OS user or restoration of an
+old snapshot. Keep approval pins separately.
 
 ## Execution limits
 

@@ -2,7 +2,6 @@ import { createSignal, type JSX } from "solid-js";
 import { inTauri } from "../../../bridge";
 import { platform } from "../../../store/shortcuts";
 import { openPriority, setPage } from "../../../store/ui";
-import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { extensionCatalog } from "../../../extensions/extensionCatalog";
@@ -10,7 +9,7 @@ import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady, featureContract } from "../../../extensions/registry";
 import { packages } from "../../../extensions/packages";
-import { workspacePages } from "../../../extensions/workspace";
+import { workspaceSettings, workspaceWidths } from "../../../extensions/workspace";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
 import { KeyboardSection } from "./Keyboard";
@@ -18,7 +17,6 @@ import { VoiceSection, refreshVoice } from "./Voice";
 import { PrioritySection, RecoverySection, refreshRecovery } from "./Recovery";
 import { FilesSection } from "./Files";
 import { ApprovalsSection } from "./Approvals";
-import { TeamsSection } from "./Teams";
 import { AgentsSection } from "./Agents";
 import { WorktreesSection, refreshWorktrees } from "./Worktrees";
 import { MobileSection } from "./Mobile";
@@ -69,7 +67,7 @@ export const SECTIONS: readonly Section[] = [
     topic(trNoop("Activity width"), "layout", trNoop("Full-width Activity")),
     topic(trNoop("Overview width"), "layout", trNoop("Full-width Overview")),
     topic(trNoop("Analytics width"), "layout", trNoop("Full-width Analytics")),
-    { ...topic(trNoop("Team list width"), "layout", trNoop("Full-width team list")), visible: () => teams.available() === true },
+    ...workspaceWidths.map(item => ({ ...topic(item.label, "layout", item.full), visible: item.visible })),
     topic(trNoop("Detailed output"), "activity", trNoop("Activity display")),
     topic(trNoop("Usage limit indicator"), "activity", trNoop("Quota reset countdown")),
     topic(trNoop("Reduce motion"), "motion", trNoop("Animations")),
@@ -85,6 +83,7 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { group: ui, id: "extensions", label: trNoop("Extensions"), icon: "layers", component: ExtensionsSection,
     topics: [topic(trNoop("Local packages"), "extension-packages"),
+      { ...topic(trNoop("Executable metrics"), "extension-wasm", "WebAssembly Wasm"), visible: () => platform !== "windows" && packages.supported() },
       topic(trNoop("Package tools"), "extension-package-tools", trNoop("Import JSON…")),
       { ...topic(trNoop("Import…"), "catalog-import", trNoop("Open catalog file…")), visible: () => packages.supported() },
       { ...topic(trNoop("Developer tools"), "catalog-versions", trNoop("Compare extensions")), visible: () => packages.supported() },
@@ -135,10 +134,7 @@ export const SECTIONS: readonly Section[] = [
   { group: agents, id: "agents", label: trNoop("Agents"), icon: "sparkles", component: AgentsSection, topics: [
     topic("Qwen Code"), topic("Google Antigravity", undefined, "agy"), topic("Hermes Agent"),
   ] },
-  { group: agents, id: "teams", label: trNoop("Agent Teams"), icon: "users", component: TeamsSection, topics: [
-    topic(trNoop("Agent Teams (preview)")),
-  ] },
-  ...workspacePages.map(item => ({ group: agents, ...item.settings })),
+  ...workspaceSettings.map(settings => ({ group: agents, ...settings })),
   { group: agents, id: "claude-gateway", label: trNoop("Claude Code backend"), icon: "plug", component: ClaudeGatewaySection, topics: [
     topic(trNoop("Enable OmniRoute test sessions")), topic(trNoop("Exact Codex model ID")), topic(trNoop("Loopback port")),
   ] },

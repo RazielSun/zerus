@@ -3,6 +3,10 @@ import { withoutCode } from "../../../store/sentences";
 import { tr, trNoop } from "../../../i18n";
 import { teams } from "../../../store/teams";
 import { Group, Row, SectionHead, Switch } from "./ui";
+import { AGENT_TEAMS_ID, featureContract, featureSupported } from "../../../extensions/registry";
+import { featureDetails } from "../../../extensions/featureDetails";
+import { ExtensionCard } from "./ExtensionCard";
+import { BuiltinVersions } from "./PackageCompatibility";
 import { Icon } from "../../lib/icons";
 
 // Settings > Agent Teams (preview): one row. Its state comes from the
@@ -47,19 +51,22 @@ function PreviewOffDialog(props: { onCancel: () => void; onConfirm: () => void }
   );
 }
 
-export function TeamsSection() {
+export const teamsPreviewState = () => previewState(teams.available(), teams.off());
+
+// Both entry points use the same local-only native preview control.
+function previewControl() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [uncertain, setUncertain] = createSignal("");
   const [confirming, setConfirming] = createSignal(false);
-  const state = () => previewState(teams.available(), teams.off());
+  const state = teamsPreviewState;
   /** Whether turning off needs the confirmation: unless the first page is the
    * whole list and shows no live team. */
   const mayHaveLive = () => {
     const list = teams.list();
     return !list || !!list.next || list.truncated || list.teams.some((team) => LIVE.has(team.status));
   };
-  const disabled = () => busy() || state() === "unavailable" || state() === "unknown";
+  const disabled = () => !featureSupported(AGENT_TEAMS_ID) || busy() || !!uncertain() || state() === "unavailable" || state() === "unknown";
   const apply = async (on: boolean) => {
     setBusy(true); setError(""); setUncertain("");
     try {
@@ -73,15 +80,9 @@ export function TeamsSection() {
     if (!on && mayHaveLive()) { setConfirming(true); return; }
     void apply(on);
   };
-  return (
-    <>
-      <SectionHead title={trNoop("Agent Teams")} />
-      <Group>
-        <Row label={trNoop("Agent Teams (preview)")} for="set-teams-preview" disabled={disabled()}
-          hint={trNoop("Applies to this computer. Nothing runs until a team is created.")}>
-          <Switch id="set-teams-preview" checked={state() === "on"} disabled={disabled()}
-            label={trNoop("Agent Teams (preview)")} onChange={change} />
-        </Row>
+  const control = <Switch id="set-teams-preview" checked={state() === "on"} disabled={disabled()}
+    label={trNoop("Agent Teams (preview)")} onChange={change} />;
+  const feedback = <>
         <Show when={state() === "unavailable"}>
           <p class="set-group-hint" role="note" data-teams-unavailable>{teams.readFailureFor("list")?.message ?? tr("hgs is unavailable on this computer, so the preview cannot be changed.")}</p>
           <button type="button" class="btn small" disabled={busy()} onClick={() => void teams.recheck()}>{tr("Read again")}</button>
@@ -101,10 +102,40 @@ export function TeamsSection() {
             <button type="button" class="btn small" disabled={busy()} onClick={() => { setUncertain(""); void teams.recheck(); }}>{tr("Read the state again")}</button>
           </p>
         </Show>
-      </Group>
       <Show when={confirming()}>
         <PreviewOffDialog onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); void apply(false); }} />
       </Show>
-    </>
-  );
+  </>;
+  return { state, disabled, control, feedback };
+}
+
+export function TeamsSection() {
+  const preview = previewControl();
+  return <>
+    <SectionHead title={trNoop("Agent Teams")} />
+    <Group>
+      <Row label={trNoop("Agent Teams (preview)")} for="set-teams-preview" disabled={preview.disabled()}
+        hint={trNoop("Applies to this computer. Nothing runs until a team is created.")}>
+        {preview.control}
+      </Row>
+      {preview.feedback}
+    </Group>
+  </>;
+}
+
+export function AgentTeamsCard(props: { expanded: boolean; select(id?: string): void }) {
+  const id = AGENT_TEAMS_ID;
+  const preview = previewControl();
+  const active = () => preview.state() === "on";
+  const available = () => featureSupported(id) && (active() || preview.state() === "off");
+  return <ExtensionCard kind="feature" id={id} title={tr("Agent Teams")}
+    location={tr("Teams")} icon={<Icon name="users" size={17} />} summary={tr("Plan work, assign tasks and review results with a team of agents on this computer.")}
+    status={!available() ? tr("Unavailable") : active() ? tr("Enabled") : tr("Disabled")}
+    tone={!available() ? "neutral" : active() ? "active" : "muted"}
+    expanded={props.expanded} onExpand={open => props.select(open ? id : undefined)}
+    control={preview.control} footer={preview.feedback}>
+    <p>{featureDetails(id).requirement}</p>
+    <p>{tr("Agent Teams (preview)")} / {tr("Applies to this computer. Nothing runs until a team is created.")}</p>
+    <BuiltinVersions contracts={[featureContract(id)]} />
+  </ExtensionCard>;
 }

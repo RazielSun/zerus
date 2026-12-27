@@ -11,6 +11,7 @@ mod fleet;
 mod incidents;
 mod index;
 mod plan;
+mod propose;
 mod publish;
 
 #[path = "../crates/extension-contract/src/tools/author.rs"]
@@ -27,7 +28,9 @@ mod schema;
 const HELP: &str = "hgs guide extension                                  author workflow for agents
 hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams)
 hgs extension plan FILE --next-node N                preview a portable Teams phase draft
+hgs extension propose --describe                     preview a Teams decision against pinned evidence
 hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
+hgs extension wasm --help                            package, install and run local Wasm metrics
 hgs extension dev FILE                               preview synthetic results locally
 hgs extension validate FILE                          check APIs, grants and package digest
 hgs extension submit FILE [--previous FILE]          prepare a local catalog proposal on stdout
@@ -59,6 +62,28 @@ hgs extension installed                              show local packages and sto
 hgs extension install|update|enable|disable ...       apply one exact desktop change
 Exit codes: 0 success, 1 rejected or I/O error, 2 usage, 3 newer slot API required.";
 
+// Shared by local package and workflow tools, including platforms without Wasm.
+fn package_identity(id: &str) -> delivery::Result<()> {
+    let label = |s: &str| {
+        (1..=40).contains(&s.len())
+            && s.as_bytes()[0].is_ascii_lowercase()
+            && !s.ends_with('-')
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    };
+    if id.len() > zerus_extension_contract::MAX_ID_BYTES
+        || !id.contains('.')
+        || !id.split('.').all(label)
+        || matches!(id.split('.').next(), Some("studio" | "zerus" | "review"))
+    {
+        return Err(delivery::issue(
+            "id",
+            "Use an unreserved package ID such as ember.progress.",
+        ));
+    }
+    Ok(())
+}
+
 fn deliver(args: &[OsString]) -> delivery::Result<String> {
     let [cmd, rest @ ..] = args else {
         return Err(delivery::usage());
@@ -75,8 +100,14 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     if cmd == "plan" {
         return plan::run(rest);
     }
+    if cmd == "propose" {
+        return propose::run(rest);
+    }
     if cmd == "run" {
         return executable::run(rest);
+    }
+    if cmd == "wasm" {
+        return executable::packages(rest);
     }
     if matches!(rest, [flag] if flag=="--help" || flag=="-h") {
         return Ok(include_str!("agent_guide/extension-delivery.md")
@@ -103,7 +134,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         Some(
             "digest"
                 | "plan"
+                | "propose"
                 | "run"
+                | "wasm"
                 | "index"
                 | "fleet"
                 | "sign"

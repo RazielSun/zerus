@@ -1,0 +1,29 @@
+@layer components {
+  .wasm-metrics, .wm-review { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .wasm-metrics article {
+    padding: 16px;
+    margin-block: 14px;
+    border: 1px solid var(--z-color-card-border);
+    border-radius: var(--z-radius-lg);
+  }
+  .wasm-metrics :is(header, form) { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .wasm-metrics header { justify-content: space-between; }
+  .wasm-metrics form { align-items: flex-end; margin-block: 12px; }
+  .wasm-metrics label { display: grid; gap: 6px; min-width: 0; }
+  .wasm-metrics input[type=text] {
+    background: transparent;
+    color: inherit;
+    border-radius: 7px;
+    border: 1px solid var(--z-color-border);
+    padding: 7px;
+    width: 9em;
+    max-width: 100%;
+    font: inherit;
+  }
+  .wasm-metrics :is(output, small) { width: 100%; }
+  .wasm-metrics output { color: var(--z-color-accent); font-weight: 600; }
+  :is(.wasm-metrics, .wm-review) summary { cursor: pointer; margin-block: 12px; }
+  :is(.wasm-metrics, .wm-review) code { user-select: text; overflow-wrap: anywhere; white-space: normal; }
+  .wasm-metrics button { min-height: 34px; }
+  @media (pointer: coarse) { .wasm-metrics button { min-height: 44px; } }
+}

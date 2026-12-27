@@ -20,7 +20,9 @@ const slotVersions = {
   "teams.phase": { major: 1, minor: 0 },
 } as const satisfies Record<string, ApiVersion>;
 type Slot = keyof typeof slotVersions;
-type Registration = { slot: Slot; required: ApiVersion; label: string; hint: string };
+type Registration = { activation?: "native"; slot: Slot; required: ApiVersion; label: string; hint: string };
+
+export const AGENT_TEAMS_ID = "workspace.agent-teams";
 
 // Only trusted, built-in client contributions. Keep the metadata inert so
 // Settings and search never import a report, parser or worker to list it.
@@ -133,6 +135,13 @@ export const extensions = {
     label: trNoop("Image previews in Task View"),
     hint: trNoop("Load thumbnails automatically when viewing a task. You can always open an attachment yourself."),
   },
+  [AGENT_TEAMS_ID]: {
+    slot: "workspace.page",
+    activation: "native",
+    required: { major: 1, minor: 0 },
+    label: trNoop("Agent Teams"),
+    hint: trNoop("Plan work, assign tasks and review results with a team of agents on this computer."),
+  },
   "teams.observed-timing": {
     slot: "teams.phase",
     required: { major: 1, minor: 0 },
@@ -161,15 +170,25 @@ export function acceptsRegistration({ slot, required }: { slot: string; required
 const admitted = new Set(extensionIds.filter(id => acceptsRegistration(extensions[id])));
 export const featureSupported = (id: ExtensionId) => admitted.has(id);
 
+// A native service owns its state. Presentation profiles, the generic
+// preference writer and a window's diagnostics pause cannot operate it.
+export type NativeExtensionId = {
+  [K in ExtensionId]: (typeof extensions)[K] extends { activation: "native" } ? K : never
+}[ExtensionId];
+export type PreferenceExtensionId = Exclude<ExtensionId, NativeExtensionId>;
+export const isPreferenceExtension = (id: ExtensionId): id is PreferenceExtensionId =>
+  (extensions[id] as Registration).activation !== "native";
+export const preferenceIds = extensionIds.filter(isPreferenceExtension);
+
 // Shared presentation profiles must never start a connection on another device.
-export type ProfileExtensionId = Exclude<ExtensionId, ExtensionFor<"messaging.adapter">>;
-export const profileExtensionIds = extensionIds.filter((id): id is ProfileExtensionId =>
+export type ProfileExtensionId = Exclude<PreferenceExtensionId, ExtensionFor<"messaging.adapter">>;
+export const profileExtensionIds = preferenceIds.filter((id): id is ProfileExtensionId =>
   extensions[id].slot !== "messaging.adapter");
 
 // Wait for the device's preferences before mounting default-on features.
 // In particular, a disabled report must not briefly start a worker at boot.
 export const extensionsReady = () => settingsLoaded();
-export const extensionConfigured = (id: ExtensionId) => featureSupported(id) && settingsAvailable() && flag(`extensions/${id}`);
+export const extensionConfigured = (id: ExtensionId) => featureSupported(id) && isPreferenceExtension(id) && settingsAvailable() && flag(`extensions/${id}`);
 export const extensionEnabled = (id: ExtensionId) => !extensionsPaused() && extensionConfigured(id);
 export const setExtensionEnabled = (id: ExtensionId, enabled: boolean) =>
-  featureSupported(id) && settingsAvailable() ? setSetting(`extensions/${id}`, enabled) : Promise.resolve(false);
+  featureSupported(id) && isPreferenceExtension(id) && settingsAvailable() ? setSetting(`extensions/${id}`, enabled) : Promise.resolve(false);

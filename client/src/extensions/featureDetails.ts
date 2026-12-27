@@ -42,6 +42,8 @@ export function featureDetails(id: ExtensionId): Details {
       return { location: tr("Composer"), requirement: tr("Voice recording needs microphone access, and video support varies by device.") };
     case "tasks.image-previews":
       return { location: tr("Task View"), requirement: tr("The task needs an image attachment that Zerus can preview.") };
+    case "workspace.agent-teams":
+      return { location: tr("Teams"), requirement: tr("The Teams and Waiting for you pages, the lead’s Team tab and task routing share this switch. Turning it off stops serving teams on this computer and keeps their data.") };
     case "teams.observed-timing":
       return { location: tr("Teams"), requirement: tr("Open a team phase with Agent Teams (preview) enabled.") };
   }

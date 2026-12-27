@@ -1,5 +1,5 @@
-//! Offline, single-use grants. No manifest, catalog, live session or setting
-//! can request an invocation. Only the worker loads the interpreter.
+//! Offline, single-use grants. A stored package still requires an explicit
+//! invocation with its current pin. Only the worker loads the interpreter.
 use super::delivery::{issue, Result};
 use serde_json::json;
 use std::ffi::OsString;
@@ -7,12 +7,15 @@ use std::ffi::OsString;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod host;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod package;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod worker;
 
 const HELP: &str =
     "hgs extension run FILE --sha256 HEX --grant teams.progress/1 --accepted N --remaining N
 hgs extension run FILE --sha256 HEX --grant activity.tool-outcomes/1 --finished N --failed N
 hgs extension run --describe
+hgs extension wasm --help     for packaged metrics
 
 Linux (x86-64 or arm64) and macOS. Review the binary and pin its lowercase SHA-256.
 Supply two disjoint counts (sum up to 65535). For one team phase exclude
@@ -31,26 +34,88 @@ const SUPPORTED: bool = cfg!(any(
 const EXPORT: &str = "summarize_v1";
 const TEAM: &str = "teams.progress/1";
 const TOOLS: &str = "activity.tool-outcomes/1";
+const METRICS: &str = "zerus-wasm-metric";
+const MAX_PACKAGE: usize = 8 * 1024;
+const MAX_INSTALLED: usize = 32;
+const PACKAGE_HELP: &str = "hgs extension wasm --describe
+hgs extension wasm pack ID VERSION FILE --sha256 HEX --grant GRANT
+hgs extension wasm check FILE
+hgs extension wasm list
+hgs extension wasm install FILE ID --digest HEX --revision N
+hgs extension wasm update FILE ID --digest HEX --revision N --current OLD
+hgs extension wasm enable|disable|remove ID --digest HEX --revision N
+hgs extension wasm run ID --digest HEX --grant teams.progress/1 --accepted N --remaining N
+hgs extension wasm run ID --digest HEX --grant activity.tool-outcomes/1 --finished N --failed N
+
+Linux (x86-64 or arm64) and macOS. Pack reads a reviewed raw Wasm file.
+Use - for package JSON from stdin. Check returns the canonical package digest.
+Compare it with a trusted pin. Use the store revision from list. Review any
+changed grant. Install and update leave the metric disabled. Each run takes
+two explicit counts. Packages have no automatic reads or background actions.";
+
+fn grants() -> serde_json::Value {
+    json!([
+        {"id":TEAM,"flags":["--accepted","--remaining"],"scope":"one team phase, excluding cancellations"},
+        {"id":TOOLS,"flags":["--finished","--failed"],"scope":"one session's disjoint tool outcomes"}
+    ])
+}
+
+pub(super) fn packages(args: &[OsString]) -> Result<String> {
+    match args {
+        [flag] if flag == "--help" || flag == "-h" => Ok(PACKAGE_HELP.to_owned()),
+        [flag] if flag == "--describe" => Ok(json!({
+            "apiVersion":1, "kind":METRICS, "supported":SUPPORTED,
+            "offline":true, "automaticReads":false, "automaticRuns":false,
+            "installEnabled":false, "updateEnabled":false,
+            "maxInstalled":MAX_INSTALLED, "maxPackageBytes":MAX_PACKAGE,
+            "package":{"schema":1,"kind":METRICS,
+                "fields":["schema","kind","id","version","grant","sha256","wasm"],
+                "id":"publisher.name, lowercase extension ID, excluding studio, zerus and review",
+                "version":"three canonical decimal u32 components, higher on update",
+                "sha256":"lowercase SHA-256 of raw module bytes",
+                "wasm":"padded standard base64, no whitespace",
+                "digest":"lowercase SHA-256 of compact JSON in fields order without a final newline"},
+            "module":{"describe":["hgs","extension","run","--describe"],"maxBytes":MAX_BYTES},
+            "grants":grants(), "maxTotal":u16::MAX,
+            "commands":{
+                "pack":["ID","VERSION","FILE","--sha256","HEX","--grant","GRANT"],
+                "check":["FILE"],"list":[],
+                "install":["FILE","ID","--digest","HEX","--revision","N"],
+                "update":["FILE","ID","--digest","HEX","--revision","N","--current","OLD"],
+                "enable":["ID","--digest","HEX","--revision","N"],
+                "disable":["ID","--digest","HEX","--revision","N"],
+                "remove":["ID","--digest","HEX","--revision","N"],
+                "run":["ID","--digest","HEX","--grant","GRANT","FIRST_FLAG","N","SECOND_FLAG","N"]
+            },
+            "usage":PACKAGE_HELP
+        }).to_string()),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        _ if SUPPORTED => package::dispatch(args),
+        _ => Err(issue("unsupported", "Use Linux (x86-64 or arm64) or macOS.")),
+    }
+}
 
 pub(super) fn run(args: &[OsString]) -> Result<String> {
     match args {
         [flag] if flag == "--help" || flag == "-h" => Ok(HELP.to_owned()),
         [flag] if flag == "--describe" => Ok(json!({
-            "apiVersion":1, "kind":"zerus-wasm-metric",
+            "apiVersion":1, "kind":METRICS,
             "supported":SUPPORTED,
+            "localPackages":{"describe":["hgs","extension","wasm","--describe"]},
             "automaticReads":false, "installable":false, "imports":[],
             "module":{"format":"wasm", "maxBytes":MAX_BYTES, "sha256Required":true,
                 "export":EXPORT, "parameters":["i32","i32"], "result":"i32"},
-            "grants":[
-                {"id":TEAM,"flags":["--accepted","--remaining"],"scope":"one team phase, excluding cancellations"},
-                {"id":TOOLS,"flags":["--finished","--failed"],"scope":"one session's disjoint tool outcomes"}
-            ],
+            "grants":grants(),
             "maxTotal":u16::MAX, "emptyResult":-1, "basisPoints":[0,10000],
             "usage":HELP
-        }).to_string()),
+        })
+        .to_string()),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         _ if SUPPORTED => host::run(args),
-        _ => Err(issue("unsupported", "Use Linux (x86-64 or arm64) or macOS.")),
+        _ => Err(issue(
+            "unsupported",
+            "Use Linux (x86-64 or arm64) or macOS.",
+        )),
     }
 }
 

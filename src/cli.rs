@@ -1,6 +1,7 @@
 //! Public hgs CLI. tmux remains the terminal supervisor; durable agent identity belongs to state.
 use crate::{
     config::{self, Config},
+    desktop::team_extension,
     platform::{self, TabGuard},
     state::{
         self,
@@ -1620,10 +1621,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
         "task" => crate::tasks::dispatch(&config, args, dry),
-        "team" if (guarded || explicit_client) && crate::teams::mutation(args) => {
+        team_extension::COMMAND
+            if (guarded || explicit_client) && team_extension::mutation(args) =>
+        {
             Err(local_team_writer())
         }
-        "team" => crate::teams::dispatch(&config, args, dry),
+        team_extension::COMMAND => team_extension::dispatch(&config, args, dry),
         "preview" if (guarded || explicit_client) && crate::agy_preview::mutation(args) => {
             Err(local_preview_writer())
         }
@@ -2425,7 +2428,12 @@ fn remote(
 /// Commands that act the same for an agent and the person (answer,
 /// interrupt, terminal input, `wait` with its ticket), or that refuse an
 /// unknown caller there (`parent`, `wait begin`), still forward.
-pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "preview", "question-routing"];
+pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &[
+    "task",
+    team_extension::COMMAND,
+    "preview",
+    "question-routing",
+];
 
 /// The command a forwarded call runs: past `--expect-machine ID [--client
 /// C]` and the private `__state` entry.
@@ -2625,9 +2633,9 @@ fn remote_via(
     {
         return Err(Error::new(1, "Activity summaries are local only"));
     }
-    if routed_words(command, args)
-        .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
-    {
+    if routed_words(command, args).is_some_and(|(verb, words)| {
+        verb == team_extension::COMMAND && team_extension::mutation(words)
+    }) {
         return Err(local_team_writer());
     }
     if routed_words(command, args)

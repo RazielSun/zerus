@@ -16,8 +16,10 @@ fn sdk() -> Value {
         "apiVersion":1,"offline":true,"writesFiles":false,
         "starters":["overview","background","inspector","teams"],"defaultStarter":"overview",
         "teamPlan":{"api":"teams.plan/1","describe":["hgs","extension","plan","--describe"],"writes":false},
+        "teamProposal":{"api":"teams.proposal/1","describe":["hgs","extension","propose","--describe"],"writes":false,"requiresReview":true},
         "executableMetrics":{
             "describe":["hgs","extension","run","--describe"],
+            "localPackages":["hgs","extension","wasm","--describe"],
             "offline":true,"automaticReads":false,
             "availability":"Check supported in the run description before using a local module."
         },

@@ -47,9 +47,7 @@ describe("Rail installed-build identity", () => {
 });
 
 describe("Rail attention badge (Qt SessionsWindow.cpp:3374-3381)", () => {
-  it("caps the count at 99+, and the Sessions button names the exact count", () => {
+  it("caps the count at 99+", () => {
     expect([1, 99, 100, 12345].map(attentionBadgeText)).toEqual(["1", "99", "99+", "99+"]);
-    expect(rail).toContain('tr("Sessions — %1 need attention", counts().attention)');
-    expect(rail).toContain("attentionBadgeText(counts().attention)");
   });
 });

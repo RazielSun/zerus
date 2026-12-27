@@ -20,7 +20,7 @@ it("admits every shipped registration without reading preferences or importing i
     "session.goal" | "session.plan" | "session.claude-loops" | "session.usage-breakdown"
   >();
   expectTypeOf<ExtensionFor<"messaging.adapter">>().toEqualTypeOf<"messaging.telegram">();
-  expect(extensionIds).toHaveLength(19);
+  expect(extensionIds).toHaveLength(20);
   const slots = new Set<string>();
   for (const id of extensionIds) {
     const contract = featureContract(id);
@@ -68,4 +68,14 @@ it("isolates an incompatible registration from both reads and writes and never r
   expect(await registry.setExtensionEnabled(accepted, false)).toBe(true);
   expect(preferences.setSetting).toHaveBeenCalledWith("extensions/" + accepted, false);
   expect(check).toHaveBeenCalledTimes(registry.extensionIds.length);
+});
+
+it("never maps a native service to a preference or a profile switch", async () => {
+  const api = await import("./registry");
+  expect(api.profileExtensionIds).not.toContain(api.AGENT_TEAMS_ID);
+  expect(api.preferenceIds).not.toContain(api.AGENT_TEAMS_ID);
+  expect(await api.setExtensionEnabled(api.AGENT_TEAMS_ID, true)).toBe(false);
+  expect(api.extensionConfigured(api.AGENT_TEAMS_ID)).toBe(false);
+  expect(preferences.setSetting).not.toHaveBeenCalled();
+  expect(preferences.flag).not.toHaveBeenCalled();
 });

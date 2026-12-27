@@ -2,7 +2,7 @@ import { TaskSessionSelect, taskCandidate, taskSessionKey } from "./TaskSessionS
 import type { Session } from "../sessions/types";
 import { TaskAttachments } from "./TaskAttachments";
 import { TaskReviewChoice } from "./TaskReviewChoice";
-import { taskTeamChoices } from "../teams/task-choices";
+import { agentTeamForm } from "../../extensions/agentTeamAccess";
 import { TextInput, TextArea } from "../lib/TextField";
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { createCard, newCard } from "../../store/taskForms";
@@ -13,7 +13,6 @@ import { Icon } from "../lib/icons";
 import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
 import { roleLabel, TeamChip } from "../teams/TeamChips";
-import { teams } from "../../store/teams";
 import { flag, setSetting } from "../../store/settings";
 import { notify } from "../../store/actions";
 import { teamTaskCreation, setTeamTaskCreation, type TeamTaskSource } from "../../store/taskCreation";
@@ -56,15 +55,7 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
   };
   const [backlog, setBacklog] = createSignal(props.backlog);
   createEffect(on(() => [props.project, props.backlog] as const, () => setBacklog(props.backlog)));
-  /** The project's teams on the list's first page, while the preview is on: the card can join one's queue. */
-  const teamChoices = createMemo(() => {
-    const rows = teams.list()?.teams ?? [], current = pageTeam()?.bar ?? teams.team?.()?.bar;
-    // The open board may be beyond the bounded list page or chooser limit.
-    const listed = current && rows.find((row) => row.id === current.id);
-    const preferred = current && current.project === props.project
-      ? listed && listed.revision > current.revision ? listed : { ...current, home: listed?.home || current.home || "" } : undefined;
-    return taskTeamChoices(teams.available(), preferred ? [preferred, ...rows.filter((row) => row.id !== preferred.id)] : rows, props.project);
-  });
+  const teamChoices = createMemo(() => agentTeamForm.choices(props.project, pageTeam()));
   createEffect(on(() => [props.project, props.accessible] as const, ([project, accessible]) => { setCreating(false); newCard.follow(project && accessible ? { project, task: "", mode: "new_card" } : undefined); }));
   onCleanup(() => newCard.follow());
   const view = () => newCard.view()?.project === props.project ? newCard.view() : undefined;
@@ -74,12 +65,12 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
   // A choice belongs to the form's project and to a new card: another project,
   // lost access, Teams going off or a reserved card clear it.
   // Compared by value: an edit of the title is a new view of the same card and keeps the choice.
-  const binding = createMemo(() => JSON.stringify([props.project ?? "", props.accessible, teams.available() ?? null, view()?.handle ?? null, !!view()?.recovery]));
+  const binding = createMemo(() => JSON.stringify([props.project ?? "", props.accessible, agentTeamForm.available(), view()?.handle ?? null, !!view()?.recovery]));
   createEffect(on(binding, () => { setTeam(""); setPageTeam(undefined); setRefusal(""); }, { defer: true }));
   createEffect(() => {
     const request = teamTaskCreation();
     if (!request) return;
-    if (request.project !== props.project || !props.accessible) { setTeamTaskCreation(undefined); return; }
+    if (request.project !== props.project || !props.accessible || !agentTeamForm.available()) { setTeamTaskCreation(undefined); return; }
     // Opening may still expose the old handle while its draft save settles.
     // Apply the choice only after the active handle's binding has settled;
     // recovery retains its original team.
@@ -102,11 +93,7 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
     setTeamTaskCreation(undefined);
   });
   /** Routing comes from this team's open workspace or its one-form handoff. */
-  const routing = createMemo(() => {
-    const chosen = team(), open = teams.team?.(), fromPage = pageTeam();
-    const source = open?.bar.id === chosen ? open : fromPage?.bar.id === chosen ? fromPage : undefined;
-    return source?.routing_pipelines?.length ? source.routing_pipelines : undefined;
-  });
+  const routing = createMemo(() => agentTeamForm.routes(team(), pageTeam()));
   const roles = createMemo(() => [...new Set((routing() ?? []).map((choice) => choice.role))]);
   const pipelines = createMemo(() => (routing() ?? []).filter((choice) => choice.role === role()));
   /** A reserved card keeps the destination it was reserved with. */
@@ -300,8 +287,8 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
       <Show when={created().awaitingSend}>
         <button type="button" class="btn small" onClick={() => openTask(created().project, created().task)}>{tr("Open task")}</button>
       </Show>
-      <button type="button" class="btn small" disabled={!recovery.row() || recovery.sending() || (created().awaitingSend && !teams.available())} aria-busy={!recovery.row() || recovery.sending() ? "true" : undefined}
-        title={!recovery.row() ? tr("Reading the task…") : undefined} onClick={() => void recovery.send()}>{tr("Send to team")}</button>{" "}
+      <button type="button" class="btn small" disabled={!recovery.row() || recovery.sending() || !agentTeamForm.available()} aria-busy={!recovery.row() || recovery.sending() ? "true" : undefined}
+        title={!recovery.row() ? tr("Reading the task…") : undefined} onClick={() => { if (agentTeamForm.available()) void recovery.send(); }}>{tr("Send to team")}</button>{" "}
       <button type="button" class="btn small" onClick={() => recovery.dismiss()}>{tr("Dismiss")}</button>
     </div>}</Show></>;
 }
