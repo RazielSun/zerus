@@ -4,10 +4,11 @@ import { telegram } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
 import { automaticFor, createChatView } from "../../../store/externalChat";
 import { grouping, headerOf } from "../../../store/organization";
+import { AnchoredTooltip } from "../../lib/AnchoredTooltip";
 import { Dropdown } from "../../lib/Dropdown";
 import { Icon } from "../../lib/icons";
 import { TextInput } from "../../lib/TextField";
-import { Actions, Group, Row, Switch as Toggle } from "./ui";
+import { Actions, Group, Row } from "./ui";
 import "../../styles/telegram.css";
 
 export function TelegramForm() {
@@ -161,28 +162,35 @@ function PairGroup(props: { chat: Chat }) {
 
 function AutoExport(props: { chat: Chat; forum: ChatForum; project: string | null; onChange?: () => void }) {
   const id = createUniqueId();
-  const shared = () => props.project === null;
-  const name = () => shared() ? tr("All projects") : projectName(props.project!);
-  const exception = () => !shared() && props.forum.project === null;
-  const disabled = () => props.chat.busy() || (!shared() && !headerOf(props.project!)?.accessible);
-  return <div class="tg-auto">
-    <Row for={id} label={exception() ? <bdi>{name()}</bdi> : tr("Automatically export new sessions")}
-      hint={shared() ? tr("Default for projects using this group. Project exceptions take priority.") : undefined}>
-      <Show when={exception() && Object.hasOwn(props.forum.overrides ?? {}, props.project!)}>
-        <button class="btn ghost" aria-label={tr("Use default for %1", name())} disabled={props.chat.busy()}
-          onClick={() => props.chat.run({ op: "inherit_automatic", key: props.forum.key, project: props.project! })}>
-          {tr("Use default")}
-        </button>
-      </Show>
-      <Toggle id={id} label={shared() ? tr("Automatically export new sessions to %1 by default", props.forum.title)
-        : tr("Automatically export new sessions for %1", name())}
-        checked={shared() ? !!props.forum.automatic : automaticFor(props.forum, props.project!)}
-        disabled={disabled()} onChange={enabled => {
-          void props.chat.run({ op: "automatic", key: props.forum.key, project: props.project, enabled });
-          props.onChange?.();
-        }} />
-    </Row>
-  </div>;
+  const [shown, show] = createSignal(false);
+  let control!: HTMLButtonElement;
+  const checked = () => props.project === null ? !!props.forum.automatic : automaticFor(props.forum, props.project);
+  const label = () => props.project === null ? tr("Default auto-export for %1", props.forum.title)
+    : tr("Auto-export for %1", projectName(props.project));
+  const hint = () => props.project === null
+    ? tr("Export new sessions started on this computer to “%1” by default. Project settings take priority.", props.forum.title)
+    : tr("Export new sessions started on this computer in “%1” to “%2”. Existing sessions stay unchanged.", projectName(props.project), props.forum.title);
+  return <>
+    <button ref={control} id={id} type="button" class="tg-auto" role="switch" aria-checked={checked()}
+      aria-label={label()} aria-describedby={shown() ? id + "-hint" : undefined}
+      disabled={props.chat.busy() || (props.project !== null && !headerOf(props.project)?.accessible)}
+      onMouseEnter={() => show(true)} onMouseLeave={() => show(false)}
+      onFocus={() => show(true)} onBlur={() => show(false)}
+      onKeyDown={e => {
+        if (e.key === "Escape" && shown()) { e.stopPropagation(); e.preventDefault(); show(false); }
+      }}
+      onClick={() => {
+        show(false);
+        void props.chat.run({ op: "automatic", key: props.forum.key, project: props.project, enabled: !checked() });
+        props.onChange?.();
+      }}>
+      {tr("Auto-export")}
+      <span class="switch" classList={{ on: checked() }} aria-hidden="true" />
+    </button>
+    <Show when={shown()}>
+      <AnchoredTooltip id={id + "-hint"} anchor={control} dismiss={() => show(false)}>{hint()}</AnchoredTooltip>
+    </Show>
+  </>;
 }
 
 function Exceptions(props: { chat: Chat; forum: ChatForum; projects: ChatForum[] }) {
@@ -195,8 +203,20 @@ function Exceptions(props: { chat: Chat; forum: ChatForum; projects: ChatForum[]
     return grouping().headers.filter(h => h.accessible && !excluded.has(h.id));
   });
   const close = () => { setSelected(""); setAdding(false); };
+  function Exception(row: { project: string; draft?: boolean }) {
+    return <div class="tg-destination tg-exception">
+      <bdi>{projectName(row.project)}</bdi>
+      <AutoExport chat={props.chat} forum={props.forum} project={row.project} onChange={row.draft ? close : undefined} />
+      <Show when={!row.draft}>
+        <button class="btn ghost" aria-label={tr("Use default for %1", projectName(row.project))} disabled={props.chat.busy()}
+          onClick={() => props.chat.run({ op: "inherit_automatic", key: props.forum.key, project: row.project })}>
+          {tr("Use default")}
+        </button>
+      </Show>
+    </div>;
+  }
   return <>
-    <For each={ids()}>{id => <AutoExport chat={props.chat} forum={props.forum} project={id} />}</For>
+    <For each={ids()}>{id => <Exception project={id} />}</For>
     <Show when={available().length}>
       <Show when={adding()} fallback={
         <button class="btn ghost" disabled={props.chat.busy()} onClick={() => setAdding(true)}>
@@ -211,7 +231,7 @@ function Exceptions(props: { chat: Chat; forum: ChatForum; projects: ChatForum[]
           <button class="btn ghost" onClick={close}>{tr("Cancel")}</button>
         </div>
         <Show when={available().some(h => h.id === selected())}>
-          <AutoExport chat={props.chat} forum={props.forum} project={selected()} onChange={close} />
+          <Exception project={selected()} draft />
         </Show>
       </Show>
     </Show>
@@ -241,11 +261,12 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
     const name = () => row.forum.project ? projectName(row.forum.project) : tr("All projects");
     const inherits = () => row.forum.project ? shared() : undefined;
     return <div class="tg-saved">
-      <div class="tg-line">
+      <div class="tg-destination">
         <div class="tg-route">
           <bdi>{name()}</bdi><Icon name="arrow-right" /><strong><bdi>{row.forum.title}</bdi></strong>
         </div>
         <Show when={removing() !== row.forum.key}>
+          <AutoExport chat={props.chat} forum={row.forum} project={row.forum.project} />
           <div class="tg-buttons">
             <Show when={!row.forum.project || headerOf(row.forum.project)?.accessible}>
               <button class="btn" disabled={busy()} aria-label={tr("Change group for %1", name())} onClick={() => choose(row.forum.project)}>
@@ -257,9 +278,8 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
           </div>
         </Show>
       </div>
-      <Show when={removing() !== row.forum.key}>
-        <AutoExport chat={props.chat} forum={row.forum} project={row.forum.project} />
-        <Show when={!row.forum.project}><Exceptions chat={props.chat} forum={row.forum} projects={projects()} /></Show>
+      <Show when={!row.forum.project && removing() !== row.forum.key}>
+        <Exceptions chat={props.chat} forum={row.forum} projects={projects()} />
       </Show>
       <Show when={removing() === row.forum.key}>
         <p role="status">{inherits() ? tr("New exports for this project will go to %1. Existing sessions keep their groups.", shared()!.title)
@@ -334,7 +354,6 @@ function Destinations(props: { chat: Chat; onPick: () => void }) {
       </div>
     }>
       <div class="tg-copy tg-single">
-        <p>{tr("Automatic export applies only to new sessions started on this computer.")}</p>
         <p>{tr("To connect an existing session, open its menu, choose External Chat and select the group.")}</p>
       </div>
     </Show>

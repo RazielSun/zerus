@@ -255,6 +255,10 @@
   .section-title { font-size: var(--fs-md); font-weight: 600; color: var(--z-color-text); }
   .eyebrow { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .5px; color: var(--z-color-dim); font-weight: 600; }
 
+  .anchored-tooltip { position: fixed; z-index: 80; width: min(280px, calc(100vw - 16px)); pointer-events: none; overflow-wrap: anywhere;
+    padding: 8px 10px; font-size: var(--fs-sm); line-height: 1.45; color: var(--z-color-text);
+    background: var(--z-color-raised); border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); box-shadow: var(--z-shadow-popover); }
+
   /* Tooltip (pure CSS, delayed) */
   [data-tip] { position: relative; }
   [data-tip]:hover::after {

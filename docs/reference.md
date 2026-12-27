@@ -2771,8 +2771,9 @@ for just that session. Each session has a single active destination.
 Changing or unlinking a group or moving a session leaves its current
 export in place. Disable it before selecting a different destination.
 
-Each project group has its own **Automatically export new sessions**
-switch. New groups start with it off. Upgrading preserves the previous
+Each project and its Telegram group share a row with an **Auto-export**
+switch. Hover over the switch or focus it with Tab to see which sessions
+it covers. New groups start with it off. Upgrading preserves the previous
 setting for each linked group. Replacing a group keeps its settings.
 
 The shared group's switch applies only to projects using that group.

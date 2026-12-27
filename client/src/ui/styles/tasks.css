@@ -362,9 +362,6 @@
 .tk-manual input:focus-visible { outline-offset: 2px; }
 .tk-manual input:disabled { opacity: .55; cursor: default; }
 .tk-manual .tk-review-info { width: 20px; height: 20px; padding: 0; color: var(--z-color-muted); }
-.tk-review-hint { position: fixed; z-index: 80; width: min(280px, calc(100vw - 16px)); pointer-events: none;
-  padding: 8px 10px; font-size: var(--fs-sm); line-height: 1.45; color: var(--z-color-text);
-  background: var(--z-color-raised); border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); box-shadow: var(--z-shadow-popover); }
 .tk-session-menu { z-index: 80; display: flex; flex-direction: column; min-width: 0; max-width: none; overflow: auto; }
 .tk-choices { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px; }
 .tk-create .tk-team { max-width: 100%; }

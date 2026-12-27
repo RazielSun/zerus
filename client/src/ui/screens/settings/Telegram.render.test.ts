@@ -391,7 +391,29 @@ it("changes one project group without changing the shared default or a sibling",
     const states = () => switches().map(el => el.getAttribute("aria-checked"));
     await vi.waitFor(() => expect(states()).toEqual(["true", "false", "false"]));
     expect(new Set(switches().map(el => el.id)).size).toBe(3);
-    expect(switches()[1].closest(".tg-saved")?.textContent).toContain("Team A");
+    const [shared, first, second] = switches();
+    for (const [control, title] of [[shared, "Workspace"], [first, "Team A"], [second, "Team B"]] as const) {
+      expect(control.textContent).toBe("Auto-export");
+      expect(control.parentElement?.querySelector(".tg-route")?.textContent).toContain(title);
+      expect(control.parentElement?.querySelector(".tg-buttons")).toBeTruthy();
+    }
+    const tip = () => document.querySelector('[role="tooltip"]');
+    expect(tip()).toBeNull();
+    first.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(tip()?.textContent).toContain("“P” to “Team A”");
+    expect(tip()?.textContent).not.toContain("Team B");
+    expect(first.getAttribute("aria-describedby")).toBe(tip()?.id);
+    first.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(tip()).toBeNull();
+    shared.focus();
+    expect(tip()?.textContent).toContain("“Workspace” by default");
+    shared.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(tip()).toBeNull();
+    second.focus();
+    expect(tip()?.textContent).toContain("“Q” to “Team B”");
+    second.blur();
+    expect(tip()).toBeNull();
+    expect(mock).toHaveBeenCalledTimes(1);
     switches()[1].click();
     await vi.waitFor(() => expect(states()).toEqual(["true", "true", "false"]));
     expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "automatic", key: "one", project: "p", enabled: true }, undefined);
@@ -415,11 +437,12 @@ it("opts a project out of the shared group default and lets it inherit again", a
     document.getElementById("telegram-exception")!.click();
     await vi.waitFor(() => expect(button("Design")).toBeTruthy());
     button("Design").click();
-    const toggle = () => document.querySelector<HTMLButtonElement>('[aria-label="Automatically export new sessions for Design"]');
+    const toggle = () => document.querySelector<HTMLButtonElement>('[aria-label="Auto-export for Design"]');
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
     toggle()!.click();
     await vi.waitFor(() => expect(button("Use default")).toBeTruthy());
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(toggle()?.parentElement?.querySelector("bdi")?.textContent).toBe("Design");
     expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "automatic", key: "all", project: "p", enabled: false }, undefined);
     button("Use default").click();
     await vi.waitFor(() => expect(toggle()).toBeNull());
