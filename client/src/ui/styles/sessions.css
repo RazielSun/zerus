@@ -257,8 +257,9 @@
   .external-chat .set-row { grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); }
   .external-chat .set-row > :last-child { justify-self: end; min-width: 0; text-align: end; }
   .external-chat .dlg-foot .btn bdi { min-width: 0; }
-  :is(.project-chat, .sc-chat)[data-scope="project"] { --chat-color: #159762; }
-  .sc-chat[data-scope="session"] { --chat-color: #d58508; }
+  :is(.project-chat, .sc-chat, .chat-badge)[data-scope="global"] { --chat-color: #159762; }
+  :is(.project-chat, .sc-chat, .chat-badge)[data-scope="project"] { --chat-color: #229fdf; }
+  :is(.sc-chat, .chat-badge)[data-scope="session"] { --chat-color: #df840c; }
   .sc-chat svg { display: block; width: 100%; height: 100%; }
   .cc-tile .sc-chat { right: -3px; bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-color-pane); }
   .st-provider .sc-chat { bottom: -3px; width: 12px; height: 12px; box-shadow: 0 0 0 1px var(--z-list-tile-surface); }

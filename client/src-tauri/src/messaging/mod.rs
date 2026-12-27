@@ -245,6 +245,8 @@ struct Progress {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update_override: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     batches: Vec<collect::Batch>,
     #[serde(default)]
@@ -276,8 +278,16 @@ struct Binding {
     progress: Option<Progress>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct UpdateDefaults {
+    enabled: bool,
+    projects: std::collections::BTreeMap<String, bool>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    update_defaults: Option<UpdateDefaults>,
     #[serde(default)]
     collection_delay: collect::Delay,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
@@ -319,6 +329,14 @@ impl Binding {
         Ok(())
     }
 
+    fn stop_updates(&mut self) {
+        self.cursor.stop_updates();
+        if self.progress.as_ref().is_some_and(|p| p.update) {
+            self.progress = None;
+        }
+        self.polled = None;
+    }
+
     fn pause(&mut self) {
         self.paused = true;
         self.inbox.clear();
@@ -327,7 +345,31 @@ impl Binding {
 }
 
 impl Store {
+    fn inherited_updates(&self, project: Option<&str>) -> (bool, bool) {
+        let Some(defaults) = &self.update_defaults else {
+            return (false, false);
+        };
+        match project {
+            Some(id) => match defaults.projects.get(id) {
+                Some(value) => (*value, true),
+                None => (defaults.enabled, false),
+            },
+            // Never guess a project's consent if the session can't be resolved.
+            None => (defaults.enabled && defaults.projects.is_empty(), false),
+        }
+    }
+
     fn recover(&mut self) {
+        // The original per-session box defaulted to off. Preserve only
+        // positive opt-ins, once, before introducing inherited settings.
+        if self.update_defaults.is_none() {
+            for link in &mut self.links {
+                if link.cursor.updates_enabled() {
+                    link.update_override = Some(true);
+                }
+            }
+            self.update_defaults = Some(UpdateDefaults::default());
+        }
         if let Some(since) = self.automatic_since.take() {
             for forum in &mut self.forums {
                 forum.automatic_since = Some(since);
@@ -460,19 +502,24 @@ pub enum Command {
         key: String,
         project: String,
     },
+    UpdateDefaults {
+        key: String,
+        project: Option<String>,
+        enabled: Option<bool>,
+    },
     Export {
         key: String,
         #[serde(default)]
-        updates: bool,
+        updates: Option<bool>,
     },
     Confirm {
         ticket: String,
         #[serde(default)]
-        updates: bool,
+        updates: Option<bool>,
     },
     Updates {
         key: String,
-        enabled: bool,
+        enabled: Option<bool>,
     },
     Cancel {
         ticket: String,
@@ -534,6 +581,14 @@ pub struct View {
     chat: Option<String>,
     binding: Option<String>,
     updates: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_defaults: Option<UpdateDefaults>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trusted_count: Option<usize>,
     cleanup: bool,
     paused: bool,
     missed_notice: Option<String>,
@@ -587,6 +642,10 @@ impl<A: Messenger> Worker<A> {
             };
         if store.cleanup.is_some() && store.account.is_some()
             || store.links.len() > LIMIT
+            || store
+                .update_defaults
+                .as_ref()
+                .is_some_and(|d| d.projects.len() > LIMIT)
             || store.links.iter().map(|l| l.inbox.len()).sum::<usize>() > MAX_INBOX
             || !store.valid_topics()
             || !store.valid_collections()
@@ -652,7 +711,21 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         Ok(())
     }
 
-    fn attach(&mut self, id: Identity, chat: Chat, show_updates: bool) -> Result<()> {
+    fn resolve_updates(&self, id: &Identity, choice: Option<bool>) -> bool {
+        choice.unwrap_or_else(|| {
+            let project = self
+                .store
+                .update_defaults
+                .as_ref()
+                .filter(|d| !d.projects.is_empty())
+                .and_then(|_| self.host.project(id));
+            self.store
+                .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()))
+                .0
+        })
+    }
+
+    fn attach(&mut self, id: Identity, chat: Chat, choice: Option<bool>) -> Result<()> {
         if self.store.links.len() >= LIMIT {
             return Err("Disconnect an external chat before adding another.");
         }
@@ -672,6 +745,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err(LINKED);
         }
         let api = self.api.as_ref().ok_or(LOCKED)?;
+        let show_updates = self.resolve_updates(&id, choice);
         let page = self.host.read(&id, 0, show_updates)?;
         if page.run != id.selection.run {
             return Err(STALE);
@@ -700,29 +774,64 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 input_after = input_after.max(message);
             }
         }
-        self.save_link(id, chat, input_after, page.link_cursor(show_updates))
+        self.save_link(
+            id,
+            chat,
+            input_after,
+            page.link_cursor(show_updates),
+            choice,
+        )
     }
 
-    fn set_updates(&mut self, i: usize, key: &str, enabled: bool) -> Result<()> {
-        let link = &mut self.store.links[i];
+    fn set_updates(&mut self, i: usize, key: &str, choice: Option<bool>) -> Result<()> {
+        let link = &self.store.links[i];
         if link.key != key {
             return Err(STALE);
         }
-        if link.cursor.updates_enabled() == enabled {
-            return Ok(());
-        }
-        if enabled {
-            // Establish the boundary on the session computer. Never reset
-            // the normal Activity cursor or skip a pending answer.
+        let enabled = self.resolve_updates(&link.id, choice);
+        let link = &mut self.store.links[i];
+        if !enabled {
+            link.stop_updates();
+        } else if !link.cursor.updates_enabled() {
             let page = self.host.read(&link.id, link.cursor.seq, true)?;
             page.start_updates(&mut link.cursor);
-        } else {
-            link.cursor.stop_updates();
-            if link.progress.as_ref().is_some_and(|p| p.update) {
-                link.progress = None;
+            link.polled = None;
+        }
+        link.update_override = choice;
+        self.persist()
+    }
+
+    fn set_update_defaults(
+        &mut self,
+        project: Option<String>,
+        enabled: Option<bool>,
+    ) -> Result<()> {
+        let defaults = self.store.update_defaults.get_or_insert_default();
+        match (project, enabled) {
+            (None, Some(value)) => defaults.enabled = value,
+            (Some(id), Some(value)) => {
+                if defaults.projects.len() >= LIMIT && !defaults.projects.contains_key(&id) {
+                    return Err("Reset another project rule before adding one.");
+                }
+                defaults.projects.insert(id, value);
+            }
+            (Some(id), None) => {
+                defaults.projects.remove(&id);
+            }
+            (None, None) => return Err(STALE),
+        }
+        // Revoke immediately, including partially sent progress. Enabling
+        // takes a fresh baseline on the next normal poll, never a blocking
+        // series of remote Activity reads on the settings path.
+        for i in 0..self.store.links.len() {
+            let link = &self.store.links[i];
+            if link.update_override.is_none()
+                && link.cursor.updates_enabled()
+                && !self.resolve_updates(&link.id, None)
+            {
+                self.store.links[i].stop_updates();
             }
         }
-        link.polled = None;
         self.persist()
     }
 
@@ -732,11 +841,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         chat: Chat,
         input_after: i64,
         cursor: Cursor,
+        update_override: Option<bool>,
     ) -> Result<()> {
         self.store
             .inactive_topics
             .retain(|old| old.chat.id != chat.id);
         self.store.links.push(Binding {
+            update_override,
             access: Default::default(),
             batches: Vec::new(),
             key: Uuid::new_v4().to_string(),
@@ -795,7 +906,19 @@ impl<A: Messenger> Worker<A> {
 
     fn view(&self, s: Option<&Selection>) -> View {
         let account = self.store.account.as_ref();
-        let link = s.and_then(|s| self.index(s)).map(|i| &self.store.links[i]);
+        let index = s.and_then(|s| self.index(s));
+        let link = index.map(|i| &self.store.links[i]);
+        let defaults = self.store.update_defaults.as_ref();
+        let project = match link {
+            Some(link) => self.host.project(&link.id),
+            None => s
+                .and_then(|s| self.host.pump.topic_context(&s.computer, &s.run))
+                .map(|(id, name, _)| (id, name)),
+        };
+        let (inherited, custom) = self
+            .store
+            .inherited_updates(project.as_ref().map(|(id, _)| id.as_str()));
+        let update_override = link.and_then(|l| l.update_override);
         let mut v = View {
             collection_delay: self.store.collection_delay,
             access: None,
@@ -819,7 +942,12 @@ impl<A: Messenger> Worker<A> {
             account: account.map(|a| a.key.clone()),
             chat: link.map(|l| l.chat.title.clone()),
             binding: link.map(|l| l.key.clone()),
-            updates: link.is_some_and(|l| l.cursor.updates_enabled()),
+            updates: update_override.unwrap_or(inherited),
+            update_defaults: (s.is_none() && account.is_some())
+                .then(|| defaults.cloned().unwrap_or_default()),
+            update_override,
+            update_project: project.filter(|_| custom).map(|(_, label)| label),
+            trusted_count: index.map(|i| self.store.trusted_count(i)),
             cleanup: self.store.cleanup.is_some(),
             paused: link.is_some_and(|l| l.paused),
             missed_notice: link.and_then(|l| l.missed_notice.clone()),
@@ -914,7 +1042,7 @@ impl<A: Messenger> Worker<A> {
         Ok(())
     }
 
-    fn confirm(&mut self, updates: bool) -> Result<()> {
+    fn confirm(&mut self, updates: Option<bool>) -> Result<()> {
         self.clean_credentials()?;
         match &self.pending.as_ref().ok_or(EXPIRED)?.pairing {
             Pairing::Owner {
@@ -1158,13 +1286,28 @@ impl<A: Messenger> Worker<A> {
                 self.set_automatic(&key, Some(&project), None)?;
             }
             Command::Automatic { .. } | Command::InheritAutomatic { .. } => return Err(STALE),
+            Command::UpdateDefaults {
+                key,
+                project,
+                enabled,
+            } => {
+                if s.is_some() || account.is_none_or(|a| a.key != key) {
+                    return Err(STALE);
+                }
+                if enabled.is_some() {
+                    self.validate_project(project.as_deref())?;
+                }
+                self.set_update_defaults(project, enabled)?;
+            }
             Command::Export { key, updates } => {
                 self.export(s.ok_or(STALE)?, &key, None, updates)?;
             }
             Command::Updates { key, enabled } => {
                 let s = s.ok_or(STALE)?;
                 let i = self.index(s).ok_or(STALE)?;
-                if enabled && self.store.links[i].id.selection.conversation != s.conversation {
+                if enabled != Some(false)
+                    && self.store.links[i].id.selection.conversation != s.conversation
+                {
                     return Err(STALE);
                 }
                 self.set_updates(i, &key, enabled)?;

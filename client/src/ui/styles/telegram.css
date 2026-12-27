@@ -88,3 +88,63 @@
   .tg-access .tg-inherit, .tg-access .tg-pick { padding: 12px; border-radius: var(--z-radius-md); background: var(--z-color-surface); }
   .tg-access .tg-pick { display: grid; gap: 10px; }
 }
+
+@layer components {
+  .chat-badge, .chat-badge svg { display: block; flex: none; width: 24px; height: 24px; }
+  .chat-action, .chat-rule, .chat-toggle, .chat-disconnect, .chat-session, .chat-status,
+  .chat-destination, .chat-route, .chat-access, .chat-progress { display: flex; align-items: center; gap: 8px; }
+  .chat-rule, .chat-session, .chat-disconnect, .chat-route, .chat-status {
+    color: var(--z-color-muted); font-size: var(--fs-sm); flex-wrap: wrap;
+  }
+  .chat-rule { gap: 0 12px; }
+  .chat-action { min-width: 0; min-height: 26px; gap: 5px; text-align: start; color: var(--z-color-accent); font-size: var(--fs-sm); }
+  .chat-action:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+  .chat-toggle { justify-content: center; min-height: 36px; min-width: 40px; }
+  :is(.chat-toggle, .chat-action, .chat-access, .chat-disconnect):disabled { opacity: .55; cursor: default; }
+  .chat-toggle .switch { background: var(--z-color-grip); width: 38px; height: 22px; border-radius: 12px; }
+  .chat-toggle .switch::after { top: 3px; left: 3px; width: 16px; height: 16px; }
+  .chat-toggle .switch.on { background: var(--z-color-accent); }
+  .chat-toggle .switch.on::after { translate: 16px 0; }
+  .tg-progress, .tg-legend { padding-block: 16px; }
+  .tg-rule { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 12px; min-height: 60px; padding-block: 6px; border-bottom: 1px solid var(--z-color-divider); }
+  .tg-rule:last-child { border-bottom: 0; }
+  .tg-rule.project { padding-inline-start: 14px; }
+  .tg-rule:not(.project) bdi { font-weight: 600; }
+  .tg-rule > svg { color: var(--z-color-muted); }
+  .tg-progress > .chat-action { margin-top: 12px; }
+  .tg-colors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 10px 0 4px; }
+  .tg-colors .tg-copy { gap: 2px; }
+  @container telegram (width < 590px) {
+    .tg-colors { grid-template-columns: minmax(0, 1fr); }
+    .tg-rule { grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 9px; padding-block: 11px; }
+    .tg-rule .chat-rule { grid-column: 2; grid-row: 2; }
+    .tg-rule .chat-toggle { grid-row: 1 / 3; grid-column: 3; }
+  }
+  .external-chat svg { flex: none; }
+  .external-chat .dlg-head { flex-wrap: wrap; padding: 20px 20px 8px; }
+  .external-chat .dlg-head h2 { font-size: var(--fs-xl); }
+  .external-chat .dlg-body { padding: 0 20px 4px; }
+  .external-chat .dlg-foot { padding: 13px 20px; }
+  .external-chat .dlg-foot .btn { min-height: 36px; padding-inline: 14px; white-space: normal; height: auto; }
+  .chat-session { flex-wrap: nowrap; padding-block: 2px 18px; }
+  .chat-status { background: color-mix(in srgb, currentColor 12%, transparent); border-radius: 20px;
+    color: var(--z-color-accent); padding: 5px 10px; gap: 5px; }
+  .chat-status.attention { color: var(--z-color-warn); }
+  .chat-destination { padding: 15px; gap: 13px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-lg);
+    background: color-mix(in srgb, var(--z-color-page) 55%, var(--z-color-surface)); }
+  .chat-destination .chat-badge, .chat-destination .chat-badge svg { width: 38px; height: 38px; }
+  .chat-destination strong, .tg-setup :is(.tg-progress, .tg-legend) h3 { font-size: var(--fs-lg); }
+  .chat-route { margin-top: 5px; row-gap: 3px; }
+  .chat-route bdi { border-inline-start: 1px solid var(--z-color-grip); padding-inline-start: 9px; }
+  .chat-access, .chat-progress { color: var(--z-color-muted); gap: 12px; width: 100%; padding-block: 16px; }
+  .chat-progress > div, .chat-access strong { flex: 1; min-width: 0; }
+  .chat-progress strong, .chat-access strong { color: var(--z-color-text); font-weight: 600; }
+  .chat-progress .icon-btn { display: inline-flex; vertical-align: middle; margin-inline-start: 3px; }
+  .chat-access { min-height: 60px; text-align: start; border-top: 1px solid var(--z-color-divider); }
+  .chat-access span { max-width: 45%; font-size: var(--fs-sm); text-align: end; }
+  .chat-access > svg:last-child { margin-inline-start: -8px; }
+  .chat-disconnect { min-height: 36px; margin-inline-end: auto; }
+  .chat-access:hover, .chat-access:hover strong { color: var(--z-color-accent); }
+  .chat-disconnect:hover { color: var(--z-color-danger); }
+}

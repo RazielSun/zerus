@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, mapArray, Match, onCleanup, onM
 import { Portal } from "solid-js/web";
 import { availableMessengers } from "../../extensions/messaging";
 import { tr } from "../../i18n";
-import { createChatView, setChatTarget, type ChatTarget } from "../../store/externalChat";
+import { createChatView, setChatTarget, showProgressOnOpen, type ChatTarget } from "../../store/externalChat";
 import { Dropdown } from "../lib/Dropdown";
 import { AccessButton } from "./ChatAccess";
 import { Icon } from "../lib/icons";
@@ -19,9 +19,19 @@ export default function ExternalChatDialog(props: ChatTarget) {
   createEffect(() => { if (!current()) setChatTarget(undefined); });
   return <Show when={current()} keyed>{client => {
     const { provider, view, busy, problem, confirming, setConfirming, run } = client;
-    const [initialUpdates, setInitialUpdates] = createSignal(false);
-    const updateChoice = () => initialUpdates() ? { updates: true } : {};
-    createEffect(() => { if (view()?.binding) setInitialUpdates(false); });
+    const [initialUpdates, setInitialUpdates] = createSignal<boolean>();
+    const [explaining, setExplaining] = createSignal(false);
+    const updateChoice = () => initialUpdates() === undefined ? {} : { updates: initialUpdates() };
+    const custom = () => (view()?.binding ? view()?.update_override : initialUpdates()) !== undefined;
+    const enabled = () => (view()?.binding ? undefined : initialUpdates()) ?? !!view()?.updates;
+    const needsAttention = () => view()?.paused || problem() || view()?.missed_notice;
+    const hint = () => tr("The bot sends short progress updates. You always receive the final reply.");
+    function changeUpdates(value?: boolean) {
+      const key = view()?.binding;
+      if (key) void run({ op: "updates", key, enabled: value ?? null });
+      else setInitialUpdates(value);
+    }
+    createEffect(() => { if (view()?.binding) setInitialUpdates(undefined); });
     const topic = () => view()?.scope === "project" || view()?.scope === "global";
     const inactive = () => props.inactive || !props.selection.run || !props.selection.conversation;
     let dialog!: HTMLDialogElement;
@@ -33,16 +43,21 @@ export default function ExternalChatDialog(props: ChatTarget) {
       void import("../screens/settings/sections").then(m => m.openSettings(provider.settings.id));
     }
     return <Portal>
-      <dialog ref={dialog} class="dlg external-chat" style={{ width: "460px" }} aria-labelledby="external-chat-title"
+      <dialog ref={dialog} class="dlg external-chat" style={{ width: "504px" }} aria-labelledby="external-chat-title"
         onCancel={e => { e.preventDefault(); close(); }}>
         <div class="dlg-head">
-          <Icon name="send" size={18} class="accent" />
           <h2 id="external-chat-title">{tr("External Chat")}</h2><span class="grow" />
+          <Show when={view()?.binding}>
+            <span class="chat-status" classList={{ attention: !!needsAttention() }} role="status">
+              <Icon name={needsAttention() ? "triangle-alert" : "check"} size={14} />
+              {needsAttention() ? tr("Needs attention") : tr("Connected")}
+            </span>
+          </Show>
           <button class="icon-btn" aria-label={tr("Close")} onClick={close}><Icon name="x" size={16} /></button>
         </div>
         <div class="dlg-body">
-          <div class="dlg-detail"><bdi>{props.title}</bdi></div>
-          <Show when={view()?.account}>
+          <div class="chat-session"><Icon name="terminal" size={14} /><bdi>{props.title}</bdi></div>
+          <Show when={view()?.account && !view()?.binding}>
             <Show when={integrations().length > 1} fallback={
               <div class="set-row"><span>{tr(provider.settings.label)}</span><bdi>@{view()?.bot?.name}</bdi></div>
             }>
@@ -59,25 +74,22 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Match when={!view()?.binding && inactive()}>{tr("Resume this session before connecting an external chat.")}</Match>
             <Match when={!view()?.account}>{tr(provider.connectHint)}</Match>
             <Match when={view()?.binding}>
-              <div class="set-row"><span>{topic() ? (view()?.scope === "project" ? tr("Project group") : tr("Shared group")) : tr("Session group")}</span><bdi>{view()?.chat}</bdi></div>
-              <Show when={topic()}><p class="dlg-detail">{tr("Disconnecting stops messages in both directions for this session. The topic and its history stay in Telegram.")}</p></Show>
-              <div class="set-row"><span>{tr("Status")}</span>
-                <strong>{view()?.paused || problem() || view()?.missed_notice ? tr("Needs attention") : tr("Connected")}</strong>
-              </div>
-              <Show when={provider.id === "messaging.telegram" && view()?.bot}>
-                <div class="set-row">
-                  <span>{tr("Trusted accounts")}</span>
-                  <AccessButton scopeKey={view()!.binding!} selection={props.selection} title={props.title} group={view()!.chat!}
-                    bot={view()!.bot!.name} disabled={busy() || confirming()} />
+              <div class="chat-destination">
+                <span class="chat-badge" data-scope={view()?.scope ?? "session"}>{provider.badge()}</span>
+                <div>
+                  <strong><bdi>{view()?.chat}</bdi></strong>
+                  <div class="chat-route">
+                    <span>{topic() ? (view()?.scope === "project" ? tr("Project group") : tr("Shared group")) : tr("Session group")}</span>
+                    <Show when={view()?.bot}><bdi>@{view()?.bot?.name}</bdi></Show>
+                  </div>
                 </div>
-              </Show>
+              </div>
               <Show when={view()?.missed_notice}>{notice =>
                 <div class="set-row">
                   <span role="alert">{tr("An incoming message was not delivered to this session. Check Activity before resending.")}</span>
                   <button class="btn" disabled={busy() || confirming()} onClick={() => run({ op: "dismiss", key: view()!.binding!, notice: notice() })}>{tr("Dismiss")}</button>
                 </div>}
               </Show>
-              <Show when={confirming()}><span role="status">{busy() ? tr("Disconnecting…") : tr("Disconnect this session and have the bot leave the group? Chat history will be kept.")}</span></Show>
             </Match>
             <Match when={view()?.pending}>
               <Show when={view()?.group} fallback={<p role="status">{tr(provider.groupHint)}</p>}>
@@ -95,19 +107,42 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Match when={view()?.account && !view()?.problem}>{tr(provider.groupHint)}</Match>
           </Switch>
           <Show when={view()?.binding || (view()?.account && !inactive() && !view()?.problem)}>
-            <label class="check">
-              <input type="checkbox" disabled={busy() || confirming()}
-                checked={view()?.binding ? !!view()?.updates : initialUpdates()}
-                onChange={event => {
-                  const input = event.currentTarget;
-                  const key = view()?.binding;
-                  if (!key) return setInitialUpdates(input.checked);
-                  const enabled = input.checked;
-                  input.checked = !!view()?.updates;
-                  void run({ op: "updates", key, enabled });
-                }} />
-              {tr("Send progress updates")}
-            </label>
+            <div class="chat-progress">
+              <Icon name="message-square" size={17} />
+              <div>
+                <strong>{tr("Progress updates")}</strong>
+                <button class="icon-btn" title={hint()} aria-label={hint()} aria-expanded={explaining()}
+                  onClick={() => setExplaining(!explaining())}><Icon name="info" size={14} /></button>
+                <Show when={explaining()}><p class="dlg-detail">{hint()}</p></Show>
+                <div class="chat-rule">
+                  <Show when={custom()} fallback={
+                    <button class="chat-action" disabled={busy() || confirming() || !!view()?.pending} onClick={() => { showProgressOnOpen(provider); settings(); }}>
+                      <bdi>{view()?.update_project ? tr("As in project %1", view()!.update_project!) : tr("Same as all projects")}</bdi>
+                      <Icon name="chevron-right" size={13} />
+                    </button>
+                  }>
+                    <span>{tr("Custom rule")}</span>
+                    <button class="chat-action" disabled={busy() || confirming()} onClick={() => changeUpdates()}>
+                      <Icon name="rotate-ccw" size={13} />{view()?.update_project ? tr("Use project rule") : tr("Use global rule")}
+                    </button>
+                  </Show>
+                </div>
+              </div>
+              <button class="chat-toggle" role="switch" aria-checked={enabled()} aria-label={tr("Send progress updates")}
+                disabled={busy() || confirming()} onClick={() => changeUpdates(!enabled())}>
+                <span class="switch" classList={{ on: enabled() }} aria-hidden="true" />
+              </button>
+            </div>
+          </Show>
+          <Show when={view()?.binding && provider.id === "messaging.telegram" && view()?.bot}>
+            <AccessButton scopeKey={view()!.binding!} selection={props.selection} title={props.title} group={view()!.chat!}
+              summary={view()?.trusted_count === 0 ? tr("Only you") : view()?.trusted_count ? tr("You + %1", String(view()?.trusted_count)) : tr("Manage access")}
+              bot={view()!.bot!.name} disabled={busy() || confirming()} refresh={() => void run({ op: "status" })} />
+          </Show>
+          <Show when={view()?.binding && confirming()}>
+            <p role="status">{busy() ? tr("Disconnecting…") : topic()
+              ? tr("Disconnecting stops messages in both directions for this session. The topic and its history stay in Telegram.")
+              : tr("Disconnect this session and have the bot leave the group? Chat history will be kept.")}</p>
           </Show>
           <Show when={view()?.account && !view()?.binding && !inactive() && !view()?.problem}>
             <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. You and trusted accounts can message the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
@@ -120,16 +155,18 @@ export default function ExternalChatDialog(props: ChatTarget) {
             <Match when={!view()?.binding && inactive()}><button class="btn" onClick={close}>{tr("Close")}</button></Match>
             <Match when={!view()?.account}><button class="btn primary" onClick={settings}>{tr("Open settings")}</button></Match>
             <Match when={view()?.binding}>
-              <Show when={confirming()} fallback={
-                <button class="btn" disabled={busy()} onClick={() => run({ op: "open", key: view()!.binding! })}>{tr("Open Chat")}</button>
-              }>
+              <Show when={confirming()} fallback={<>
+                <button class="chat-disconnect" disabled={busy()} onClick={() => setConfirming(true)}>
+                  <Icon name="link" size={16} />{tr("Disconnect…")}
+                </button>
+                <button class="btn primary" disabled={busy()} onClick={() => run({ op: "open", key: view()!.binding! })}>
+                  {tr("Open in %1", tr(provider.settings.label))}<Icon name="external-link" size={15} />
+                </button>
+              </>}>
                 <button class="btn" disabled={busy()} onClick={() => setConfirming(false)}>{tr("Cancel")}</button>
-              </Show>
-              <Show when={topic()} fallback={
-                <button class="btn danger" disabled={busy()} onClick={() => confirming()
-                  ? void run({ op: "unlink", key: view()!.binding! }) : setConfirming(true)}>{tr("Disconnect")}</button>
-              }>
-                <button class="btn" disabled={busy()} onClick={() => run({ op: "unlink", key: view()!.binding! })}>{tr("Disconnect session")}</button>
+                <button class="btn danger" disabled={busy()} onClick={() => run({ op: "unlink", key: view()!.binding! })}>
+                  {tr("Disconnect")}
+                </button>
               </Show>
             </Match>
             <Match when={view()?.pending}>

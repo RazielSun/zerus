@@ -174,9 +174,9 @@ it("confirms one group for the selected session and disconnects only that bindin
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select", key: "account" }, target.selection);
   expect(document.body.textContent).toContain("Group A");
   button("Connect").click();
-  await vi.waitFor(() => expect(button("Open Chat")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Open in Telegram")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "confirm", ticket: "t" }, target.selection);
-  button("Disconnect").click();
+  button("Disconnect…").click();
   button("Disconnect").click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "unlink", key: "binding" }, target.selection);
   expect(document.body.textContent).toContain("Disconnecting…");
@@ -195,8 +195,8 @@ it("cancels the pending selection if the session window is closed", async () => 
 it("keeps disconnect available for an archived binding and prevents pairing it again", async () => {
   mock.mockResolvedValueOnce(linked).mockResolvedValue(connected);
   mount(true, true);
-  await vi.waitFor(() => expect(button("Disconnect")).toBeTruthy());
-  button("Disconnect").click();
+  await vi.waitFor(() => expect(button("Disconnect…")).toBeTruthy());
+  button("Disconnect…").click();
   button("Disconnect").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Resume this session"));
   expect(button("Select Telegram Group")).toBeUndefined();
@@ -224,7 +224,7 @@ it("refreshes connection status without dismissing a pending confirmation", asyn
     problem: "This connection is paused. Disconnect and pair again." });
   mount(true);
   await vi.advanceTimersByTimeAsync(0);
-  button("Disconnect").click();
+  button("Disconnect…").click();
   await vi.advanceTimersByTimeAsync(2500);
   expect(document.body.textContent).toContain("Needs attention");
   expect(document.body.textContent).toContain("This connection is paused");
@@ -307,7 +307,7 @@ it("pairs and confirms an all-project forum before enabling automatic exports", 
     .mockResolvedValue(connected);
   mount();
   await vi.waitFor(() => expect(button("Choose group in Telegram")).toBeTruthy());
-  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  const toggle = () => document.querySelector<HTMLButtonElement>('.tg-groups [role="switch"]')!;
   expect(toggle()).toBeNull();
   expect(document.querySelector('.tg-groups [role="combobox"]')).toBeNull();
   expect(document.body.textContent).toContain("No group selected");
@@ -344,10 +344,12 @@ it("adds and disables a project topic without asking the bot to leave the group"
   expect(document.body.textContent).toContain("Project group");
   expect(button("Choose another group…")).toBeTruthy();
   button("Connect to “Design forum”").click();
-  await vi.waitFor(() => expect(button("Disconnect session")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Disconnect…")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "project-key" }, target.selection);
   expect(button("Disconnect")).toBeUndefined();
-  button("Disconnect session").click();
+  button("Disconnect…").click();
+  expect(document.body.textContent).toContain("The topic and its history stay in Telegram.");
+  button("Disconnect").click();
   await vi.waitFor(() => expect(button("Connect to “Design forum”")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "unlink", key: "binding" }, target.selection);
 });
@@ -450,7 +452,7 @@ it("changes one project group without changing the shared default or a sibling",
     mock.mockResolvedValueOnce({ ...connected, forums })
       .mockResolvedValue({ ...connected, forums: forums.map(f => f.project === "p" ? { ...f, automatic: true } : f) });
     mount();
-    const switches = () => [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+    const switches = () => [...document.querySelectorAll<HTMLButtonElement>('.tg-groups [role="switch"]')];
     const states = () => switches().map(el => el.getAttribute("aria-checked"));
     await vi.waitFor(() => expect(states()).toEqual(["true", "false", "false"]));
     expect(new Set(switches().map(el => el.id)).size).toBe(3);
@@ -526,8 +528,8 @@ it("names the suggested group and only opens the picker for another group", asyn
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "select", key: "account" }, target.selection);
 });
 
-function progressCheckbox() {
-  return document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+function progressSwitch() {
+  return document.querySelector<HTMLButtonElement>('.chat-progress [role="switch"]')!;
 }
 
 it("opts into progress on confirmation for this session only", async () => {
@@ -535,16 +537,16 @@ it("opts into progress on confirmation for this session only", async () => {
     .mockResolvedValue({ ...linked, updates: true });
   mount(true);
   await vi.waitFor(() => expect(button("Select Telegram Group")).toBeTruthy());
-  expect(progressCheckbox().checked).toBe(false);
-  expect(progressCheckbox().parentElement?.textContent).toContain("Send progress updates");
-  progressCheckbox().click();
+  expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(false);
+  expect(progressSwitch().getAttribute("aria-label")).toBe("Send progress updates");
+  progressSwitch().click();
   button("Select Telegram Group").click();
   await vi.waitFor(() => expect(button("Connect")).toBeTruthy());
-  expect(progressCheckbox().checked).toBe(true);
+  expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(true);
   button("Connect").click();
-  await vi.waitFor(() => expect(button("Open Chat")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Open in Telegram")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "confirm", ticket: "t", updates: true }, target.selection);
-  expect(progressCheckbox().checked).toBe(true);
+  expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(true);
 });
 
 it("saves progress on a topic and can turn it off without disconnecting", async () => {
@@ -554,25 +556,25 @@ it("saves progress on a topic and can turn it off without disconnecting", async 
     .mockResolvedValueOnce({ ...topic, updates: true }).mockResolvedValue({ ...topic, updates: false });
   mount(true);
   await vi.waitFor(() => expect(button("Connect to “Forum”")).toBeTruthy());
-  progressCheckbox().click();
+  progressSwitch().click();
   button("Connect to “Forum”").click();
-  await vi.waitFor(() => expect(button("Disconnect session")).toBeTruthy());
+  await vi.waitFor(() => expect(button("Disconnect…")).toBeTruthy());
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "all", updates: true }, target.selection);
-  expect(progressCheckbox().checked).toBe(true);
-  progressCheckbox().click();
-  await vi.waitFor(() => expect(progressCheckbox().checked).toBe(false));
+  expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(true);
+  progressSwitch().click();
+  await vi.waitFor(() => expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(false));
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: false }, target.selection);
-  expect(button("Disconnect session")).toBeTruthy();
+  expect(button("Disconnect…")).toBeTruthy();
 });
 
 it("keeps the previous progress preference on a rejected change", async () => {
   mock.mockResolvedValueOnce(linked).mockRejectedValueOnce("Could not save external chat state. Delivery stopped.").mockResolvedValue(linked);
   mount(true);
-  await vi.waitFor(() => expect(button("Open Chat")).toBeTruthy());
-  progressCheckbox().click();
+  await vi.waitFor(() => expect(button("Open in Telegram")).toBeTruthy());
+  progressSwitch().click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: true }, target.selection);
   await vi.waitFor(() => expect(document.body.textContent).toContain("Could not save external chat state. Delivery stopped."));
-  expect(progressCheckbox().checked).toBe(false);
+  expect(progressSwitch().getAttribute("aria-checked") === "true").toBe(false);
 });
 
 it("shows the voice destination before enabling it and turns it off for this bot", async () => {
@@ -636,8 +638,8 @@ it("shows inherited users read-only until the owner confirms a session override"
     inherited: true, can_inherit: true, ticket: null, candidate: null };
   mock.mockResolvedValueOnce(linked).mockResolvedValue({ ...linked, access });
   mount(true);
-  await vi.waitFor(() => expect(button("Access")).toBeTruthy());
-  button("Access").click();
+  await vi.waitFor(() => expect(document.querySelector(".chat-access")).toBeTruthy());
+  document.querySelector<HTMLButtonElement>(".chat-access")!.click();
   await vi.waitFor(() => expect(button("Use separate list")).toBeTruthy());
   expect(button("Revoke")).toBeUndefined();
   expect(document.body.textContent).toContain("/allow");
@@ -658,4 +660,60 @@ it("shows the default collection timer and lets the owner require manual confirm
   manual.click();
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "collection_delay", key: "account", delay: "manual" }, undefined);
   await vi.waitFor(() => expect(document.body.textContent).toContain("Forwards and photos wait for Send now"));
+});
+
+
+it("shows the effective project rule, session override, reset and sender summary", async () => {
+  const inherited = { ...linked, scope: "session", updates: true, update_project: "Studio", trusted_count: 0 };
+  mock.mockResolvedValueOnce(inherited).mockResolvedValueOnce({ ...inherited, updates: false, update_override: false })
+    .mockResolvedValue(inherited);
+  mount(true);
+  await vi.waitFor(() => expect(button("As in project Studio")).toBeTruthy());
+  expect(document.querySelector(".chat-destination .chat-badge")?.getAttribute("data-scope")).toBe("session");
+  expect(document.querySelector(".chat-access")?.textContent).toContain("Only you");
+  expect(progressSwitch().getAttribute("aria-checked")).toBe("true");
+  progressSwitch().click();
+  await vi.waitFor(() => expect(button("Use project rule")).toBeTruthy());
+  expect(progressSwitch().getAttribute("aria-checked")).toBe("false");
+  button("Use project rule").click();
+  await vi.waitFor(() => expect(button("As in project Studio")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "updates", key: "binding", enabled: null }, target.selection);
+  expect(progressSwitch().getAttribute("aria-checked")).toBe("true");
+});
+
+it("keeps explicit off when connecting under an enabled default", async () => {
+  mock.mockResolvedValueOnce({ ...connected, updates: true, suggested: { key: "all", project: null, title: "Forum" } })
+    .mockResolvedValue({ ...linked, updates: false, update_override: false });
+  mount(true);
+  await vi.waitFor(() => expect(button("Same as all projects")).toBeTruthy());
+  progressSwitch().click();
+  button("Connect to “Forum”").click();
+  await vi.waitFor(() => expect(button("Open in Telegram")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "all", updates: false }, target.selection);
+});
+
+it("changes progress independently of auto-export, resets projects and explains the three scopes", async () => {
+  applyGrouping({ ...emptyBatch(), grouping: { ...emptyGrouping(), loaded: true,
+    headers: ["p", "q"].map(id => ({ id, name: id.toUpperCase(), color: null, accessible: true, collapsed: false, is_default: false, palette: 0 })) } });
+  try {
+    const state = { ...connected, forums: [{ key: "shared", project: null, title: "Shared", automatic: true }] };
+    mock.mockResolvedValueOnce({ ...state, update_defaults: { enabled: false, projects: { p: false } } })
+      .mockResolvedValueOnce({ ...state, update_defaults: { enabled: true, projects: { p: false } } })
+      .mockResolvedValue({ ...state, update_defaults: { enabled: true, projects: {} } });
+    mount();
+    const switches = () => [...document.querySelectorAll<HTMLButtonElement>('.tg-progress [role="switch"]')];
+    await vi.waitFor(() => expect(switches().length).toBe(2));
+    expect([...document.querySelectorAll(".tg-colors [data-scope]")].map(e => e.getAttribute("data-scope")))
+      .toEqual(["global", "project", "session"]);
+    switches()[0].click();
+    await vi.waitFor(() => expect(switches()[0].getAttribute("aria-checked")).toBe("true"));
+    expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "update_defaults", key: "account", project: null, enabled: true }, undefined);
+    expect(switches()[1].getAttribute("aria-checked")).toBe("false");
+    button("Use global rule").click();
+    await vi.waitFor(() => expect(switches().length).toBe(1));
+    expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "update_defaults", key: "account", project: "p", enabled: null }, undefined);
+    expect(button("Customize another project")).toBeTruthy();
+  } finally {
+    applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
+  }
 });

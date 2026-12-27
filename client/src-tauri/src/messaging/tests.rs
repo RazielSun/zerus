@@ -316,6 +316,7 @@ fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
         conversation: "conversation".into(),
     };
     let binding = Binding {
+        update_override: None,
         batches: Vec::new(),
         access: Default::default(),
         id: Identity {
@@ -624,12 +625,12 @@ fn pairing_fences_only_its_own_backlog_and_keeps_the_open_chat_link() {
         .replace(vec![sibling, msg(11, 7, -18), msg(50, 8, -18)]);
     api.pending_failed.set(true);
     assert_eq!(
-        w.attach(second.id.clone(), second.chat.clone(), false),
+        w.attach(second.id.clone(), second.chat.clone(), None),
         Err(UNAVAILABLE)
     );
     assert_eq!(w.store.links.len(), 1);
     w.api.as_ref().unwrap().pending_failed.set(false);
-    w.attach(second.id, second.chat, false).unwrap();
+    w.attach(second.id, second.chat, None).unwrap();
     w.store = load(&w.file);
     assert_eq!(w.store.offset, 10);
     assert_eq!(w.store.links[1].chat.message, 5);
@@ -684,17 +685,17 @@ fn pairing_skips_history_and_never_steals_a_chat_or_session() {
     let (_temp, mut w) = fixture();
     let original = w.store.links.remove(0);
     w.host.reply.set(true);
-    w.attach(original.id.clone(), original.chat.clone(), false)
+    w.attach(original.id.clone(), original.chat.clone(), None)
         .unwrap();
     assert_eq!(load(&w.file).links[0].cursor.seq, 3);
     w.tick().unwrap();
     assert!(w.api.as_ref().unwrap().sent.borrow().is_empty());
     let mut another = original.id.clone();
     another.selection.session = "elsewhere".into();
-    assert_eq!(w.attach(another, original.chat.clone(), false), Err(LINKED));
+    assert_eq!(w.attach(another, original.chat.clone(), None), Err(LINKED));
     let mut chat = original.chat;
     chat.id = Address::Group(-100);
-    assert_eq!(w.attach(original.id, chat, false), Err(LINKED));
+    assert_eq!(w.attach(original.id, chat, None), Err(LINKED));
     assert_eq!(w.store.links.len(), 1);
 }
 
@@ -1114,7 +1115,7 @@ fn aliases_share_one_binding_and_legacy_duplicates_are_paused() {
     );
     assert_eq!(w.store.index(&other.id.selection, Some("another")), None);
     assert_eq!(
-        w.attach(other.id.clone(), other.chat.clone(), false),
+        w.attach(other.id.clone(), other.chat.clone(), None),
         Err(LINKED)
     );
     w.store.links.push(other);
@@ -1620,7 +1621,7 @@ fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
             &forum(-21, Some("p")),
             TopicTitle::new(None, "Design"),
             true,
-            false
+            None
         ),
         Err(LINKED)
     );
@@ -1653,10 +1654,10 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
         &group,
         TopicTitle::new(None, "Review"),
         false,
-        true,
+        Some(true),
     )
     .unwrap();
-    w.attach_topic(sibling, &group, TopicTitle::new(None, "Spec"), true, false)
+    w.attach_topic(sibling, &group, TopicTitle::new(None, "Spec"), true, None)
         .unwrap();
     let first = Address::Topic {
         group: -21,
@@ -1729,7 +1730,7 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
         .unwrap()
         .incoming
         .replace(vec![pending(first, 54), pending(second, 93)]);
-    w.attach_topic(id, &group, TopicTitle::new(None, "Review"), false, false)
+    w.attach_topic(id, &group, TopicTitle::new(None, "Review"), false, None)
         .unwrap();
     assert_eq!(w.store.links[1].input_after, 54);
     assert_eq!(w.store.links[1].chat.id, first);
@@ -1757,7 +1758,7 @@ fn session_renames_edit_only_the_verified_thread_without_activity_or_replay() {
             &forum(-21, project),
             TopicTitle::new(prefix, "Review"),
             false,
-            false,
+            None,
         )
         .unwrap();
         w.tick().unwrap();
@@ -1795,7 +1796,7 @@ fn old_topics_learn_a_baseline_and_disconnected_topics_wait_for_reactivation() {
         &group,
         TopicTitle::new(Some("Design"), "Review"),
         false,
-        false,
+        None,
     )
     .unwrap();
     w.store.links[0].chat.topic = None;
@@ -1821,7 +1822,7 @@ fn old_topics_learn_a_baseline_and_disconnected_topics_wait_for_reactivation() {
         &group,
         TopicTitle::new(Some("Design"), "Offline"),
         false,
-        false,
+        None,
     )
     .unwrap();
     w.tick().unwrap();
@@ -1839,7 +1840,7 @@ fn uncertain_topic_edits_survive_restart_and_do_not_block_replies_or_repeat() {
         &forum(-21, Some("p")),
         TopicTitle::new(None, "Review"),
         false,
-        false,
+        None,
     )
     .unwrap();
     w.host.title.replace("Update".into());
@@ -1883,7 +1884,7 @@ fn provider_backoff_defers_edits_and_uses_only_the_latest_name() {
         &forum(-21, Some("p")),
         TopicTitle::new(None, "Review"),
         false,
-        false,
+        None,
     )
     .unwrap();
     w.host.title.replace("Update".into());
@@ -2133,7 +2134,7 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     present(2, json!(["workstation\ncodex/repo/review"]));
     assert!(worker.launched_session(&launch).as_ref() == Some(&s));
     assert_eq!(worker.suggestion(&s, None).unwrap().1.name, "Review");
-    assert_eq!(worker.export(&s, "-20", None, false), Err(STALE));
+    assert_eq!(worker.export(&s, "-20", None, None), Err(STALE));
     worker
         .handle(Command::RemoveForum { key: "-21".into() }, None)
         .unwrap();
@@ -2142,7 +2143,7 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
         "Design: Review"
     );
     assert_eq!(
-        worker.export(&s, "-20", Some("ungrouped"), false),
+        worker.export(&s, "-20", Some("ungrouped"), None),
         Err(STALE)
     );
     // A rename can arrive through the catalog while Activity is closed.
@@ -2242,8 +2243,8 @@ fn progress_starts_at_opt_in_and_preserves_pending_replies_across_restart() {
         "provider_messages":[old]});
     w.host.page.replace(Some(page.clone()));
     assert!(!w.store.links[0].cursor.updates_enabled());
-    assert_eq!(w.set_updates(0, "replaced", true), Err(STALE));
-    w.set_updates(0, "binding", true).unwrap();
+    assert_eq!(w.set_updates(0, "replaced", Some(true)), Err(STALE));
+    w.set_updates(0, "binding", Some(true)).unwrap();
     w.store = load(&w.file);
     assert!(w.store.links[0].cursor.updates_enabled());
     let first = commentary("p1", 4, "Checking ![Preview](shots/screen.png)");
@@ -2275,18 +2276,18 @@ fn progress_starts_at_opt_in_and_preserves_pending_replies_across_restart() {
 #[test]
 fn switching_off_progress_cancels_only_its_retry_and_does_not_replay() {
     let (_temp, mut w) = fixture();
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     w.host.page.replace(Some(json!({"agent":"codex","cursor":1,
         "events":[{"run_id":"run","type":"Stop","seq":1,"at":5,"detail":"Done"}],
         "provider_messages":[commentary("p1", 4, "Working")]})));
     w.api.as_ref().unwrap().rate_limit.set(true);
     w.tick().unwrap();
     assert!(load(&w.file).links[0].progress.as_ref().unwrap().update);
-    w.set_updates(0, "binding", false).unwrap();
+    w.set_updates(0, "binding", Some(false)).unwrap();
     assert!(load(&w.file).links[0].progress.is_none());
     w.api.as_ref().unwrap().rate_limit.set(false);
     w.tick().unwrap();
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     w.tick().unwrap();
     assert_eq!(
         &*w.api.as_ref().unwrap().sent.borrow(),
@@ -2298,7 +2299,7 @@ fn switching_off_progress_cancels_only_its_retry_and_does_not_replay() {
 fn a_split_progress_message_resumes_or_expires_without_blocking_the_answer() {
     for expired in [false, true] {
         let (_temp, mut w) = fixture();
-        w.set_updates(0, "binding", true).unwrap();
+        w.set_updates(0, "binding", Some(true)).unwrap();
         let body = "🛠".repeat(2200);
         let mut page = json!({"agent":"codex","cursor":1,
             "events":[{"run_id":"run","type":"Stop","seq":1,"at":5,"detail":"Done"}],
@@ -2333,7 +2334,7 @@ fn a_question_card_cannot_establish_the_initial_progress_boundary() {
     let mut page = json!({"agent":"codex","cursor":2,"last_event_at":1,"events":[],
         "provider_messages":[card],"provider_messages_error":"Transcript unavailable"});
     w.host.page.replace(Some(page.clone()));
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     w.tick().unwrap();
     w.store = load(&w.file);
     page.as_object_mut()
@@ -2356,7 +2357,7 @@ fn a_question_card_cannot_establish_the_initial_progress_boundary() {
 #[test]
 fn a_temporary_provider_error_resumes_progress_after_the_confirmed_bytes() {
     let (_temp, mut w) = fixture();
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     let body = "🛠".repeat(2200);
     let ok = json!({"agent":"codex","cursor":2,"events":[],
         "provider_messages":[commentary("p", 4, &body)]});
@@ -2390,7 +2391,7 @@ fn a_temporary_provider_error_resumes_progress_after_the_confirmed_bytes() {
 fn progress_waits_for_the_prompt_on_the_next_journal_page() {
     let (_temp, mut w) = fixture();
     w.store.links[0].cursor.seq = 1;
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     let tools: Vec<_> = (2..=201)
         .map(|i| json!({"seq":i,"at":i,"type":"PostToolUse","run_id":"run"}))
         .collect();
@@ -2420,7 +2421,7 @@ fn progress_waits_for_the_prompt_on_the_next_journal_page() {
 fn a_provider_outage_never_blocks_a_regular_answer_or_restarts_a_partial_update() {
     for enabled in [false, true] {
         let (_temp, mut w) = fixture();
-        w.set_updates(0, "binding", enabled).unwrap();
+        w.set_updates(0, "binding", Some(enabled)).unwrap();
         let body = "x".repeat(4500);
         let mut page = json!({"agent":"codex","cursor":2,"events":[],
             "provider_messages":[commentary("p",4,&body)]});
@@ -2447,7 +2448,7 @@ fn a_provider_outage_never_blocks_a_regular_answer_or_restarts_a_partial_update(
 #[test]
 fn missing_inherited_history_keeps_current_progress_available() {
     let (_temp, mut w) = fixture();
-    w.set_updates(0, "binding", true).unwrap();
+    w.set_updates(0, "binding", Some(true)).unwrap();
     w.host
         .page
         .replace(Some(json!({"agent":"codex","cursor":2,"events":[],
@@ -2713,4 +2714,136 @@ fn disabling_the_extension_during_a_voice_job_cannot_deliver_the_result() {
     assert_eq!(w.tick(), Err(UNAVAILABLE));
     assert!(w.host.deliveries.borrow().is_empty());
     assert_eq!(load(&w.file).links[0].inbox.len(), 1);
+}
+
+#[test]
+fn old_progress_opt_in_migrates_once_and_inherited_values_stay_inherited() {
+    for old in [false, true] {
+        let (_temp, mut w) = fixture();
+        if old {
+            w.set_updates(0, "binding", Some(true)).unwrap();
+        }
+        let mut legacy = serde_json::to_value(&w.store).unwrap();
+        legacy.as_object_mut().unwrap().remove("update_defaults");
+        legacy["links"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("update_override");
+        w.store = serde_json::from_value(legacy).unwrap();
+        w.store.recover();
+        assert_eq!(w.store.links[0].update_override, old.then_some(true));
+        w.set_update_defaults(None, Some(true)).unwrap();
+        w.set_updates(0, "binding", None).unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        assert!(w.store.links[0].cursor.updates_enabled());
+        assert_eq!(w.store.links[0].update_override, None);
+        w.set_update_defaults(None, Some(false)).unwrap();
+        assert!(!w.store.links[0].cursor.updates_enabled());
+    }
+}
+
+#[test]
+fn direct_links_follow_current_project_and_session_rules_without_backfilling() {
+    let (_temp, mut w) = fixture();
+    let mut page = json!({"agent":"codex","cursor":0,"events":[],"provider_messages":[commentary("old",1,"Before")]});
+    w.host.page.replace(Some(page.clone()));
+    w.set_update_defaults(None, Some(true)).unwrap();
+    w.set_update_defaults(Some("design".into()), Some(false))
+        .unwrap();
+    w.tick().unwrap();
+    assert!(!w.store.links[0].cursor.updates_enabled());
+    w.host.moved.set(true);
+    w.tick().unwrap();
+    assert!(w.store.links[0].cursor.updates_enabled());
+    page["provider_messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(commentary("new", 2, "After"));
+    w.host.page.replace(Some(page));
+    w.tick().unwrap();
+    let api = w.api.as_ref().unwrap();
+    assert_eq!(api.sent.borrow().len(), 1);
+    assert!(api.sent.borrow()[0].1.ends_with("After"));
+    w.set_updates(0, "binding", Some(false)).unwrap();
+    w.set_update_defaults(Some("new".into()), Some(true))
+        .unwrap();
+    assert!(!w.store.links[0].cursor.updates_enabled());
+    w.set_updates(0, "binding", None).unwrap();
+    assert!(w.store.links[0].cursor.updates_enabled());
+    w.set_update_defaults(None, Some(false)).unwrap();
+    assert!(w.store.links[0].cursor.updates_enabled());
+    w.set_update_defaults(Some("new".into()), None).unwrap();
+    assert!(!w.store.links[0].cursor.updates_enabled());
+}
+
+#[test]
+fn automatic_topics_and_dedicated_groups_share_progress_defaults_but_keep_their_own_route() {
+    for automatic in [false, true] {
+        let (_temp, mut w) = fixture();
+        let link = w.store.links.remove(0);
+        w.set_update_defaults(Some("design".into()), Some(true))
+            .unwrap();
+        if automatic {
+            w.attach_topic(
+                link.id,
+                &forum(-21, None),
+                TopicTitle::new(Some("Design"), "Session"),
+                true,
+                None,
+            )
+            .unwrap();
+        } else {
+            w.attach(link.id, link.chat, None).unwrap();
+        }
+        let updated = &w.store.links[0];
+        assert!(updated.cursor.updates_enabled());
+        assert_eq!(updated.update_override, None);
+        assert_eq!(
+            updated.chat.scope,
+            if automatic {
+                Scope::Global
+            } else {
+                Scope::Session
+            }
+        );
+        w.set_update_defaults(Some("design".into()), None).unwrap();
+        assert!(!w.store.links[0].cursor.updates_enabled());
+    }
+}
+
+#[test]
+fn progress_commands_require_current_account_and_project_and_do_not_list_defaults_per_session() {
+    use zerus_client_core::swarm;
+    let (temp, fixture) = fixture();
+    let pump = crate::pump::Pump::default();
+    let org = json!({"default_project":"p","projects":[{"id":"p","name":"Project","sessions":[]}]});
+    pump.present(&org, Arc::new(swarm::members(&org)), 1, Default::default());
+    let host = Host {
+        pump,
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut w = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    w.store = fixture.store;
+    let selection = w.store.links[0].id.selection.clone();
+    let command = |key: &str, id: &str| Command::UpdateDefaults {
+        key: key.into(),
+        project: Some(id.into()),
+        enabled: Some(true),
+    };
+    assert!(matches!(w.handle(command("other", "p"), None), Err(STALE)));
+    assert!(matches!(
+        w.handle(command("fixture", "missing"), None),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        w.handle(command("fixture", "p"), Some(selection.clone())),
+        Err(STALE)
+    ));
+    let settings = w.handle(command("fixture", "p"), None).unwrap();
+    assert!(settings.update_defaults.unwrap().projects["p"]);
+    let view = w.handle(Command::Status, Some(selection)).unwrap();
+    assert!(view.update_defaults.is_none());
+    assert_eq!(view.trusted_count, Some(0));
+    assert!(!view.updates);
 }

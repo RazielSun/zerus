@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Match, onMount, Show, Switch } from "solid-js";
 import type { ChatForum, ChatSpeechProvider, CollectionDelay } from "../../../bridge";
 import { telegram, TelegramLoading } from "../../../extensions/messaging/telegram";
 import { tr, trNoop } from "../../../i18n";
@@ -116,10 +116,103 @@ function ConnectedBot(props: { chat: Chat }) {
       </Show>
     </Group>
     <Show when={!confirming()}>
-      <Show when={view()?.pending} fallback={<Destinations chat={props.chat} onPick={() => setManage(false)} />}>
+      <Show when={view()?.pending} fallback={<>
+        <Destinations chat={props.chat} onPick={() => setManage(false)} />
+        <ProgressRules chat={props.chat} />
+        <BadgeLegend />
+      </>}>
         <PairGroup chat={props.chat} />
       </Show>
     </Show>
+  </>;
+}
+
+function ProgressRules(props: { chat: Chat }) {
+  const { view, busy, run } = props.chat;
+  const [adding, setAdding] = createSignal(false);
+  const [draft, setDraft] = createSignal("");
+  let firstRule!: HTMLDivElement;
+  onMount(() => {
+    if (props.chat.focusProgress) firstRule.scrollIntoView({ block: "center" });
+  });
+  const defaults = () => view()?.update_defaults;
+  const ids = createMemo(() => [...new Set([
+    ...(view()?.forums ?? []).flatMap(f => f.project ? [f.project] : Object.keys(f.overrides ?? {})),
+    ...Object.keys(defaults()?.projects ?? {}),
+    ...(draft() ? [draft()] : []),
+  ])]);
+  const available = createMemo(() => {
+    const visible = new Set(ids());
+    return grouping().headers.filter(h => h.accessible && !visible.has(h.id));
+  });
+  const save = (project: string | null, enabled: boolean | null) =>
+    run({ op: "update_defaults", key: view()!.account!, project, enabled });
+
+  function Rule(row: { project: string | null }) {
+    const name = () => row.project === null ? tr("All projects") : projectName(row.project);
+    const value = () => row.project === null ? undefined : defaults()?.projects[row.project];
+    const custom = () => typeof value() === "boolean";
+    const enabled = () => custom() ? !!value() : !!defaults()?.enabled;
+    return <div ref={el => { if (row.project === null) firstRule = el; }} class="tg-rule" classList={{ project: row.project !== null }}>
+      <Icon name={row.project === null ? "layers" : "folder"} size={17} />
+      <bdi>{name()}</bdi>
+      <div class="chat-rule">
+        <span>{row.project === null ? tr("Global rule") : custom() ? tr("Custom rule") : tr("Same as all projects")}</span>
+        <Show when={custom()}>
+          <button class="chat-action" disabled={busy()} aria-label={tr("Use global rule for %1", name())}
+            onClick={() => save(row.project, null)}>
+            <Icon name="rotate-ccw" size={14} />{tr("Use global rule")}
+          </button>
+        </Show>
+      </div>
+      <button class="chat-toggle" role="switch" aria-label={tr("Progress updates for %1", name())}
+        aria-checked={enabled()} disabled={busy() || (row.project !== null && !headerOf(row.project)?.accessible)}
+        onClick={() => save(row.project, !enabled())}>
+        <span class="switch" classList={{ on: enabled() }} aria-hidden="true" />
+      </button>
+    </div>;
+  }
+  return <Group class="tg-progress" title={trNoop("Progress updates")}
+    hint={trNoop("The bot sends short progress updates. You always receive the final reply.")}>
+    <Rule project={null} />
+    <For each={ids()}>{id => <Rule project={id} />}</For>
+    <Show when={available().length}>
+      <Show when={adding()} fallback={
+        <button class="chat-action" disabled={busy()} onClick={() => setAdding(true)}>
+          <Icon name="plus" />{tr("Customize another project")}
+        </button>
+      }>
+        <div class="tg-project">
+          <label for="progress-project">{tr("Zerus project")}</label>
+          <Dropdown id="progress-project" value="" disabled={busy()}
+            options={[{ value: "", label: tr("Choose a project"), disabled: true }, ...available().map(h => ({ value: h.id, label: h.name }))]}
+            onChange={id => { setDraft(id); setAdding(false); }} />
+          <button class="btn ghost" onClick={() => setAdding(false)}>{tr("Cancel")}</button>
+        </div>
+      </Show>
+    </Show>
+  </Group>;
+}
+
+function BadgeLegend() {
+  const groups = [
+    ["global", trNoop("Shared group"), trNoop("For all projects")],
+    ["project", trNoop("Project group"), trNoop("For one project")],
+    ["session", trNoop("Session group"), trNoop("Only for this session")],
+  ] as const;
+  return <>
+    <Group class="tg-legend" title={trNoop("Card icons")}
+      hint={trNoop("The paper plane color shows where you chose the Telegram group.")}>
+      <div class="tg-colors">
+        <For each={groups}>{([scope, label, meaning]) =>
+          <div class="tg-line">
+            <span class="chat-badge" data-scope={scope}>{telegram.badge()}</span>
+            <div class="tg-copy"><strong>{tr(label)}</strong><p>{tr(meaning)}</p></div>
+          </div>}
+        </For>
+      </div>
+    </Group>
+    <p class="tg-notice"><Icon name="info" size={15} />{tr("Use External Chat in the session menu to change progress updates for that session only.")}</p>
   </>;
 }
 

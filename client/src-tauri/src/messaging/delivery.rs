@@ -516,7 +516,20 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         if self.sync_topic_title(i, &title, now)? {
             return Ok(true);
         }
+        let link = &self.store.links[i];
+        let enabled = self.resolve_updates(&link.id, link.update_override);
         let link = &mut self.store.links[i];
+        if enabled != link.cursor.updates_enabled() {
+            if enabled {
+                let page = self.host.read(&link.id, link.cursor.seq, true)?;
+                page.start_updates(&mut link.cursor);
+                link.polled = None;
+            } else {
+                link.stop_updates();
+            }
+            self.persist()?;
+            return Ok(true);
+        }
         let pending_update = link.progress.as_ref().is_some_and(|p| p.update);
         let poll_seconds = if pending_update || (working && link.cursor.updates_enabled()) {
             3

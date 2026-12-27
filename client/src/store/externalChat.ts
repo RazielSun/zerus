@@ -76,8 +76,17 @@ export function createChatBadges(providers: () => readonly Messenger[]) {
   return { session, project };
 }
 
+// The settings form loads lazily, after the session dialog has closed.
+// Consume this navigation hint once, when its provider mounts.
+let revealProgress: string | undefined;
+export function showProgressOnOpen(provider: Messenger) {
+  revealProgress = provider.id;
+}
+
 /** One screen owns one short-lived pairing. Never persist its ticket or the user's token. */
 export function createChatView(provider: Messenger, selection?: ChatSelection) {
+  const focusProgress = !selection && revealProgress === provider.id;
+  if (!selection) revealProgress = undefined;
   const [view, setView] = createSignal<ChatView>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -114,7 +123,7 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
       if (closed || attempt !== generation) return;
       // Only fixed native errors are returned. The token must not be echoed.
       setError(chatError(provider, reason));
-      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "updates", "voice", "automatic", "inherit_automatic", "remove_forum", "open_forum"].includes(command.op))
+      if (["unlink", "disconnect", "confirm", "cancel", "dismiss", "export", "updates", "update_defaults", "voice", "automatic", "inherit_automatic", "remove_forum", "open_forum"].includes(command.op))
         setView(await request({ op: "status" }).catch(() => undefined));
     } finally {
       // Unlink can remove the binding even if leaving the group fails.
@@ -140,7 +149,7 @@ export function createChatView(provider: Messenger, selection?: ChatSelection) {
     if (pending) cancel(pending);
   });
   const problem = () => error() || (view()?.problem ? chatError(provider, view()?.problem) : "");
-  return { view, busy, problem, tested, confirming, setConfirming, run };
+  return { view, busy, problem, tested, confirming, setConfirming, run, focusProgress };
 }
 
 // Translate only known messages. An arbitrary IPC error may contain a credential.

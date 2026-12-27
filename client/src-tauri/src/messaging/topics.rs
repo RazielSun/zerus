@@ -356,7 +356,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         forum: &Forum,
         title: TopicTitle,
         automatic: bool,
-        updates: bool,
+        updates: Option<bool>,
     ) -> Result<()> {
         if self.store.index(&id.selection, Some(&id.machine)).is_some()
             || self
@@ -392,16 +392,21 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             // direct pair so messages sent while disabled cannot leak through.
             return self.attach(id, chat, updates);
         }
-        let page = self.host.read(&id, 0, updates)?;
+        let enabled = self.resolve_updates(&id, updates);
+        let page = self.host.read(&id, 0, enabled)?;
         if page.run != id.selection.run {
             return Err(STALE);
         }
         // Fresh desktop launches can already have an initial prompt. Existing
         // sessions start at the current end of their public Activity.
         let cursor = if automatic {
-            Cursor::default()
+            let mut cursor = Cursor::default();
+            if enabled {
+                page.start_updates(&mut cursor);
+            }
+            cursor
         } else {
-            page.link_cursor(updates)
+            page.link_cursor(enabled)
         };
         self.activation.check()?;
         let thread = api.create_topic(forum.group, &title.name)?;
@@ -432,7 +437,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             title: forum.title.clone(),
             message: thread,
         };
-        self.save_link(id, chat, thread, cursor)
+        self.save_link(id, chat, thread, cursor, updates)
     }
 }
 
@@ -521,7 +526,7 @@ impl<A: Messenger> Worker<A> {
         s: &Selection,
         key: &str,
         launch_project: Option<&str>,
-        updates: bool,
+        updates: Option<bool>,
     ) -> Result<()> {
         let id = self.host.capture(s)?;
         let (forum, title) = self.suggestion(s, launch_project)?;
@@ -593,7 +598,7 @@ impl<A: Messenger> Worker<A> {
         let key = forum.key.clone();
         // Consume before any network call. An unknown createForumTopic
         // result must never be retried by the worker.
-        if let Err(e) = self.export(&s, &key, Some(&launch.project), false) {
+        if let Err(e) = self.export(&s, &key, Some(&launch.project), None) {
             self.auto_error = Some(e);
         }
         (launch.changed)();
