@@ -2443,14 +2443,32 @@ strip, the full list opens over the conversation; turn this off with **Settings 
 Sessions → Expand the collapsed session list on hover**. The collapsed state and
 the docked width are local preferences.
 
-Search names, IDs, folders, branches and models immediately. From two characters,
-content search also reads public Codex, Claude and Kimi messages and saved tool
-events on each host, and DeepSeek messages through a running native host
-([DeepSeek](#deepseek)). Project, machine and state filters narrow results; the all-sessions
-view includes archives. Results open the recorded message; **Back to latest
-activity** returns to the live timeline. **Limited history searched**, **Some
-history unavailable** and excerpt labels describe incomplete coverage. Internal
-reasoning and system instructions are excluded.
+Press **Ctrl+F** (**⌘F** on Mac) to search the selected session. Without a
+selection, search covers all sessions. Choose **All sessions** or press
+**Ctrl+Shift+F** (**⌘⇧F** on Mac) to widen the search and keep your text.
+**Escape** resets the query, scope, source filter and preview.
+
+**Conversation** searches your messages and agent replies. Pick **Mine** or
+**Replies** to see just one side. Open **More** for tool calls, tool output,
+messages between agents, logs and events, unknown sources or all activity.
+These filters use the roles and sender information saved with each message.
+Some providers omit the recipient, so an agent reply can lack a clear addressee.
+
+Across sessions, **Conversation** and **All activity** also match names, IDs,
+folders, branches and models immediately. From two characters, content search
+reads public Codex, Claude and Kimi messages and saved tool events on each host,
+and DeepSeek messages through a running native host ([DeepSeek](#deepseek)).
+Project, machine and state filters narrow these results. The all-sessions view
+includes archives. Expand a session group to see its matches. Results open the
+recorded message. **Back to latest activity** returns to the live timeline.
+Internal reasoning and system instructions are excluded.
+
+Open **Search index** in the bottom bar to check each computer separately.
+It shows the current phase, files remaining, elapsed time and unavailable
+histories. An estimate appears once the remaining size and processing rate
+are known. Each pass runs for up to two minutes. If work remains, choose
+**Continue indexing** or run another search to resume. **Partial results**
+opens the same details.
 
 The local search cache grows on demand up to 1 GiB per state directory.
 The host can report that it is indexing, has evicted older entries at capacity,
@@ -2531,7 +2549,8 @@ application and window switchers.
 | Next / previous session that needs attention | Alt+Shift+↓ / ↑ | ⌥⇧↓ / ↑ |
 | New session | Ctrl+N | ⌘N |
 | Rename session | F2 | F2 |
-| Search sessions | Ctrl+F | ⌘F |
+| Find in current session | Ctrl+F | ⌘F |
+| Search all sessions | Ctrl+Shift+F | ⌘⇧F |
 | Refresh | Ctrl+R, F5 | ⌘R, F5 |
 | Next / previous tab (Activity, Terminal, Native UI, Processes, Task View) | Ctrl+Tab / Ctrl+Shift+Tab | ⌃Tab / ⌃⇧Tab |
 | Switch between Activity and Terminal | Ctrl+` | ⌃` |
