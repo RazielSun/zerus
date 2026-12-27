@@ -269,8 +269,7 @@ it("stores only the offered device options and keeps their values while the owne
   setSection("extensions");
   mount();
   const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY)!);
-  expect(document.querySelectorAll(".extension-option")).toHaveLength(optionIds.length);
-  expect(find('[data-setting="packageNotices"]').closest(".set-group")?.getAttribute("data-setting")).toBe("extension-packages");
+  expect(document.querySelectorAll(".extension-option")).toHaveLength(optionIds.length - 1);
   try {
     for (const id of ["machineCards", "limitPreview"] as const) {
       const option = extensionOptions[id], control = find(`[aria-label="${option.label}"]`);
@@ -287,6 +286,7 @@ it("stores only the offered device options and keeps their values while the owne
     expect(await setExtensionOption("machineCards", 8)).toBe(false);
     expect(extensionOption("machineCards")).toBe(2);
     for (const id of ["tokenShortcut", "packageNotices"] as const) {
+      if (id === "packageNotices") type(find(".extension-tools input"), "Local package notices");
       const control = find(`[data-setting="${id}"] [role=switch]`);
       expect(control.getAttribute("aria-checked")).toBe("true");
       control.click();
@@ -295,8 +295,10 @@ it("stores only the offered device options and keeps their values while the owne
       expect(extensionOption(id)).toBe(false);
       expect(extensionEnabled("analytics.tokens")).toBe(true);
     }
+    type(find(".extension-tools input"), "");
     await setExtensionEnabled("analytics.tokens", false);
     expect(find('[data-setting="tokenShortcut"] [role=switch]').hasAttribute("disabled")).toBe(true);
+    type(find(".extension-tools input"), "Local package notices");
     expect(find('[data-setting="packageNotices"] [role=switch]').hasAttribute("disabled")).toBe(false);
     await setExtensionEnabled("analytics.tokens", true);
     expect(extensionOption("tokenShortcut")).toBe(false);
@@ -316,7 +318,10 @@ it("keeps default-on extensions inactive if device preferences were unavailable"
   expect(extensionOption("packageNotices")).toBe(false);
   expect(extensionOption("tokenShortcut")).toBe(false);
   expect(await setExtensionOption("machineCards", 1)).toBe(false);
-  expect(document.querySelectorAll(".extension-option button:disabled")).toHaveLength(optionIds.length);
+  expect(document.querySelectorAll(".extension-option button:disabled")).toHaveLength(optionIds.length - 1);
+  type(find(".extension-tools input"), "Local package notices");
+  expect(find('[data-setting="packageNotices"] [role=switch]').hasAttribute("disabled")).toBe(true);
+  type(find(".extension-tools input"), "");
   for (const id of extensionIds) {
     expect(extensionEnabled(id)).toBe(false);
     expect(await setExtensionEnabled(id, true)).toBe(false);
@@ -471,7 +476,8 @@ it("opens extension profiles from Settings search and the manager button", async
   await vi.waitFor(() => expect(find("dialog.extension-profiles")?.hasAttribute("open")).toBe(true));
   find("dialog.extension-profiles").dispatchEvent(new Event("cancel", { cancelable: true }));
   expect(find("dialog.extension-profiles")).toBeNull();
-  find('[data-setting="extension-profiles"]').click();
+  find(".extension-more").click();
+  find('[role=option][data-value="profiles"]').click();
   expect(find("dialog.extension-profiles").hasAttribute("open")).toBe(true);
 });
 
@@ -514,7 +520,8 @@ it("moves hidden launchers without enabling them and resets separately from the 
   mount();
   try {
     await setLauncherVisible("claude", false);
-    find(".extension-heading button").click();
+    find(".extension-more").click();
+    find('[role=option][data-value="order"]').click();
     expect(parts()).toHaveLength(10);
     expect(find(".extension-order-caption button").hasAttribute("disabled")).toBe(true);
     const claude = find('[data-part="claude"]');
@@ -570,7 +577,8 @@ it("refuses overlapping moves and reports an unsaved order", async () => {
   await settingsReady;
   setSection("extensions");
   mount();
-  find(".extension-heading button").click();
+  find(".extension-more").click();
+  find('[role=option][data-value="order"]').click();
   let resolve!: (v: boolean) => void;
   const save = vi.spyOn(preferences, "setSetting").mockImplementationOnce(() => new Promise(r => { resolve = r; }));
   const row = find('[data-part="claude"]');

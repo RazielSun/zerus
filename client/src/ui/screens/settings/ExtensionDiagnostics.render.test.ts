@@ -136,11 +136,13 @@ it("labels the pause across manager tabs while preserving switches, filters and 
   await vi.waitFor(() => expect(host.querySelector(installed)).toBeTruthy());
   const before = saved();
   expect(before.providerStates.length).toBeGreaterThan(0);
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
   click("Customize order");
   click("Plan & agents");
   const order = () => [...host.querySelectorAll(".extension-order li")].map(li => li.textContent);
   const items = order();
   expect(items.length).toBeGreaterThan(0);
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
   click("Troubleshoot extensions");
   click("Pause in this window");
   expect(statuses()).toEqual(["Paused for diagnostics", "Paused for diagnostics"]);

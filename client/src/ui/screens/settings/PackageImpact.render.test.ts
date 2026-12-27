@@ -10,10 +10,12 @@ import kiln from "../../../extensions/examples/catalogs/kiln.json";
 import { packageReference } from "../../../extensions/profilePackages";
 import { restoreSettings, setSetting, settingsReady } from "../../../store/settings";
 import { CatalogPackageAction, LocalPackages, PackageImport, ProfilePackageAction } from "./ExtensionPackages";
+import { ListingDetails } from "./PackageImpact";
 
 const host = document.createElement("section");
 const batch = kiln.packages[0] as PackagePreview;
 const entry = { text: JSON.stringify(batch.manifest), item: batch, reference: packageReference(batch) };
+const listing = extensionCatalog.find((p): p is CatalogPackage => p.id === batch.manifest.id && p.kind === "package")!;
 let dispose: () => void;
 const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]")!;
 
@@ -97,6 +99,48 @@ it("keeps a withdrawn rollback warning and the one-use consequence in the same d
   expect(write).not.toHaveBeenCalled();
 });
 
+it("displays publisher text without rendering links or markup", () => {
+  const metadata = { ...listing.official!, support: '<a href="https://example.org">help</a>', dataUse: "<img src=x>" };
+  dispose = render(() => createComponent(ListingDetails, { metadata }), host);
+  expect(host.textContent).toContain(metadata.support);
+  expect(host.textContent).toContain(metadata.dataUse);
+  expect(host.querySelector("a, img")).toBeNull();
+});
+
+it("reviews the target listing on update without attributing it to the old local version", async () => {
+  const current = installed(listing.id);
+  const write = mock([{ ...current, digest: "b".repeat(64), manifest: { ...current.manifest, version: "0.9.9" } }]);
+  vi.spyOn(packages, "preview").mockResolvedValue(batch);
+  dispose = render(() => createComponent(CatalogPackageAction, { entry: listing }), host);
+  click(host, "Review update…");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Replacing installed version 0.9.9"));
+  const source = dialog().querySelector(".pkg-origin")!;
+  expect(source.textContent).toContain(listing.official!.dataUse);
+  expect(source.textContent).toContain(listing.official!.support);
+  expect(source.textContent).not.toContain("Zerus contributors");
+  expect(source.querySelector("a")).toBeNull();
+  click(dialog(), "Cancel");
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("distinguishes a matching local rollback copy from a publisher-bound one (signed %s)", signed => {
+  const previous = installed(listing.id);
+  const current = { ...previous, previous, digest: "b".repeat(64), manifest: { ...previous.manifest, version: "2.0.0" },
+    ...(signed && { publisherKey: "c".repeat(64), publisherSequence: 11 }) };
+  const write = mock([current]);
+  dispose = render(() => createComponent(LocalPackages, {}), host);
+  expect(host.textContent).not.toContain(listing.official!.dataUse);
+  click(host, "Roll back…");
+  const source = dialog().querySelector(".pkg-origin")!;
+  expect(source.textContent).toContain("Local rollback copy");
+  expect(source.textContent).toContain(signed ? "Unverified" : "Matches the version in the Zerus catalog.");
+  expect(source.textContent!.includes(listing.official!.dataUse)).toBe(!signed);
+  expect(dialog().querySelector(".pkg-identity h3")!.textContent).toBe(signed ? listing.id : listing.title);
+  expect(source.querySelector("a")).toBeNull();
+  click(dialog(), "Cancel");
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("offers the fixed project support link only when reviewing the exact example through the example channel", async () => {
   const write = mock([]);
   vi.spyOn(packages, "preview").mockResolvedValue(batch);
@@ -121,6 +165,8 @@ it("offers the fixed project support link only when reviewing the exact example 
     } else {
       expect(source.textContent).toContain("Unsigned catalog");
       expect(source.textContent).toContain("Unverified");
+      expect(source.textContent).not.toContain(listing.official!.dataUse);
+      expect(dialog().querySelector(".pkg-identity h3")!.textContent).toBe(listing.id);
       expect(source.querySelector("button, a")).toBeNull();
     }
     click(dialog(), "Cancel");
@@ -138,6 +184,8 @@ it("refuses an expired signed offer at submit even before the expiry timer runs"
   dispose = render(() => createComponent(CatalogPackageAction, { entry: signed }), host);
   click(host, "Review installation…");
   await vi.waitFor(() => expect(dialog()).toBeTruthy());
+  expect(dialog().querySelector(".pkg-origin")!.textContent).toContain("Unverified");
+  expect(dialog().querySelector(".pkg-identity h3")!.textContent).toBe(listing.id);
   vi.spyOn(Date, "now").mockReturnValue(edition.expiresAt * 1000);
   click(dialog(), "Install");
   expect(dialog().textContent).toContain("This catalog has expired");

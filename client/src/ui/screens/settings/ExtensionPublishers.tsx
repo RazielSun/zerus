@@ -6,7 +6,10 @@ import { appBuildInfo, refreshAppBuildInfo } from "../../../store/buildInfo";
 import { Icon } from "../../lib/icons";
 import "../../styles/extension-publishers.css";
 
-const github = "https://github.com/ufna/zerus/";
+// The live review queue and registry have a separate repository. Historical
+// records still refer to the Zerus build and its original commits.
+const upstream = "https://github.com/ufna/zerus/";
+const registry = "https://github.com/ufna/zerus-extensions/";
 const states = { active: () => tr("Accepting submissions"), frozen: () => tr("Suspended"), retired: () => tr("Support ended") };
 const decisions: Record<string, () => string> = {
   bootstrap: () => tr("Original publisher"), register: () => tr("Namespace registered"),
@@ -27,11 +30,11 @@ function revision() {
   const build = appBuildInfo();
   return build?.sourceDirty === false && build.sourceCommit?.match(/^[a-f0-9]{40}$/) ? build.sourceCommit : "main";
 }
-function GitHub(props: { path: string; label: string }) {
+function GitHub(props: { path: string; label: string; registry?: boolean }) {
   const [failed, setFailed] = createSignal(false);
   async function open() {
     setFailed(false);
-    try { await sessionFileExternal(github + props.path); }
+    try { await sessionFileExternal((props.registry ? registry : upstream) + props.path); }
     catch { setFailed(true); }
   }
   return <>
@@ -190,8 +193,8 @@ export function ExtensionPublishers(props: { query: string; clear(): void }) {
         <p>{tr("This build lists who can propose releases on GitHub. Verify signing keys separately.")}</p>
       </div>
       <div class="ep-actions">
-        <GitHub path="pulls?q=is%3Aopen+is%3Apr+label%3Aextensions" label={tr("Review queue")} />
-        <GitHub path="blob/main/catalog/publishers.json" label={tr("Current registry")} />
+        <GitHub registry path="pulls" label={tr("Review queue")} />
+        <GitHub registry path="blob/main/catalog/publishers.json" label={tr("Current registry")} />
       </div>
     </header>
     <Show when={!rows.loading} fallback={<p role="status">{tr("Loading publishers…")}</p>}>

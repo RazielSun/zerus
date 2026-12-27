@@ -4,8 +4,8 @@ import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount,
 import { Portal } from "solid-js/web";
 import { catalogBlockReason, type CatalogEdition, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import { extensionsPaused } from "../../../extensions/diagnostics";
-import { catalogPackageFor, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
-import { offerOrigin, packageImpact, type PackageOrigin } from "../../../extensions/packageImpact";
+import { catalogText, verifyCatalogPackage, type CatalogPackage } from "../../../extensions/extensionCatalog";
+import { offerOrigin, packageImpact, reviewListing, type PackageOrigin } from "../../../extensions/packageImpact";
 import { profileLibraries } from "../../../extensions/profileManager";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
@@ -119,23 +119,23 @@ function Capabilities(props: { item: PackagePreview }) {
   </>;
 }
 
-function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage; origin: PackageOrigin }) {
+function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPackage; origin: PackageOrigin; publisherKey?: string }) {
   const manifest = () => props.item.manifest;
-  const entry = createMemo(() => catalogPackageFor(props.item));
+  const entry = createMemo(() => reviewListing(props.item, props.origin, props.publisherKey));
   const removed = () => props.replacing?.manifest.permissions.filter(p => !manifest().permissions.includes(p));
   return <>
     <header class="pkg-identity">
       <div>
-        <h3><bdi><Show when={entry()} fallback={manifest().id}>{item => tr(item().title)}</Show></bdi></h3>
+        <h3><bdi><Show when={entry()} fallback={manifest().id}>{item => catalogText(item(), "title")}</Show></bdi></h3>
         <span class="chip tabular" dir="ltr">{manifest().version}</span>
         <Show when={entry()}><bdi dir="ltr">{manifest().id}</bdi></Show>
       </div>
-      <p><Show when={entry()} fallback={contributionSummary(manifest())}>{item => tr(item().description)}</Show></p>
+      <p><Show when={entry()} fallback={contributionSummary(manifest())}>{item => catalogText(item(), "description")}</Show></p>
       <Show when={props.replacing}>{prior =>
         <p class="pkg-replaces">{tr("Replacing installed version %1", prior().manifest.version)}</p>
       }</Show>
     </header>
-    <PackageSource item={props.item} origin={props.origin} />
+    <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
     <PackagePreviewPanel item={props.item} />
     <section class="pkg-grants">
       <h4>{tr("What this package can show")}</h4>
@@ -160,19 +160,19 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
 
 function Details(props: {
   item: PackagePreview; inCard?: boolean; replacing?: InstalledPackage; origin: PackageOrigin;
-  impact?: ReturnType<typeof packageImpact>;
+  impact?: ReturnType<typeof packageImpact>; publisherKey?: string;
 }) {
   const manifest = () => props.item.manifest;
   return <div class="pkg-details">
     <Show when={props.inCard} fallback={<>
-      <ReviewSummary item={props.item} origin={props.origin} replacing={props.replacing} />
+      <ReviewSummary item={props.item} origin={props.origin} replacing={props.replacing} publisherKey={props.publisherKey} />
       <Show when={props.impact}>{info => <ImpactDetails impact={info()} />}</Show>
       <details class="pkg-explanation">
         <summary><Icon name="chevron-right" />{tr("How it works")}</summary>
         <Capabilities item={props.item} />
       </details>
     </>}>
-      <PackageSource item={props.item} origin={props.origin} />
+      <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
       <strong>{tr("Capabilities")}</strong>
       <Capabilities item={props.item} />
     </Show>
@@ -432,7 +432,7 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action === "update" && r().edition && r().replacing && withdrawn(r().replacing!)}>
             <p class="notice pkg-version-warning">{tr("The rollback copy is withdrawn. Its warning will stay on this device. Earlier clients cannot open a package list with saved warnings.")}</p>
           </Show>
-          <Details item={r().item} replacing={r().replacing} origin={r().origin} impact={impact()} />
+          <Details item={r().item} replacing={r().replacing} origin={r().origin} impact={impact()} publisherKey={r().publisherKey} />
           <Show when={["install", "update"].includes(r().change.action)}>
             <Switch>
               <Match when={groupRules(r().item.manifest)?.display === "percentage"}>
@@ -665,7 +665,9 @@ export function PackageImport(props: { label: string; before(): void; installed?
   </>;
 }
 
-export function LocalPackages(props: { children?: JSX.Element; visible?: boolean; matches?(item: InstalledPackage): boolean }) {
+export function LocalPackages(props: {
+  children?: JSX.Element; visible?: boolean; tools?: boolean; browse?(): void; matches?(item: InstalledPackage): boolean;
+}) {
   usePackages();
   const withdrawn = useWithdrawalCheck();
   const [intent, open] = createSignal<Intent>();
@@ -697,17 +699,25 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
       setCopied(item.digest);
     } catch { setError(tr("Could not copy the package.")); }
   }
+  const tools = () => props.tools !== false;
   return <Show when={props.visible !== false}><Group anchor="extension-packages" title={trNoop("Local packages")}
-    hint={packages.supported() ? trNoop("Add Overview counters, session views and side panel cards using JSON. Try an example or import your own package.")
-      : trNoop("Open the desktop app to manage local packages.")}>
-    {props.children}
+    hint={!packages.supported() ? trNoop("Open the desktop app to manage local packages.") :
+      tools() ? trNoop("Add Overview counters, session views and side panel cards using JSON. Try an example or import your own package.") : undefined}>
+    <Show when={tools()}>{props.children}</Show>
     <Show when={packages.supported()}>
-      <Actions>
-        <PackageImport label={tr("Import JSON…")} before={() => setError("")} />
-        <Show when={packages.failed()}>
-          <button class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
-        </Show>
-      </Actions>
+      <Show when={tools() || packages.failed() || !packages.snapshot()?.packages.length}>
+        <Actions>
+          <Show when={tools()}>
+            <PackageImport label={tr("Import JSON…")} before={() => setError("")} />
+          </Show>
+          <Show when={packages.failed()}>
+            <button class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
+          </Show>
+          <Show when={!tools() && packages.snapshot()?.packages.length === 0 && props.browse}>
+            <button class="btn small" type="button" onClick={() => props.browse?.()}>{tr("Catalog")}</button>
+          </Show>
+        </Actions>
+      </Show>
       <Show when={packages.failed() || error()}>
         <p class="set-foot" role="alert">{packages.failed() ? message("storage") : error()}</p>
       </Show>
@@ -715,15 +725,15 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
         <p class="set-foot">{tr("Disabling a package keeps its files, rollback copy and saved data.")}</p>
       </Show>
       <For each={packages.snapshot()?.packages.filter(item => !props.matches || props.matches(item))}>{item => {
-        const entry = catalogPackageFor(item);
+        const entry = reviewListing(item, "installed", item.publisherKey);
         const impact = createMemo(() => packageImpact(item, "installed", packages.snapshot(), library()));
         const disabling = () => item.enabled || !!item.incompatible;
         const review = () => disabling() ? impact().profiles.some(p => p.before === "enabled") :
           withdrawn(item) || !!impact().shared.length;
         return <ExtensionCard kind="package" id={item.manifest.id} version={item.manifest.version}
-          title={entry ? tr(entry.title) : item.manifest.id}
+          title={entry ? catalogText(entry, "title") : item.manifest.id}
           summary={<>
-            {entry ? tr(entry.description) : contributionSummary(item.manifest)}
+            {entry ? catalogText(entry, "description") : contributionSummary(item.manifest)}
             <Show when={impact().profiles.length}> <span class="chip">{tr("Profiles (%1)", impact().profiles.length)}</span></Show>
             <Show when={impact().shared.length}> <span class="chip">{tr("Shared views (%1)", impact().shared.length)}</span></Show>
             <Show when={item.publisherKey}> <span class="chip">{tr("Signed package")}</span></Show>
@@ -759,7 +769,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
               origin: e.currentTarget, revision: packages.snapshot()!.revision })}>{tr("Remove…")}</button>
           </Actions>}>
           <ImpactDetails impact={impact()} />
-          <Details item={item} origin="installed" inCard />
+          <Details item={item} origin="installed" inCard publisherKey={item.publisherKey} />
           <Show when={item.rollbackIncompatible}>{reason =>
             <p class="ec-warning">{tr("Rollback unavailable.")} {mismatchLabel(reason())}</p>
           }</Show>
@@ -774,7 +784,7 @@ export function LocalPackages(props: { children?: JSX.Element; visible?: boolean
           }</Show>
         </ExtensionCard>;
       }}</For>
-      <PackageDiagnostics />
+      <Show when={tools()}><PackageDiagnostics /></Show>
       <Show when={intent()} keyed>{i => <PackageDialog intent={i} close={() => open(undefined)} />}</Show>
     </Show>
     <SavedActivitySnapshot />

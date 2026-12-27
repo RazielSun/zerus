@@ -79,6 +79,14 @@ class Submission(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate"):
             review.review(self.root, self.bootstrap, self.commit(), "alex", 10)
 
+    def test_publisher_authority_does_not_cover_official_selection(self):
+        (self.catalog / "official-sources.lock").write_text('{"schema":1,"sources":[]}')
+        with self.assertRaisesRegex(ValueError, "one namespace"):
+            review.review(self.root, self.base, self.commit(), "alex", 10)
+        self.submit()
+        with self.assertRaisesRegex(ValueError, "one namespace"):
+            review.review(self.root, self.base, self.commit(), "alex", 10)
+
     def test_publication_requires_a_current_active_account_and_independent_approval(self):
         self.submit()
         head = self.commit()

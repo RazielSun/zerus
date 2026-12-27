@@ -407,31 +407,40 @@ jobs:
           persist-credentials: false
       # Use the protected base's Python and Rust tools before running any
       # build step from the proposed tree. This check grants no approval.
-      - name: Check extension proposals against the base registry
+      - name: Check extension data against the reviewed catalog
         if: github.event_name == 'pull_request'
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           PROPOSAL: ${{ github.event.pull_request.head.sha }}
-          SUBMITTER: ${{ github.event.pull_request.user.login }}
-          ACCOUNT_ID: ${{ github.event.pull_request.user.id }}
         run: |
           set -euo pipefail
           ancestor=$(git merge-base "$BASE" "$PROPOSAL")
-          if git diff --quiet "$ancestor" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json'; then exit 0; fi
-          if [[ "$BASE" == cae2b6a9656ad09dbae1201b93e3f94170895624 ]]; then
-            echo '::warning::No base publisher registry yet. Bootstrap requires separate manual review.'
-            exit 0
-          fi
+          if git diff --quiet "$ancestor" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json' \
+            'catalog/official-*.lock' client/src/extensions/official.json; then exit 0; fi
           sandbox=$(mktemp -d "$RUNNER_TEMP/extension-review.XXXXXXXX")
           trap 'git worktree remove --force "$sandbox/base" || true; rm -rf -- "$sandbox"' EXIT
           git worktree add --quiet --detach "$sandbox/base" "$BASE"
+          if ! test -f "$sandbox/base/scripts/extensions/sync.py"; then
+            # The first snapshot may add the new pins but must preserve
+            # every byte of the registry and the original Kiln release.
+            git diff --exit-code "$BASE" "$PROPOSAL" -- 'catalog/*/*' 'catalog/*.json'
+            echo '::warning::Bootstrap requires separate operator review of the upstream commit.'
+            exit 0
+          fi
+          revision=$(git show "$PROPOSAL:catalog/official-revision.lock")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          git clone --quiet --single-branch --branch main --no-tags --no-checkout \
+            https://github.com/ufna/zerus-extensions.git "$sandbox/catalog"
+          git -C "$sandbox/catalog" merge-base --is-ancestor "$revision" origin/main
+          git -C "$sandbox/catalog" checkout --quiet --detach "$revision"
           (
             cd "$sandbox/base"
             export CARGO_TARGET_DIR="$sandbox/target" RUSTUP_TOOLCHAIN=1.100.1
             rustup toolchain install 1.100.1 --profile minimal
             cargo fetch --locked --manifest-path crates/extension-contract/Cargo.toml
-            python3 -EBs catalog/review.py --head "$PROPOSAL" --actor "$SUBMITTER" --actor-id "$ACCOUNT_ID"
+            python3 -EBs scripts/extensions/sync.py "$sandbox/catalog" --revision "$revision" \
+              --app "$GITHUB_WORKSPACE" --check
           )
       - name: Reclaim unused hosted Ubuntu tools
         run: python3 scripts/ci/ubuntu-disk.py prepare
@@ -534,6 +543,11 @@ jobs:
           CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B crates/extension-contract/tests/catalog.py
           CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B -m unittest discover -s catalog -p 'test_*.py'
           CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B catalog/review.py --audit
+          CARGO_TARGET_DIR="$PWD/target" RUSTUP_TOOLCHAIN=1.100.1 python3 -B catalog/official.py --check client/src/extensions/official.json
+          export HGS_TEST_BIN="$GITHUB_WORKSPACE/target/debug/hgs"
+          test -x "$HGS_TEST_BIN"
+          python3 -B scripts/extensions/test_submit.py
+          python3 -B scripts/extensions/test_sync.py
           cargo +1.100.1 fmt --check --manifest-path crates/extension-repository/Cargo.toml
           cargo +1.100.1 clippy --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target --all-targets -- -D warnings
           cargo +1.100.1 test --locked --manifest-path crates/extension-repository/Cargo.toml --target-dir target

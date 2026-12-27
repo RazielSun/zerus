@@ -22,10 +22,23 @@ export function offerOrigin(entry: CatalogFileEntry, catalog?: CatalogFile): Pac
 
 const examplePin = packageReference(example.packages[0] as PackagePreview);
 
+// An exact installed match describes the package contents, not how it
+// arrived. Rollback keeps the current publisher key, even though the
+// previous manifest itself carries no key.
+export function reviewListing(item: PackagePreview, origin: PackageOrigin, publisherKey?: string) {
+  const entry = catalogPackageFor(item);
+  if (!entry?.official) return entry;
+  if (publisherKey || ("publisherKey" in item && item.publisherKey)) return;
+  if (origin === "bundled" || origin === "installed" || origin === "rollback") return entry;
+}
+
 // Credit the example shipped in this build. The submitting party and the
 // key that can update a package are separate from these credits.
 export function matchesExample(item: PackagePreview, origin: PackageOrigin) {
-  if (origin === "bundled") return !!catalogPackageFor(item);
+  if (origin === "bundled") {
+    const entry = catalogPackageFor(item);
+    return !!entry && !entry.official;
+  }
   return (origin === "example" || origin === "release") && matchesPackage(examplePin, item);
 }
 

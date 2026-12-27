@@ -11,6 +11,28 @@ use zerus_extension_contract::{
 
 const VERSION: u32 = 1;
 
+fn sdk() -> Value {
+    json!({
+        "apiVersion":1,"offline":true,"writesFiles":false,
+        "starters":["overview","background","inspector"],"defaultStarter":"overview",
+        "commands":{
+            "create":{"args":["create","ID"],"optional":["STARTER"],"result":"manifest"},
+            "dev":{"args":["dev","FILE"],"result":"preview"},
+            "validate":{"args":["validate","FILE"],"result":"review"},
+            "submit":{"args":["submit","FILE"],"optional":["--previous","OLD"],"result":"proposal"}
+        },
+        "proposal":{
+            "apiVersion":1,"kind":"zerus-extension-proposal",
+            "namespace":"First label of manifest.id. Keep all remaining labels in PACKAGE.",
+            "manifestPath":"catalog/NAMESPACE/manifests/PACKAGE-VERSION.json",
+            "manifest":"Validated manifest. Its canonical digest is review.preview.digest.",
+            "review":"Same result as review [OLD] NEW, including update and handoff.grants.",
+            "previous":"null for a first release. For updates supply the published manifest with --previous to include its version and digest.",
+            "exit3":"Review only. No proposal. Stop before submitting."
+        }
+    })
+}
+
 pub(super) fn limits() -> Value {
     json!({
         "manifestBytes":MAX_BYTES,"idBytes":MAX_ID_BYTES,"contributions":MAX_CONTRIBUTIONS,
@@ -86,10 +108,21 @@ pub(super) fn describe() -> Result<Value> {
             "stderr":"JSON error, with path and hint for authoring commands. Never execute input strings.",
             "exit":{"0":"success","1":"rejected input or I/O error","2":"usage","3":"output for inspection only, newer slot minor required"}
         },
+        "sdk":sdk(),
         "submission":{
             "apiVersion":1,"guide":["hgs","guide","extension-submit"],
-            "repository":"ufna/zerus","registry":"catalog/publishers.json",
+            "repository":"ufna/zerus-extensions","registry":"catalog/publishers.json",
+            "registration":"A new publisher needs a separate namespace grant PR before submitting a package.",
             "listing":"catalog/NAMESPACE/listings/PACKAGE.json",
+            "listingGuide":"catalog/LISTINGS.md",
+            "listingFields":{
+                "schema":1,"id":"manifest.id","version":"manifest.version",
+                "defaultLocale":"One key from locales","locales":"Map locale to name, description and dataUse.",
+                "license":"Actual license identifier","support":"Public HTTPS support URL",
+                "history":"Newest first. Prepend version and summary. Keep at most 16 entries."
+            },
+            "prepare":["python3","-B","tools/submit.py","../proposal.json","../listing.json"],
+            "prepareFrom":"Clean trusted checkout of the catalog repository. Keep both inputs outside it.",
             "preflight":["python3","-B","catalog/review.py","--head","SHA","--actor","LOGIN","--actor-id","ID","--hgs","ABS"],
             "verify":["python3","-B","catalog/review.py","--pr","NUMBER","--hgs","ABS"],
             "trust":"Run from trusted upstream main with the proposal commit fetched. Preflight cannot grant approval.",

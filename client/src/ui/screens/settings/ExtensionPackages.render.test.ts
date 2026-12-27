@@ -87,7 +87,8 @@ async function mount(initial: InstalledPackage[] = [], manager = false) {
   });
   document.body.append(host);
   dispose = render(() => manager ? createComponent(ExtensionsSection, {}) : createComponent(LocalPackages, {}), host);
-  await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
+  if (manager) await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
+  else await vi.waitFor(() => expect(button("Import JSON…").disabled).toBe(false));
   return { mutations, externalChange: () => { snapshot = { ...snapshot, revision: 2 }; refresh(); } };
 }
 
@@ -510,6 +511,8 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
 
 it("reviews only loaded Activity counts and keeps the device comparison manageable after removal", async () => {
   const { mutations } = await mount([], true);
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
+  host.querySelector<HTMLButtonElement>('[role=option][data-value="packages"]')!.click();
   button("Import JSON…").click();
   button("Activity example").click();
   const input = host.querySelector("textarea")!.value;

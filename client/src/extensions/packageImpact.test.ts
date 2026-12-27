@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import batch from "./examples/catalogs/kiln.json";
 import studio from "./examples/profiles/studio.json";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
-import { matchesExample, offerOrigin, packageImpact } from "./packageImpact";
+import { matchesExample, offerOrigin, packageImpact, reviewListing } from "./packageImpact";
 import type { InstalledPackage, PackagePreview } from "./packages";
 import { packageReference } from "./profilePackages";
 import type { ExtensionProfile } from "./profiles";
@@ -31,6 +31,20 @@ it("keeps example credits separate from a file, an unsigned listing and the sign
   expect(matchesExample({ ...shipped, digest: item.digest }, "bundled")).toBe(false);
   for (const origin of ["installed", "kit", "import", "catalog", "signed", "rollback"] as const) {
     expect(matchesExample(shipped, origin)).toBe(false);
+  }
+});
+
+it("keeps reviewed listing metadata tied to both exact contents and the review channel", () => {
+  const item = batch.packages[0] as PackagePreview;
+  expect(matchesExample(item, "bundled")).toBe(false);
+  for (const origin of ["installed", "rollback", "bundled"] as const) {
+    expect(reviewListing(item, origin)?.official?.namespace).toBe("kiln");
+    expect(reviewListing(item, origin, "a".repeat(64))).toBeUndefined();
+    expect(reviewListing({ ...item, digest: "e".repeat(64) }, origin)).toBeUndefined();
+    expect(reviewListing({ ...item, manifest: { ...item.manifest, permissions: [] } }, origin)).toBeUndefined();
+  }
+  for (const origin of ["catalog", "signed", "https", "test", "example", "release", "import", "kit"] as const) {
+    expect(reviewListing(item, origin)).toBeUndefined();
   }
 });
 

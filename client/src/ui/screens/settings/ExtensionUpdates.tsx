@@ -1,3 +1,4 @@
+import { catalogText } from "../../../extensions/extensionCatalog";
 import { SafetyHistory, blockedMessage } from "./ExtensionSafety";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js";
 import type { CatalogFile } from "../../../extensions/catalogFile";
@@ -109,7 +110,7 @@ export function ExtensionUpdates(props: Props) {
   }
   function card(item: Update) {
     const id = item.current.manifest.id;
-    const title = item.entry && "kind" in item.entry ? tr(item.entry.title) : id;
+    const title = item.entry && "kind" in item.entry ? catalogText(item.entry, "title") : id;
     return <article class="eu-card ec-card" tabindex="-1" data-update={id}>
       <header>
         <div><h4><bdi>{title}</bdi></h4>

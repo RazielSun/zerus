@@ -82,7 +82,8 @@ it("shares the reader, manages card order across revocation and preserves dorman
     await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(snapshot.revision));
   };
   await vi.waitFor(() => expect(sources()[progress]).toEqual(["studio.alpha", "studio.beta"]));
-  select(".extension-heading button").click();
+  select(".extension-more").click();
+  select('[role=option][data-value="order"]').click();
   select(".extension-order .extension-filters button:last-child").click();
   expect(parts()).toEqual(defaultPlan);
   expect(select('[data-part="package-progress"] .chip').textContent).toBe("Local package");

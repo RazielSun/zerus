@@ -5,16 +5,16 @@
     overflow-wrap: anywhere;
     line-height: 1.45;
   }
-  .pkg-origin dl, .pkg-placement {
+  .pkg-origin dl, .ec-listing dl, .pkg-placement {
     display: flex;
     flex-wrap: wrap;
     gap: 7px 16px;
   }
-  .pkg-origin dt, .pkg-placement span {
+  .pkg-origin dt, .ec-listing dt, .pkg-placement span {
     color: var(--z-color-text-3);
     font-size: var(--fs-xs);
   }
-  .pkg-origin dd { margin: 0; color: var(--z-color-text); }
+  .pkg-origin dd, .ec-listing dd { margin: 0; color: var(--z-color-text); overflow-wrap: anywhere; user-select: text; }
   .pkg-origin p { margin-top: 4px; }
   .pkg-origin .pkg-support {
     display: inline-flex;

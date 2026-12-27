@@ -1,26 +1,35 @@
 # Extensions
 
-[Create your first package](extension-author.md) with the installed
-`hgs extension` commands. Generate an example, preview it on synthetic
-sessions, compare permissions and test an upgrade before sharing it.
-You can [delegate a release](extension-author.md#delegate-a-release)
-to an agent. The CLI uses a separate signer, a chosen distribution
-destination and the same native package store as Settings.
+Open **Settings → Extensions** to manage this computer's providers,
+optional features and installed packages. Browse the offline **Catalog**
+to add views. A package selects supported metrics, filters or side panel
+cards. Zerus owns the data and operations and never runs package code.
 
-Zerus ships trusted built-ins with separate capabilities for desktop
-presentation, Activity processing and provider integration. The host owns
-permissions and operations. Separately, people can install local JSON
-packages that select existing Overview metrics and session views. Zerus never executes
-package code.
+[Create your first package](extension-author.md) with the installed
+`hgs extension` commands. Use `create` for a starter, `dev` for a synthetic
+preview, `validate` to check permissions and compatibility and `submit` for
+a local proposal. An AI agent can follow `hgs guide extension` and
+`hgs guide extension-submit`. The [submission guide](extension-author.md#propose-a-listing-or-a-new-api)
+explains how to propose packages in [ufna/zerus-extensions](https://github.com/ufna/zerus-extensions).
+For independent distribution, you can [delegate a release](extension-author.md#delegate-a-release)
+to an agent using a separate signer and destination.
 
 For safety decisions and private reporting see [Extension incidents](extension-incidents.md).
 For release checks see [Public launch qualification](../catalog/QUALIFICATION.md).
 
 ## What a person can change
 
-Open **Settings → Extensions**, or choose **Manage extensions** in
-**Settings → Agents**. **My extensions** lists the provider adapters in this
-build, optional built-in features and local packages. Search by name,
+You can also reach this screen from **Settings → Agents → Manage extensions**.
+
+| Where | What you can do |
+| --- | --- |
+| **My extensions** | Show or hide providers, switch built-in features on or off and manage local packages. Choose **Updates** to review available replacements. |
+| **Catalog** | Find packages by task, check their permissions and review installation. |
+| **More** | Open profiles, change the order, troubleshoot, inspect publishers and sources or import a file. |
+| **More → Developer tools** | Compare catalog entries, review kits and inspect supported API versions. |
+| **More → Package tools** | Import a manifest, try examples, manage a saved Activity snapshot and inspect package diagnostics. |
+
+In **My extensions**, search by name,
 capability or ID. For example, search for `provider.codex` to see the
 Codex adapter or `ACP` to compare transports. The counts follow the search.
 **Disabled and hidden** shows hidden agents, optional features that are off
@@ -31,15 +40,14 @@ separate entries with different controls.
 Extension settings and packages belong to the desktop profile on this
 computer. Connecting a remote session leaves its host unchanged. To
 compare an imported profile with your installed packages, choose
-**Profiles → Review changes**. See [Save and share an extension profile](#save-and-share-an-extension-profile).
+**More → Profiles… → Review changes**. See [Save and share an extension profile](#save-and-share-an-extension-profile).
 
 Authors and reviewers can use the [closed pilot brief](../catalog/PILOT.md).
 
 ### Find a publisher and review access
 
-Open **Settings → Extensions → Publishers**. The directory reflects the
-[registry](../catalog/publishers.json) and release records included in
-this build. It works offline. Search by namespace, GitHub handle or
+Open **Settings → Extensions → More → Publishers**. The directory reflects
+the publisher registry and release records included in this build. It works offline. Search by namespace, GitHub handle or
 package ID. The directory and your personal extensions keep separate
 searches. If one publisher matches, its card opens automatically.
 
@@ -52,10 +60,11 @@ searches. If one publisher matches, its card opens automatically.
   reserves the name and ends support.
 - **Review queue** opens extension PRs on GitHub. **Current registry**
   opens the latest journal on main. Check it before acting because the
-  installed snapshot can be older. Use [the publisher process](../catalog/PUBLISHERS.md)
+  installed snapshot can be older. Use the [catalog registry](https://github.com/ufna/zerus-extensions/blob/main/catalog/publishers.json)
+  and [publisher process](https://github.com/ufna/zerus-extensions/blob/main/catalog/PUBLISHERS.md)
   to request a grant, removal, suspension, transfer or retirement.
 
-The directory describes who can propose releases in this repository.
+The directory describes who can propose releases in the catalog repository.
 It does not establish trust in a signing key. Opening it never enrolls
 a source, installs an extension or sends a request to GitHub. Only an
 explicit link opens the browser. Independently distributed packages
@@ -83,7 +92,7 @@ the shipped entry. Other copies show their actual ID and contributions.
 
 ### Troubleshoot extensions
 
-In **Settings → Extensions**, expand **Troubleshoot extensions**. The panel
+Choose **Settings → Extensions → More → Troubleshoot extensions**. The panel
 uses the current inventory, compatibility checks, saved withdrawal warnings
 and the latest repository and package change errors in this window. It
 keeps only an error category. Opening the panel does not contact a server.
@@ -98,24 +107,27 @@ control does not diagnose a window that cannot start.
 
 ### Browse the offline catalog
 
-Open **Settings → Extensions → Catalog**. The catalog contains five
-packages and the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
-shipped with this build. **All** counts the existing inventory on this
-computer. Catalog entries have their own count. Search for a title, an
-ID such as `studio.groups`, a version or a capability such as
-`session.progress.render/1`. A full, known package ID narrows the package
-results to that ID and any kits containing it. Use spaces instead of dots
-to search for the words separately. From **All**, choose **View catalog matches**
-to keep the current search. Expand **Details** to inspect
-permissions, versions and fingerprints before opening a review.
+Open **Settings → Extensions → Catalog**. The catalog combines examples
+with a [reviewed snapshot](#how-packages-reach-the-desktop-catalog) carried
+by this build. You can browse and review the included packages offline.
+**My extensions** counts the existing inventory on this computer separately.
 
-Search by task in English or the current interface language. Use **Filters**
-to narrow the results by publisher, type, availability or API compatibility.
-The publisher selector separates the bundled source and the open namespace.
-A namespace is a filter, never proof of ownership. Choose **Compare** to
-inspect two matching entries side by side. A kit counts only missing package
-IDs against the 16 installed packages allowed on this computer. At the limit
-you can still update existing packages.
+Search by task, title, package ID such as `kiln.batch-watch`, version or
+capability such as `session.progress.render/1`. A full package ID narrows
+package results to that ID. Use spaces instead of dots to search for the
+words separately. From **My extensions → All**, choose **View catalog matches**
+to keep your search. Open **Details** to inspect permissions, version and
+fingerprint. For a reviewed listing, you can also check the publisher
+namespace, license and data use.
+
+**Filters** narrows results by publisher, type, availability or API
+compatibility. The publisher selector distinguishes items included with
+Zerus from an open file's namespace. A name alone cannot prove ownership.
+Choose **More → Developer tools** for **Compare** when two or more offers
+match, the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
+and the kit filter. You can also search for the kit by name. A kit counts
+only missing package IDs against the 16 installed packages allowed on this
+computer. At the limit you can still update existing packages.
 
 Before confirming, check the source, preview, permission changes and any
 saved profile requirements. A name match alone cannot supply trusted credits
@@ -127,8 +139,16 @@ discards its publisher binding and rollback copy. Profiles and saved
 Activity snapshots remain. A profile still requires the exact package
 it originally referenced.
 
+The initial official selection includes three first-party Kiln packages
+from the [original release](../catalog/kiln/releases/1.0.0/kiln.json).
+They predate the external submission process. The rest of the table
+shows the bundled examples and Studio kit.
+
 | Listing | Where it appears |
 | --- | --- |
+| Batch Watch | Completed and failed tool counts and plan progress for one session |
+| Fleet Pulse | Active and total session counts across computers |
+| Shift Handoff | Plan progress, subagent activity and an Activity breakdown |
 | Fleet review | Attention and missing-data counters in Overview |
 | Background sessions | A session filter and the attention counter in Overview |
 | Plan and subagents | Plan progress and subagent activity in the side panel |
@@ -142,20 +162,44 @@ An older installed copy offers **Review update…**. If the installed copy
 is newer or differs at the same version, **Manage** takes you to the
 installed package for inspection. No catalog action silently replaces it.
 **Review kit…** checks all included files before opening the ordinary
-kit review. For a file from another computer, choose **Import…**.
-It remains available when a search has no results. Personal imports stay in **Local packages** or
-**Profiles…**. These imports never register a catalog source.
+kit review. For a file from another computer, choose **More → Import…**.
+Personal imports stay in **My extensions → Local packages** or **More →
+Profiles…**. These imports never register a catalog source.
+
+### How packages reach the desktop catalog
+
+1. A publisher [registers a namespace](https://github.com/ufna/zerus-extensions/blob/main/catalog/PUBLISHERS.md)
+   in a separate PR. An active publisher uses `hgs extension submit` and
+   the trusted `tools/submit.py` from a clean checkout of
+   [ufna/zerus-extensions](https://github.com/ufna/zerus-extensions) main to
+   prepare the release. Both proposal and listing inputs stay outside
+   the checkout. See the [walkthrough](extension-author.md#prepare-a-package-pr).
+2. An independent reviewer checks publisher access, changes to permissions
+   and the reproduced release at the exact proposed commit. Merging records
+   the new release in the catalog repository.
+3. In a separate change, the operator [pins the selected releases](../catalog/OFFICIAL.md),
+   including their review and listing hashes. The signed application release
+   carries a [fixed snapshot](../client/src/extensions/official.json) with
+   the selected manifests, listings and withdrawal notices. A catalog PR
+   alone cannot change an installed desktop.
+4. Each installation requires review. The native validator
+   checks the manifest and expected fingerprint. The package starts disabled.
+   A signed application does not establish a separate publisher signing key.
+   A package bound to a publisher key still requires a signed update from
+   that publisher.
 
 The [catalog registry](../client/src/extensions/extensionCatalog.ts) binds
-local descriptions to the shipped examples and their expected fingerprints.
-Browsing uses the manager's existing snapshot. Searching or expanding
-details performs no native preview, file scan, provider probe or download.
+descriptions to exact package identities. Browsing, searching and opening
+details perform no native preview, file scan, provider probe or download.
+New bundled selections arrive with application updates. Separately opened
+catalogs have their [own verification rules](#open-a-catalog-from-another-author).
 
 ### Review package updates
 
-**Settings → Extensions → Updates** compares this computer's inventory with
-the bundled examples and the currently open catalog. To check a repository,
-open its catalog in **Sources**. Browsing Updates never polls a mirror.
+**Settings → Extensions → My extensions → Updates** compares this computer's
+inventory with the bundled packages and the currently open catalog.
+To check a repository, open its catalog in **More → Sources**.
+Browsing Updates never polls a mirror.
 Closing or expiring a catalog removes its offers. A saved withdrawal warning
 remains visible even when the catalog offers no replacement.
 
@@ -179,16 +223,17 @@ remains visible even when the catalog offers no replacement.
 ### Import a separately released catalog
 
 Download the raw [Kiln 1.0.0 catalog](../catalog/kiln/releases/1.0.0/kiln.json)
-from a reviewed commit. Choose **Import… → Open
+from a reviewed commit. Choose **More → Import… → Open
 catalog file…** and check the source and fingerprints. The three packages
 support different combinations of Overview, plan, subagent and Activity
-views. This unsigned file is released independently of the bundled listings.
+views. This unsigned file can contain the same versions as the bundled
+listings. For identical unsigned offers Zerus can show just the file row.
 The [release guide](../catalog/README.md) explains the separate package,
 catalog and interface versions, and how to reproduce the file offline.
 
 ### Try a second catalog without a server
 
-Choose **Import… → Examples and developer tools →
+Choose **More → Import… → Examples and developer tools →
 Open example catalog**. Zerus checks
 the [Batch Watch example](../client/src/extensions/examples/catalogs/kiln.json)
 through the native file validator. It shows a withdrawn 1.0.0 and an
@@ -199,7 +244,7 @@ and needs the usual review. Close the catalog to return to the file picker.
 
 ### Check compatibility by extension type
 
-Open **Settings → Extensions → Catalog → For developers** to see
+Open **Settings → Extensions → More → Developer tools → For developers** to see
 what this computer implements. Expand **Package compatibility** during
 review or in a local package to compare the minimum and available versions.
 This reads a fixed local table on demand. It never contacts an agent, an
@@ -295,7 +340,8 @@ metadata without probing an account, agent or computer.
 
 ### Check the pinned GitHub copy
 
-Choose **Import… → Examples and developer tools → Open from GitHub** to fetch the same example over HTTPS from
+Choose **More → Import… → Examples and developer tools → Open from GitHub**
+to fetch the same example over HTTPS from
 `raw.githubusercontent.com`. This contacts GitHub and discloses your IP
 address. The request carries no accounts, sessions, package inventory
 or credentials from Zerus. One background operation can run at a time.
@@ -321,7 +367,7 @@ independent updates have separate enrollment and recovery requirements.
 
 ### Open a catalog from another author
 
-In **Settings → Extensions → Catalog → Import…**, choose
+In **Settings → Extensions → More → Import…**, choose
 **Open catalog file…** or **Paste catalog JSON…**. Zerus checks the
 entire document before showing any offers. Search matches package IDs,
 capabilities and event groups alongside the bundled listings. The file
@@ -378,8 +424,9 @@ covers building and checking a catalog with up to 16 offers and 32
 withdrawals in 256 KiB. The manifests contain data only. Importing one
 does not register a publisher, subscribe to a feed or enable automatic updates.
 
-For repository distribution, see [publisher registration](../catalog/PUBLISHERS.md)
-and [publishing a reviewed release](../catalog/PUBLISH.md). The optional
+For inclusion in Zerus, follow the [catalog submission process](extension-author.md#propose-a-listing-or-a-new-api).
+For a separate publisher-signed channel, see [publishing a reviewed release](../catalog/PUBLISH.md).
+The optional
 [signed offline index](../catalog/INDEX.md) groups multiple numbered catalogs
 with independent publisher keys. Run `hgs guide extension-index` to browse it.
 Desktop import still takes a single catalog file. The index is for discovery
@@ -388,7 +435,7 @@ and audit. Verify the publisher separately before using a current active target.
 ### Verify a signed catalog
 
 Obtain the publisher's **public** Ed25519 key from a separate trusted
-source. In **Settings → Extensions → Catalog → Import…**, select **Signed catalog**,
+source. In **Settings → Extensions → More → Import…**, select **Signed catalog**,
 paste the 64 lowercase hexadecimal characters, then choose the file or
 paste the catalog JSON. The file cannot supply its own verification key.
 Zerus checks the signature over the entire catalog, including withdrawals.
@@ -453,8 +500,8 @@ reject the entire list if they encounter an unknown field.
 
 #### Inspect catalog sources
 
-Open **Settings → Extensions → Sources**. **Browse catalog** goes to the
-packages and kits shipped with Zerus. **Import…** opens the file controls.
+Open **Settings → Extensions → More → Sources**. **Browse catalog** goes to the
+packages shipped with Zerus. **Import…** opens the file controls.
 When a catalog is already open, **Review catalog** returns to that catalog
 and clears the search filter. Viewing Sources keeps the open catalog and
 its withdrawal notices intact. Importing a file never saves a repository.
@@ -485,7 +532,7 @@ package inventory or session data.
    directory (0700) and regular files (0600) owned by your account. Avoid
    links. Obtain the SHA-256 of the **exact trust.json bytes** directly
    from the operator over a trusted channel independent of the mirror.
-2. In **Settings → Extensions → Sources → HTTPS repository** choose
+2. In **Settings → Extensions → More → Sources → HTTPS repository** choose
    **Reload source settings**. Check the namespace and address. Choose
    **Connect source…**, enter the 64 lowercase hexadecimal characters
    and choose **Check source**. This contacts the mirror.
@@ -613,9 +660,9 @@ terminal from the Zerus checkout with Rust, Python 3.11 or later and `uv`.
 bash crates/extension-contract/repository-lab/run.sh serve
 ```
 
-1. Wait for `ready`. In **Settings → Extensions → Sources**, choose
+1. Wait for `ready`. In **Settings → Extensions → More → Sources**, choose
    **Set up test repository… → Open repository**. The same panel is available
-   under **Catalog → Import… → Examples and developer tools → Test repository…**.
+   under **More → Import… → Examples and developer tools → Test repository…**.
    Look for `orbit.active` version
    `0.1.40`. Opening the catalog makes no package changes.
 2. Review the requested Overview counter permission before installing.
@@ -654,7 +701,7 @@ This fixture can serve the same signed releases across restarts for
 test source per profile. Its verification history lasts until explicitly
 forgotten, even if the server is offline or the fixture expires.
 
-1. Choose **Sources → Set up test repository… → Open repository → Remember source…**.
+1. Choose **More → Sources → Set up test repository… → Open repository → Remember source…**.
    Compare the **entire** fingerprint with `source` printed by the server.
    Only confirm a match. Zerus rechecks the exact catalog before saving
    its verified history. This does not install a package.
@@ -670,7 +717,7 @@ forgotten, even if the server is offline or the fixture expires.
    A failed download can advance verified metadata without advancing
    the accepted publisher edition.
 
-To disconnect, close the catalog, then choose **Sources → Manage source… →
+To disconnect, close the catalog, then choose **More → Sources → Manage source… →
 Forget source…**. Check the fingerprint and last edition before confirming.
 This clears the saved binding and verification history, including rollback
 protection across server restarts. The current server can still have
@@ -688,7 +735,7 @@ fixture and start the independent replacement.
 bash crates/extension-contract/repository-lab/run.sh serve-recovery
 ```
 
-1. Choose **Sources → Manage source… → Open repository**. A changed identity
+1. Choose **More → Sources → Manage source… → Open repository**. A changed identity
    stops the request before any download. Choose **Recover source…**.
 2. Enter all 64 lowercase hexadecimal characters of the replacement
    fingerprint. For the test, use `source` from the terminal you control.
@@ -809,7 +856,7 @@ settings to change collection. A disabled feature retains its saved data.
 
 ### Arrange agents and cards
 
-Open **Settings → Extensions → Customize order**. Drag a row, use the arrows,
+Open **Settings → Extensions → More → Customize order**. Drag a row, use the arrows,
 or focus a row and press Alt+Up or Alt+Down. Changes are saved on this device.
 **Reset order** applies to the selected list and preserves all visibility
 switches.
@@ -850,7 +897,7 @@ or an unmounted button invalidates the previous callback.
 
 ### Save and share an extension profile
 
-Open **Settings → Extensions → Profiles…**. Enter a name and choose
+Open **Settings → Extensions → More → Profiles…**. Enter a name and choose
 **Save current** to keep a copy of the active preferences. Save your usual
 setup before trying another profile so you can switch back. The saved
 copy stays unchanged when you edit the live settings. Choose another
@@ -932,7 +979,7 @@ They never transfer a publisher key or authorize installation.
 Try the [Studio kit](../client/src/extensions/examples/profiles/studio-kit.json)
 with the Activity groups and side panel packages.
 
-1. In **Settings → Extensions → Profiles…**, save a profile with
+1. In **Settings → Extensions → More → Profiles…**, save a profile with
    **Include package requirements**. Choose **Export kit…** on its row.
    Review the name, package IDs, versions and permissions. Custom rules
    are included in the exported packages. Each current package must match its requirement exactly.
@@ -984,8 +1031,9 @@ unchanged. Exporting a package does not include layout preferences.
 
 ## Local packages
 
-Open **Settings → Extensions → Local packages → Import JSON…**. Choose a
-UTF-8 file or paste JSON. **Load example** fills in the editable
+Open **Settings → Extensions → More → Package tools → Import JSON…**.
+Choose a UTF-8 file or expand **Paste or edit JSON**. To try a sample,
+**Package examples → Load example** fills in the editable
 [fleet review package](../client/src/extensions/examples/fleet-review.json).
 Select **Review package** to see its ID, version, contributions, permissions
 and SHA-256 fingerprint. **Install** saves it on this device. Choose **Enable** and
@@ -1066,7 +1114,7 @@ visible below the current counts even when you select another session.
 It contains the four counts, capture time, window limit flag and format
 version. No name or session identifier is stored. **Replace snapshot…**
 asks for confirmation. To review or delete it after disabling or removing
-the package, go to **Settings → Extensions → Local packages → Saved Activity
+the package, go to **Settings → Extensions → More → Package tools → Saved Activity
 snapshot**. Changing the saved comparison never changes the underlying
 Activity history.
 
@@ -1108,7 +1156,7 @@ another review and starts disabled. The previous version is available
 for rollback. To create a separate package, start from **Import JSON…**.
 The fixed comparison snapshot excludes custom groups.
 
-**Customize order → Plan & agents** lists each requested card once.
+**More → Customize order → Plan & agents** lists each requested card once.
 Multiple packages share the same position, disclosure state and source
 label. The last source leaving removes the card and stops its projection.
 Re-enabling a package restores its position. Complete five-, seven- and eight-card
@@ -1161,7 +1209,7 @@ the supplied views. It rechecks the current revision, enabled digest and visibil
 before navigating. A package cannot supply an action or send notifications.
 Turning off notices leaves validation errors and review prompts visible.
 
-Open **Package diagnostics** under **Local packages** in the desktop app.
+Choose **More → Package tools → Package diagnostics** in the desktop app.
 The window shows the shared listener, its consumers, pending reads, list
 read count, last read duration and read or subscription failures. Settings
 itself is a consumer. The last consumer leaving releases the subscription.
@@ -1174,8 +1222,9 @@ shared Background filters.
 
 ### Check a package locally
 
-Use the [offline package checker](../crates/extension-contract/README.md)
-before sharing a JSON file. It uses the same Rust contract and normalized
+Run `hgs extension validate FILE` before sharing a JSON file. For development
+without an installed CLI, use the [offline package checker](../crates/extension-contract/README.md).
+It uses the same Rust contract and normalized
 fingerprint as the desktop preview. Check the permissions against the
 features you intended. The optional expected digest checks content identity
 only. A matching digest does not authenticate a publisher.
@@ -1286,7 +1335,8 @@ Local packages are declarative. They receive no message text, raw
 Activity events, provider access, filesystem paths, network or commands.
 The SHA-256 digest identifies the canonical manifest, serialized as compact
 JSON in the native field order shown in the example. It does not authenticate
-the publisher. Zerus supplies no default public repository or automatic updates.
+the publisher. The included catalog is a snapshot of reviewed data. Zerus
+never enrolls a public network source or updates packages automatically.
 
 The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
 holds up to 16 packages in `extension-packages-v1.json` in the client data

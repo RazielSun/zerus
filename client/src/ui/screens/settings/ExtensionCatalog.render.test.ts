@@ -54,10 +54,15 @@ const installed = (id: string): InstalledPackage => ({ ...preview(id), enabled: 
 const filter = (key: string) => host.querySelector<HTMLButtonElement>('[data-filter="' + key + '"]')!;
 const manageTab = () => host.querySelector<HTMLButtonElement>('[data-area="manage"]')!;
 const count = (key: string) => Number(filter(key).querySelector("span")!.textContent);
-const card = (id: string) => host.querySelector<HTMLElement>('[data-setting="catalog-' + id + '"]')!;
+const card = (id: string) => host.querySelector<HTMLElement>('[data-kind][data-setting="catalog-' + id + '"]')!;
 const listing = () => host.querySelector<HTMLElement>('[data-file-package="orbit.sample"]')!;
 const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]")!;
 const search = () => host.querySelector<HTMLInputElement>(".extension-tools input")!;
+function more(value: string) {
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
+  return host.querySelector<HTMLButtonElement>('[role=option][data-value="' + value + '"]')!;
+}
+const bundled = extensionCatalog.filter(item => item.kind === "package");
 function type(value: string) {
   search().value = value;
   search().dispatchEvent(new Event("input", { bubbles: true }));
@@ -135,15 +140,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("keeps local profiles available alongside five extension destinations without device administration", async () => {
+it("keeps only installed extensions and the catalog at the top level, with local profiles in More", async () => {
   const writes = await mount();
   const tabs = [...host.querySelectorAll<HTMLButtonElement>(".extension-areas button")];
   expect(tabs.map(tab => tab.dataset.area ?? tab.dataset.filter))
-    .toEqual(["manage", "catalog", "updates", "publishers", "sources"]);
+    .toEqual(["manage", "catalog"]);
   const anchors = SECTIONS.find(section => section.id === "extensions")!.topics.map(topic => topic.anchor);
   expect(anchors).not.toContain("extension-fleet");
   expect(anchors).toContain("extension-profiles");
-  click(host, "Profiles…");
+  expect(host.querySelector(".extension-diagnostics, .extension-order, .pc-developers, .ec-import")).toBeNull();
+  expect(host.textContent).not.toContain("Import JSON…");
+  expect(host.textContent).not.toContain("Profiles…");
+  more("profiles").click();
   expect(dialog().querySelector("h2")?.textContent).toBe("Extension profiles");
   expect(dialog().textContent).toContain("Save current");
   expect(writes).toEqual([]);
@@ -156,13 +164,17 @@ it("separates management from browsing and keeps developer tools and file action
   expect(categories.hidden).toBe(false);
   filter("catalog").click();
   expect(categories.hidden).toBe(true);
+  expect(host.querySelector(".pc-developers, .ec-import, [data-kind=kit]")).toBeNull();
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(bundled.length);
+  expect([...host.querySelectorAll("button")].some(b => b.textContent === "Compare")).toBe(false);
+  more("developer").click();
   const importer = host.querySelector<HTMLDetailsElement>(".ec-import")!;
   const developer = host.querySelector<HTMLDetailsElement>(".pc-developers")!;
   const grid = host.querySelector(".extension-catalog > .ec-grid")!;
   expect(grid.nextElementSibling).toBe(developer);
   expect(developer.open).toBe(false);
   expect(importer.open).toBe(false);
-  expect(grid.querySelectorAll("article")).toHaveLength(6);
+  expect(grid.querySelectorAll("article")).toHaveLength(extensionCatalog.length);
   for (const article of grid.querySelectorAll("article")) {
     expect(article.querySelector("header")?.textContent).not.toContain("studio.");
     expect(article.querySelector("details")?.open).toBe(false);
@@ -178,6 +190,50 @@ it("separates management from browsing and keeps developer tools and file action
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
   expect(writes).toEqual([]);
 });
+
+it("returns from the update count to the same installed filter in one step", async () => {
+  const item = installed("studio.inspector");
+  const writes = await mount([{ ...item, manifest: { ...item.manifest, version: "0.0.1" }, digest: "ab".repeat(32) }]);
+  filter("providers").click();
+  const action = host.querySelector<HTMLButtonElement>(".extension-filters .extension-update-link")!;
+  expect(action.querySelector("span")?.textContent).toBe("1");
+  action.click();
+  expect(host.querySelector(".eu-panel")).toBeTruthy();
+  expect(manageTab().getAttribute("aria-pressed")).toBe("true");
+  click(host, "Back to My extensions");
+  expect(filter("providers").getAttribute("aria-pressed")).toBe("true");
+  expect(host.querySelector(".adapter-row")).toBeTruthy();
+  expect(host.querySelector(".eu-panel")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it.each(["kiln.batch-watch", "kiln.fleet-pulse", "kiln.shift-handoff"])(
+  "discloses offline publisher metadata and reviews %s without preinstalling it", async id => {
+    const writes = await mount();
+    filter("catalog").click();
+    const listing = card(id);
+    const details = listing.querySelector("details")!;
+    const metadata = entry(id).official!;
+    expect(details.open).toBe(false);
+    details.querySelector("summary")!.click();
+    expect(details.textContent).toContain(metadata.namespace);
+    expect(details.textContent).toContain(metadata.license);
+    expect(details.textContent).toContain(metadata.dataUse);
+    expect(details.textContent).toContain(metadata.support);
+    expect(details.querySelector("a")).toBeNull();
+    expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+    click(listing, "Review installation…");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain(entry(id).reference.digest));
+    const source = dialog().querySelector(".pkg-origin")!;
+    expect(source.textContent).toContain("Included with Zerus");
+    for (const value of Object.values(metadata)) expect(source.textContent).toContain(value);
+    expect(source.textContent).not.toContain("Zerus contributors");
+    expect(source.textContent).not.toContain("Example");
+    expect(source.querySelector("a")).toBeNull();
+    click(dialog(), "Cancel");
+    expect(writes).toEqual([]);
+  },
+);
 
 it("finds provider names and catalog tools in Russian and English without reading any contracts", async () => {
   vi.spyOn(i18n, "tr").mockImplementation((source, ...args) => i18n.translateWithCatalog(ru, "ru", source, ...args));
@@ -201,7 +257,7 @@ it("finds provider names and catalog tools in Russian and English without readin
     filter("catalog").click();
     expect(host.querySelector(".extension-catalog .pc-developers")).toBeTruthy();
     expect(host.querySelector(".catalog-empty")).toBeNull();
-    expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(false);
+    expect(host.querySelector(".ec-import")).toBeNull();
     manageTab().click();
   }
   type("Open catalog file…");
@@ -215,7 +271,7 @@ it("finds provider names and catalog tools in Russian and English without readin
   type("nothing matches here");
   expect(host.querySelector(".catalog-empty")).toBeTruthy();
   expect(host.querySelector(".pc-developers")).toBeNull();
-  expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(false);
+  expect(host.querySelector(".ec-import")).toBeNull();
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
   expect(writes).toEqual([]);
 });
@@ -243,7 +299,7 @@ it("keeps discovery out of installed counts and browses without any extra reads"
   await mount();
   expect(count("all")).toBe(29);
   expect(count("packages")).toBe(0);
-  expect(count("catalog")).toBe(6);
+  expect(count("catalog")).toBe(bundled.length);
   type("studio.fleet-review");
   expect(count("all")).toBe(0);
   expect(host.querySelector(".catalog-empty")).toBeNull();
@@ -253,14 +309,15 @@ it("keeps discovery out of installed counts and browses without any extra reads"
   expect(document.activeElement).toBe(card("studio.fleet-review"));
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Fleet review");
   type("session.progress.render/1");
-  expect(count("catalog")).toBe(2);
-  expect(card("studio-kit")).toBeTruthy();
+  expect(count("catalog")).toBe(3);
+  expect(card("studio-kit")).toBeNull();
+  expect(card("kiln.shift-handoff")).toBeTruthy();
   expect(card("studio.inspector").textContent).toContain("Show plan progress");
   expect(card("studio.inspector").textContent).toContain(entry("studio.inspector").reference.digest);
   type("missing-in-catalog");
   click(host, "Clear filters");
   expect(filter("catalog").getAttribute("aria-pressed")).toBe("true");
-  expect(host.querySelectorAll("article.ec-card")).toHaveLength(6);
+  expect(host.querySelectorAll("article.ec-card")).toHaveLength(bundled.length);
   manageTab().click();
   filter("providers").click();
   filter("catalog").click();
@@ -273,7 +330,7 @@ it("keeps discovery out of installed counts and browses without any extra reads"
 
 it("inspects supported extension APIs locally on demand and retries a failed read only by choice", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const details = host.querySelector<HTMLDetailsElement>(".extension-catalog .package-compatibility")!;
   expect(details.open).toBe(false);
   expect(details.textContent).toContain("For developers");
@@ -327,7 +384,7 @@ it("inspects supported extension APIs locally on demand and retries a failed rea
 
 it("keeps an unavailable catalog sibling searchable but inert and reviews only the compatible package", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const manifest = { ...external.manifest, id: "orbit.sam", requires: { ...external.manifest.requires,
     minimum: [{ slot: "session.inspector/1", minor: 3 }] } };
   const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
@@ -337,7 +394,7 @@ it("keeps an unavailable catalog sibling searchable but inert and reviews only t
   paste(text);
   const unavailable = () => host.querySelector<HTMLElement>('[data-incompatible-package="orbit.sam"]')!;
   await vi.waitFor(() => expect(unavailable()).toBeTruthy());
-  expect(count("catalog")).toBe(8);
+  expect(count("catalog")).toBe(extensionCatalog.length + 2);
   expect(host.querySelector(".ec-file")?.textContent).toContain("Packages in file (2)");
   expect(unavailable().textContent).toContain("Newer API required");
   expect(unavailable().textContent).toContain("Session side panel requires API 1.3. This computer supports 1.2.");
@@ -376,13 +433,13 @@ it("never offers enabling an exact installed copy paused by the host API", async
 it("keeps a full package ID together while still finding its kit and supporting capability searches", async () => {
   const id = "studio.inspector";
   await mount([installed("studio.groups"), installed("studio.activity"), installed(id)]);
-  filter("catalog").click();
+  more("developer").click();
   type(" STUDIO.INSPECTOR ");
   expect(count("catalog")).toBe(2);
   expect(card(id)).toBeTruthy();
   expect(card("studio-kit")).toBeTruthy();
   type("session.inspector/1");
-  expect(count("catalog")).toBe(4);
+  expect(count("catalog")).toBe(6);
   type("studio activity");
   expect(count("catalog")).toBeGreaterThan(1);
   type("studio.activity");
@@ -440,7 +497,7 @@ it("returns focus to the selected catalog action after cancelling a review", asy
 
 it("installs a verified package disabled, updates live counts and takes Manage to the installed copy", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const id = "studio.inspector";
   click(card(id), "Review installation…");
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("Install"));
@@ -449,7 +506,7 @@ it("installs a verified package disabled, updates live counts and takes Manage t
   await vi.waitFor(() => expect(card(id).textContent).toContain("Installed, disabled"));
   expect(count("packages")).toBe(1);
   expect(count("all")).toBe(30);
-  expect(count("catalog")).toBe(6);
+  expect(count("catalog")).toBe(extensionCatalog.length);
   click(card(id), "Review and enable…");
   expect(writes).toHaveLength(1);
   click(dialog(), "Enable");
@@ -464,7 +521,7 @@ it("installs a verified package disabled, updates live counts and takes Manage t
 
 it("routes personal files through the existing importers and prevents a late kit from covering them", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   let resolve!: (p: ReturnType<typeof preview>) => void;
   ipc.invoke.mockReturnValueOnce(new Promise(done => { resolve = done; }));
   click(card("studio-kit"), "Review kit…");
@@ -488,7 +545,7 @@ it("routes personal files through the existing importers and prevents a late kit
 
 it("checks the bundled author trial on demand and never labels an imported copy as bundled", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   expect(ipc.invoke.mock.calls.some(([name]) => name === "extension_catalog_preview")).toBe(false);
   ipc.invoke.mockResolvedValueOnce(JSON.parse(exampleText));
   click(host, "Open example catalog");
@@ -501,7 +558,14 @@ it("checks the bundled author trial on demand and never labels an imported copy 
   expect(panel.textContent).toContain("Batch Watch");
   expect(panel.textContent).toContain("1.0.0");
   expect(panel.textContent).toContain("1.1.0");
+  expect(card(batchWatch.manifest.id)).toBeNull();
+  expect(panel.querySelector('[data-setting="catalog-kiln.batch-watch"]')).toBeTruthy();
+  more("import").click();
+  await Promise.resolve();
+  expect(host.querySelector<HTMLDetailsElement>(".ec-import")?.open).toBe(true);
+  expect(host.querySelector(".ec-file")).toBe(panel);
   click(host, "Close catalog");
+  expect(card(batchWatch.manifest.id)).toBeTruthy();
   await Promise.resolve();
   expect(document.activeElement).toBe(host.querySelector(".ec-import > summary"));
   ipc.invoke.mockResolvedValueOnce(JSON.parse(exampleText));
@@ -509,13 +573,34 @@ it("checks the bundled author trial on demand and never labels an imported copy 
   await vi.waitFor(() => expect(host.querySelector(".ec-file")?.getAttribute("aria-label")).toBe("Catalog from file"));
   expect(host.querySelector(".ec-file")!.textContent).not.toContain("Batch Watch");
   expect(host.querySelector(".ec-file")!.textContent).not.toContain("Verified against this build");
+  type(entry(batchWatch.manifest.id).description);
+  expect(host.querySelector('[data-file-package="kiln.batch-watch"]')).toBeNull();
+  expect(card(batchWatch.manifest.id)).toBeTruthy();
   expect(ipc.invoke.mock.calls.some(([name]) => name === "extension_release_catalog_preview")).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+it.each(["signed", "different"])("keeps a %s offer alongside the offline catalog entry for the same ID", async kind => {
+  const writes = await mount();
+  more("import").click();
+  await Promise.resolve();
+  const file = JSON.parse(exampleText);
+  if (kind === "signed") field(signedPicker(), publisherKey);
+  else {
+    file.packages[0].manifest.version = "1.2.0";
+    file.packages[0].digest = "ca".repeat(32);
+  }
+  ipc.invoke.mockResolvedValueOnce(file);
+  paste(kind === "signed" ? signed(file) : JSON.stringify(file));
+  await vi.waitFor(() => expect(host.querySelector('[data-file-package="kiln.batch-watch"]')).toBeTruthy());
+  expect(card(batchWatch.manifest.id).textContent).toContain(batchWatch.digest);
+  expect(host.querySelector(".ec-withdrawals")?.textContent).toContain("1.0.0");
   expect(writes).toEqual([]);
 });
 
 it("fetches only on explicit GitHub choice, shows the build pins and requires a separate unsigned install", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const example = host.querySelector(".ec-example")!;
   expect(example.textContent).toContain("same Batch Watch catalog");
   expect(example.textContent).toContain("Open example catalog");
@@ -530,6 +615,8 @@ it("fetches only on explicit GitHub choice, shows the build pins and requires a 
   expect([...panel.querySelectorAll(".ec-key code")].map(node => node.textContent)).toEqual([release.commit, release.digest]);
   const listing = panel.querySelector('[data-file-package="kiln.batch-watch"]')!;
   expect(listing.textContent).toContain(batchWatch.digest);
+  expect(card(batchWatch.manifest.id)).toBeNull();
+  expect(panel.querySelector(".ec-withdrawals")?.textContent).toContain("1.0.0");
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"], ["extension_release_catalog_preview"]]);
   click(listing, "Review installation…");
   await vi.waitFor(() => expect(dialog()?.textContent).toContain(batchWatch.digest));
@@ -546,7 +633,7 @@ it("fetches only on explicit GitHub choice, shows the build pins and requires a 
 
 it("keeps the offline option manual after a release refusal and hides example controls while importing", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   click(host, "Paste catalog JSON…");
   expect(host.querySelector(".ec-example")).toBeNull();
   click(host, "Cancel");
@@ -568,7 +655,7 @@ it("keeps the offline option manual after a release refusal and hides example co
 
 it("blocks duplicate release reads and discards late results after leaving the picker", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   let finish!: (result: typeof release) => void;
   ipc.invoke.mockReturnValueOnce(new Promise<typeof release>(resolve => { finish = resolve; }));
   const button = [...host.querySelectorAll(".ec-example button")].find(node => node.textContent === "Open from GitHub") as HTMLButtonElement;
@@ -577,7 +664,7 @@ it("blocks duplicate release reads and discards late results after leaving the p
   expect([...host.querySelectorAll<HTMLButtonElement>(".ec-picker button")].every(node => node.disabled)).toBe(true);
   manageTab().click();
   filter("providers").click();
-  filter("catalog").click();
+  more("developer").click();
   ipc.invoke.mockResolvedValueOnce(catalog);
   paste(JSON.stringify(catalog));
   await vi.waitFor(() => expect(listing()).toBeTruthy());
@@ -593,7 +680,7 @@ it("blocks duplicate release reads and discards late results after leaving the p
 
 it("reviews a pasted catalog once, searches locally and confirms an exact disabled install before enabling", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const raw = JSON.stringify(catalog, null, 2);
   ipc.invoke.mockResolvedValueOnce(catalog);
   paste(raw);
@@ -601,7 +688,7 @@ it("reviews a pasted catalog once, searches locally and confirms an exact disabl
   expect(host.querySelector(".ec-file")!.textContent).toContain("Publisher unverified");
   expect(listing().querySelector("h4")!.textContent).toBe("orbit.sample");
   expect(listing().textContent).toContain(external.digest);
-  expect(count("catalog")).toBe(7);
+  expect(count("catalog")).toBe(extensionCatalog.length + 1);
   expect(count("packages")).toBe(0);
   expect(count("all")).toBe(29);
   type("orbit AgentMessage");
@@ -643,7 +730,7 @@ it("reviews a pasted catalog once, searches locally and confirms an exact disabl
 it("shows exact withdrawn current and rollback versions without taking action, including a withdrawal-only file", async () => {
   const current = sample("0.3.0"), previous = sample("0.2.0"), absent = sample("0.1.0");
   const writes = await mount([{ ...current, previous, enabled: true, source: "local" }]);
-  filter("catalog").click();
+  more("developer").click();
   const withdrawn = [current, previous, absent].map(({ manifest, digest }) =>
     ({ id: manifest.id, version: manifest.version, digest }));
   const file = { ...catalog, packages: [], withdrawn };
@@ -651,7 +738,7 @@ it("shows exact withdrawn current and rollback versions without taking action, i
   choose(new File([JSON.stringify(file)], "withdrawals.json"));
   const matches = () => [...host.querySelectorAll<HTMLElement>(".ec-withdrawals [data-match]")];
   await vi.waitFor(() => expect(matches().map(el => el.dataset.match)).toEqual(["current", "previous", "absent"]));
-  expect(count("catalog")).toBe(6);
+  expect(count("catalog")).toBe(extensionCatalog.length);
   expect(matches().map(row => row.querySelector("[role=status]")!.textContent))
     .toEqual(["Installed version", "Rollback copy", "No exact local match"]);
   for (const [i, row] of matches().entries()) expect(row.textContent).toContain(withdrawn[i].digest);
@@ -668,7 +755,7 @@ it("shows exact withdrawn current and rollback versions without taking action, i
   expect(dialog().textContent).toContain("The open catalog marks version 0.2.0 as withdrawn.");
   click(dialog(), "Cancel");
   expect(packages.snapshot()?.packages[0].enabled).toBe(true);
-  filter("catalog").click();
+  more("developer").click();
   expect(matches()).toHaveLength(3);
   type("");
   click(host, "Close catalog");
@@ -683,7 +770,7 @@ it("shows exact withdrawn current and rollback versions without taking action, i
 
 it("blocks a changed package digest and discards a late package review when closing and reopening a catalog", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   ipc.invoke.mockResolvedValueOnce(catalog);
   paste(JSON.stringify(catalog));
   await vi.waitFor(() => expect(listing()).toBeTruthy());
@@ -697,7 +784,7 @@ it("blocks a changed package digest and discards a late package review when clos
   expect(listing().querySelector("[aria-busy=true]")).toBeTruthy();
   click(host, "Close catalog");
   expect(host.querySelector(".ec-file")).toBeNull();
-  expect(count("catalog")).toBe(6);
+  expect(count("catalog")).toBe(extensionCatalog.length);
   ipc.invoke.mockResolvedValueOnce(catalog);
   paste(JSON.stringify(catalog));
   resolve(external);
@@ -713,7 +800,7 @@ it("blocks a changed package digest and discards a late package review when clos
 
 it("rejects malformed UTF-8 before IPC and never opens a superseded catalog over a newer review", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   choose(new File([new Uint8Array([0xc3, 0x28])], "invalid.json"));
   await vi.waitFor(() => expect(host.querySelector(".ec-picker [role=alert]")?.textContent).toContain("UTF-8"));
   expect(ipc.invoke).toHaveBeenCalledOnce();
@@ -732,7 +819,7 @@ it("rejects malformed UTF-8 before IPC and never opens a superseded catalog over
 
 it("pins the signed file and separate key through confirmation, then enables without resending the proof", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const proof = { text: signed(catalog), publicKey: publisherKey };
   ipc.invoke.mockResolvedValueOnce(catalog);
@@ -767,7 +854,7 @@ it("pins the signed file and separate key through confirmation, then enables wit
 
 it("requires a well-formed key before preview and never retries a signature failure as an ordinary catalog", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   const key = signedPicker();
   const text = signed(catalog);
   click(host, "Paste catalog JSON…");
@@ -796,7 +883,7 @@ it("requires a well-formed key before preview and never retries a signature fail
 it("reuses a saved key for an update and shows matching signed withdrawals on current and rollback copies", async () => {
   const current = sample("0.3.0"), previous = sample("0.2.0");
   const writes = await mount([{ ...current, previous, enabled: true, source: "local", publisherKey }]);
-  filter("catalog").click();
+  more("developer").click();
   const key = signedPicker();
   expect(key.value).toBe("");
   host.querySelector<HTMLButtonElement>('[data-publisher-package="orbit.sample"]')!.click();
@@ -818,7 +905,7 @@ it("reuses a saved key for an update and shows matching signed withdrawals on cu
   click(host, "Roll back…");
   expect(dialog().textContent).toContain("The open catalog marks version 0.2.0 as withdrawn.");
   click(dialog(), "Cancel");
-  filter("catalog").click();
+  more("developer").click();
   click(listing(), "Review update…");
   await vi.waitFor(() => expect(dialog()?.textContent).toContain(publisherKey));
   expect(writes).toEqual([]);
@@ -830,7 +917,7 @@ it("reuses a saved key for an update and shows matching signed withdrawals on cu
 
 it("keeps Import reachable after Manage leaves an exact-ID filter and the catalog is closed", async () => {
   const writes = await mount([installed(external.manifest.id)]);
-  filter("catalog").click();
+  more("developer").click();
   const first = numbered(1);
   field(signedPicker(), publisherKey);
   ipc.invoke.mockResolvedValueOnce(first.response);
@@ -846,13 +933,13 @@ it("keeps Import reachable after Manage leaves an exact-ID filter and the catalo
   expect(host.querySelector(".pkg-installed")?.textContent).toContain("Copy JSON");
   filter("catalog").click();
   click(host, "Close catalog");
-  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".ec-import > summary")));
+  await vi.waitFor(() => expect(document.activeElement).toBe(filter("catalog")));
   expect(count("catalog")).toBe(0);
   expect(host.querySelector(".catalog-empty")).toBeTruthy();
   expect(search().value).toBe(external.manifest.id);
+  more("import").click();
+  await Promise.resolve();
   const importer = host.querySelector<HTMLDetailsElement>(".ec-import")!;
-  expect(importer.open).toBe(false);
-  importer.querySelector("summary")!.click();
   expect(importer.open).toBe(true);
   expect(ipc.invoke).toHaveBeenCalledTimes(2);
   const next = numbered(2, catalog, true);
@@ -871,7 +958,7 @@ it("keeps Import reachable after Manage leaves an exact-ID filter and the catalo
 it.each(["unsigned", "another key"])("offers only Manage for a bound package from a catalog with %s", async kind => {
   const previous = sample("0.2.0");
   const writes = await mount([{ ...installed(external.manifest.id), previous, publisherKey }]);
-  filter("catalog").click();
+  more("developer").click();
   const file = { ...catalog, withdrawn: [
     { id: previous.manifest.id, version: previous.manifest.version, digest: previous.digest },
   ] };
@@ -896,6 +983,7 @@ it("keeps local group editing and manual package imports from updating a bound p
   const local = host.querySelector(".pkg-installed")!;
   expect(local.textContent).toContain("Signed package");
   expect(local.textContent).not.toContain("Edit groups…");
+  more("packages").click();
   click(host, "Import JSON…");
   field(dialog().querySelector("textarea")!, JSON.stringify(external.manifest));
   click(dialog(), "Review package");
@@ -907,7 +995,7 @@ it("keeps local group editing and manual package imports from updating a bound p
 
 it("reports an expired signed preview without falling back or opening the file", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const { text } = numbered(4);
   ipc.invoke.mockRejectedValueOnce("expired");
@@ -923,7 +1011,7 @@ it("reports an expired signed preview without falling back or opening the file",
 
 it("closes a pending review exactly at expiration on window focus", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const { text, response } = numbered(4);
   ipc.invoke.mockResolvedValueOnce(response);
@@ -949,7 +1037,7 @@ it("blocks replayed updates, including unnumbered files, and hides obsolete with
   const file = { ...catalog, withdrawn: [
     { id: current.manifest.id, version: current.manifest.version, digest: current.digest },
   ] };
-  filter("catalog").click();
+  more("developer").click();
   for (const sequence of [undefined, 3, 4]) {
     field(signedPicker(), publisherKey);
     const { response, text } = sequence ? numbered(sequence, file) : { response: file, text: signed(file) };
@@ -967,7 +1055,7 @@ it("blocks replayed updates, including unnumbered files, and hides obsolete with
 
 it("allows a separate enable for the exact copy just installed from this edition", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const { text, response } = numbered(5);
   ipc.invoke.mockResolvedValueOnce(response);
@@ -986,7 +1074,7 @@ it("allows a separate enable for the exact copy just installed from this edition
 
 it("never offers a first install from a key handover", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const { text, response } = numbered(5, catalog, true);
   ipc.invoke.mockResolvedValueOnce(response);
@@ -1001,7 +1089,7 @@ it("never offers a first install from a key handover", async () => {
 it("shows both keys and binds explicit handover approval to the new key and original signed edition", async () => {
   const current = sample("0.9.0");
   const writes = await mount([{ ...current, previous: null, enabled: true, source: "local", publisherKey, publisherSequence: 4 }]);
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const file = { ...catalog, withdrawn: [
     { id: current.manifest.id, version: current.manifest.version, digest: current.digest },
@@ -1033,7 +1121,7 @@ it("shows both keys and binds explicit handover approval to the new key and orig
 const fingerprint = "ef56".repeat(16);
 const revision = "cd67".repeat(16);
 async function enterRepository() {
-  filter("catalog").click();
+  more("developer").click();
   click(host, "Test repository…");
   await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
 }
@@ -1047,7 +1135,7 @@ function repositoryResponse(sequence: number, file: object = catalog, saved = fa
 it.each(["macos", "windows"])("offers the developer repository only on supported desktop hosts (%s)", async platform => {
   ipc.platform = platform;
   await mount();
-  filter("catalog").click();
+  more("developer").click();
   expect(host.querySelector(".ec-picker")!.textContent?.includes("Test repository…")).toBe(platform === "macos");
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
 });
@@ -1079,7 +1167,7 @@ it("shows a saved source offline and forgets only the confirmed source and editi
   expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(true);
   manageTab().click();
   filter("providers").click();
-  filter("catalog").click();
+  more("developer").click();
   expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(true);
   finish();
   await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(false));
@@ -1134,7 +1222,7 @@ it("ignores late local status after cancel and requires a fresh status after an 
   await mount();
   let deliver!: (value: null) => void;
   ipc.invoke.mockReturnValueOnce(new Promise<null>(resolve => { deliver = resolve; }));
-  filter("catalog").click();
+  more("developer").click();
   click(host, "Test repository…");
   expect(host.querySelector<HTMLButtonElement>(".ec-repository button.primary")?.disabled).toBe(true);
   click(host, "Cancel");
@@ -1272,7 +1360,7 @@ it("drops a late replacement on cancel or navigation and never carries an old co
     if (leave) {
       manageTab().click();
       filter("providers").click();
-      filter("catalog").click();
+      more("developer").click();
       await beginRecovery();
     } else {
       click(host, "Cancel");
@@ -1357,7 +1445,7 @@ it("opens the test repository only on request, preserves signed proof and confir
   window.dispatchEvent(new Event("focus"));
   manageTab().click();
   filter("providers").click();
-  filter("catalog").click();
+  more("developer").click();
   expect(ipc.invoke.mock.calls).toEqual([
     ["extension_packages_list"], ["extension_repository_status"], ["extension_repository_preview"], ["extension_signed_catalog_preview", proof],
   ]);
@@ -1456,7 +1544,7 @@ it("drops a cancelled repository response before signature review and ignores a 
   await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledTimes(6));
   manageTab().click();
   filter("providers").click();
-  filter("catalog").click();
+  more("developer").click();
   finish(response);
   await new Promise(done => setTimeout(done, 0));
   expect(host.querySelector(".ec-file")).toBeNull();
@@ -1496,7 +1584,7 @@ it("saves a withdrawal-only edition explicitly and reviews a withdrawn version e
   const writes = await mount([{ ...current, previous: null, enabled: false, source: "local", publisherKey, publisherSequence: 4 }]);
   const id = current.manifest.id;
   const file = { ...catalog, packages: [], withdrawn: [{ id, version: current.manifest.version, digest: current.digest }] };
-  filter("catalog").click();
+  more("developer").click();
   field(signedPicker(), publisherKey);
   const { text, response } = numbered(5, file);
   ipc.invoke.mockResolvedValueOnce(response);
@@ -1561,10 +1649,9 @@ it("shows the reviewed publisher directory separately from personal installs and
   const release = original.releases.find(r => r.catalogVersion === "1.0.0")!;
   vi.spyOn(registry, "publisherDirectory").mockReturnValue([{ ...original, status: "active", releases: [release] }]);
   const open = vi.spyOn(bridge, "sessionFileExternal").mockResolvedValue();
-  const publishers = host.querySelector<HTMLButtonElement>("[data-setting=extension-publishers]")!;
   expect(host.querySelector(".ep-directory")).toBeNull();
   type("provider");
-  publishers.click();
+  more("publishers").click();
   await vi.waitFor(() => expect(host.querySelector(".ep-publisher")).toBeTruthy());
   expect(search().value).toBe("");
   expect(host.querySelector(".extension-filters[hidden]")).toBeTruthy();
@@ -1581,11 +1668,12 @@ it("shows the reviewed publisher directory separately from personal installs and
   search().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   expect(document.activeElement).toBe(directory.querySelector(".ep-publisher > summary"));
   click(directory, "Review queue");
-  expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/pulls?q=is%3Aopen+is%3Apr+label%3Aextensions");
+  expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus-extensions/pulls");
   click(directory, "View record on GitHub");
   expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus/blob/main/catalog/kiln/releases/1.0.0/review.json");
   open.mockRejectedValueOnce(new Error("offline"));
   click(directory, "Current registry");
+  expect(open).toHaveBeenLastCalledWith("https://github.com/ufna/zerus-extensions/blob/main/catalog/publishers.json");
   await vi.waitFor(() => expect(directory.querySelector("[role=alert]")?.textContent).toContain("Could not open GitHub"));
   type("not-a-registered-publisher");
   expect(directory.querySelector(".ep-empty")).toBeTruthy();
@@ -1608,7 +1696,7 @@ it("pages registered publishers and identifies a suspended publisher without a r
   }));
   vi.spyOn(registry, "publisherDirectory").mockReturnValue(publishers);
   const external = vi.spyOn(bridge, "sessionFileExternal").mockResolvedValue();
-  host.querySelector<HTMLButtonElement>("[data-area=publishers]")!.click();
+  more("publishers").click();
   await vi.waitFor(() => expect(host.querySelectorAll(".ep-publisher")).toHaveLength(10));
   expect(host.querySelector(".ep-body")).toBeNull();
   click(host, "Next");
@@ -1625,7 +1713,7 @@ it("pages registered publishers and identifies a suspended publisher without a r
   expect(writes).toEqual([]);
 });
 
-const sourcesTab = () => host.querySelector<HTMLButtonElement>("[data-area=sources]")!;
+const sourcesTab = () => more("sources");
 const summary = () => host.querySelector<HTMLElement>(".es-repository")!;
 const savedOrbit = { source: fingerprint, lastAccepted: 8, revision };
 const offline = { port: null, saved: savedOrbit, publisherKey: null, matches: null, checked: null };
@@ -1801,7 +1889,7 @@ it("ignores a late HTTPS download and a late signature preview after leaving Sou
 
 it("reads source details only on demand and preserves open files and personal search across inspection", async () => {
   const writes = await mount();
-  filter("catalog").click();
+  more("import").click();
   ipc.invoke.mockResolvedValueOnce(catalog);
   paste(JSON.stringify(catalog));
   await vi.waitFor(() => expect(listing()).toBeTruthy());
@@ -1981,7 +2069,10 @@ it("allows a confirmed Forget to settle across tabs without replay or stale deta
   expect(writes).toEqual([]);
 });
 
-const updatesTab = () => host.querySelector<HTMLButtonElement>("[data-area=updates]")!;
+const updatesTab = () => {
+  if (host.querySelector(".extension-filters[hidden]") && !updatesPanel()) manageTab().click();
+  return host.querySelector<HTMLButtonElement>(".extension-update-link")!;
+};
 const updatesPanel = () => host.querySelector<HTMLElement>(".eu-panel")!;
 
 it("defers and restores a reviewed offer without changing packages or contacting its source", async () => {

@@ -1,3 +1,4 @@
+import { catalogText } from "../../../extensions/extensionCatalog";
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { CatalogFile } from "../../../extensions/catalogFile";
 import {
@@ -18,7 +19,7 @@ const availability = {
   blocked: trNoop("Blocked"),
 } satisfies Partial<Record<Availability, string>>;
 
-function Filters(props: { value: Facets; file?: CatalogFile; set(value: Facets): void }) {
+function Filters(props: { value: Facets; file?: CatalogFile; advanced: boolean; set(value: Facets): void }) {
   const options = (labels: Record<string, string>) =>
     Object.entries(labels).map(([value, name]) => ({ value, label: tr(name) }));
   function filter(key: keyof Facets, label: string, choices: { value: string; label: string }[]) {
@@ -34,7 +35,7 @@ function Filters(props: { value: Facets; file?: CatalogFile; set(value: Facets):
       { value: "bundled", label: tr("Included with Zerus") },
       ...(props.file ? [{ value: "file", label: tr("Namespace %1", props.file.namespace) }] : []),
     ])}
-    {filter("type", tr("Type"), options(typeLabels))}
+    {filter("type", tr("Type"), options(typeLabels).filter(option => props.advanced || option.value !== "kit"))}
     {filter("availability", tr("Availability"), options(availability))}
     {filter("compatibility", tr("Compatibility"), options({
       supported: trNoop("Compatible"), unsupported: trNoop("Newer API required"),
@@ -43,7 +44,7 @@ function Filters(props: { value: Facets; file?: CatalogFile; set(value: Facets):
 }
 
 function title(offer: Offer) {
-  return "kind" in offer ? tr(offer.title) : offerId(offer);
+  return "kind" in offer ? catalogText(offer, "title") : offerId(offer);
 }
 
 function source(offer: Offer, file?: CatalogFile) {
@@ -58,15 +59,16 @@ function source(offer: Offer, file?: CatalogFile) {
 // Only compare the visible listings. Replacing a catalog, expiring an
 // edition or filtering an offer out cannot retain its proof or preview.
 function Compare(props: { offers: readonly Offer[]; file?: CatalogFile }) {
+  const key = (offer: Offer) => ("kind" in offer ? "bundled:" : "file:") + offerId(offer);
   const [picked, setPicked] = createSignal<string[]>([]);
   const pair = createMemo(() => {
     const all = props.offers;
-    const left = all.find(o => offerId(o) === picked()[0]) ?? all[0];
-    const right = all.find(o => o !== left && offerId(o) === picked()[1]) ?? all.find(o => o !== left)!;
+    const left = all.find(o => key(o) === picked()[0]) ?? all[0];
+    const right = all.find(o => o !== left && key(o) === picked()[1]) ?? all.find(o => o !== left)!;
     return [left, right];
   });
   const choose = (index: number, id: string) => {
-    const next = pair().map(offerId);
+    const next = pair().map(key);
     if (next[1 - index] === id) next.reverse();
     else next[index] = id;
     setPicked(next);
@@ -84,7 +86,7 @@ function Compare(props: { offers: readonly Offer[]; file?: CatalogFile }) {
       };
       return <section>
         <Dropdown aria-label={index ? tr("Second extension") : tr("First extension")}
-          value={offerId(offer())} options={props.offers.map(o => ({ value: offerId(o), label: title(o) }))}
+          value={key(offer())} options={props.offers.map(o => ({ value: key(o), label: title(o) }))}
           onChange={id => choose(index, id)} />
         <Show when={offer()} keyed>{item => <>
           <span class="ec-origin">{source(item, props.file)}</span>
@@ -103,19 +105,20 @@ function Compare(props: { offers: readonly Offer[]; file?: CatalogFile }) {
 }
 
 export function CatalogStorefront(props: {
+  advanced: boolean;
   offers: readonly Offer[]; total: number; file?: CatalogFile;
   filters: Facets; set(value: Facets): void; clearSearch(): void;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const [comparing, setComparing] = createSignal(false);
-  createEffect(on(() => props.file, () => setComparing(false)));
+  createEffect(on([() => props.file, () => props.advanced], () => setComparing(false)));
   const count = () => Object.values(props.filters).filter(Boolean).length;
   return <div class="ec-storefront">
     <div class="ec-store-tools">
       <button type="button" class="btn small" aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
         <Icon name="list-filter" size={15} />{count() ? tr("Filters (%1)", count()) : tr("Filters")}
       </button>
-      <Show when={props.offers.length > 1}>
+      <Show when={props.advanced && props.offers.length > 1}>
         <button type="button" class="btn small" aria-expanded={comparing()} onClick={() => setComparing(!comparing())}>
           <Icon name="git-compare-arrows" size={15} />{tr("Compare")}
         </button>
@@ -125,7 +128,7 @@ export function CatalogStorefront(props: {
         <button type="button" class="btn small" onClick={() => props.set(allOffers)}>{tr("Reset filters")}</button>
       </Show>
     </div>
-    <Show when={expanded()}><Filters file={props.file} value={props.filters} set={props.set} /></Show>
+    <Show when={expanded()}><Filters file={props.file} value={props.filters} set={props.set} advanced={props.advanced} /></Show>
     <Show when={!props.offers.length && props.total}>
       <div class="ec-no-results" role="status">
         <p>{tr("No extensions match these filters. Try another type or publisher.")}</p>
