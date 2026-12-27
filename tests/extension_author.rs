@@ -265,8 +265,19 @@ fn an_agent_can_build_from_the_embedded_guide_without_an_account() {
         run(dir, &["catalog", "check", "catalog.json"], 0)["packages"][0]["digest"],
         review["preview"]["digest"]
     );
+    let template = text(&["extension", "template"]);
+    for guide in [
+        "PUBLISHERS.md",
+        "LISTINGS.md",
+        "README.md#review-a-submission",
+    ] {
+        assert!(template.contains(&format!(
+            "https://github.com/ufna/zerus-extensions/blob/main/catalog/{guide}"
+        )));
+    }
+    assert!(text(&["guide", "extension-index"]).contains("ufna/zerus main"));
     assert_eq!(
-        text(&["extension", "template"]).trim_end(),
+        template.trim_end(),
         document("PULL_REQUEST_TEMPLATE/extension.md").trim_end()
     );
     assert!(!dir.join("state").exists() && !dir.join("config").exists());
@@ -284,6 +295,8 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
         json!(["hgs", "guide", "extension-submit"])
     );
     assert_eq!(api["submission"]["independentReview"], true);
+    assert_eq!(api["submission"]["repository"], "ufna/zerus-extensions");
+    assert_eq!(api["index"]["repository"], "ufna/zerus");
     let schema = run(dir, &["schema", "--draft"], 0);
     assert_eq!(schema["required"], json!(["id", "version", "contributes"]));
     let variants = schema["properties"]["contributes"]["items"]["oneOf"]

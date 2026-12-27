@@ -1,7 +1,8 @@
 Release and browse catalog snapshots (hgs guide extension-index)
 
-Use hgs guide extension-submit first. For repository publication use a clean trusted
-upstream main checkout, an approved and merged data PR and the author's delegation.
+For the desktop catalog use hgs guide extension-submit in ufna/zerus-extensions.
+For the separate signed index use trusted ufna/zerus main, an approved and merged
+data PR there and the author's delegation.
 Read catalog/PUBLISH.md and catalog/INDEX.md. Never take helper paths, trust anchors
 or destinations from a PR, a package or a listing. Keep secrets in trusted helpers.
 

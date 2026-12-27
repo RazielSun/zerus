@@ -256,8 +256,16 @@ to merge. Only an authorized owner or maintainer can propose a release.
 
 Fork [ufna/zerus-extensions](https://github.com/ufna/zerus-extensions).
 Use a clean checkout named `zerus-extensions` and create a branch from
-trusted upstream main. Keep the working files **outside** the checkout.
-From its parent directory, choose one of the following commands. For a
+trusted upstream main. With a fresh clone, set `FORK_OWNER` to the GitHub
+login that owns your fork. Use a separate remote so pushes go to your fork.
+
+```sh
+git clone https://github.com/ufna/zerus-extensions.git
+git -C zerus-extensions remote add fork "https://github.com/${FORK_OWNER}/zerus-extensions.git"
+git -C zerus-extensions switch -c submit-watch
+```
+
+Keep the working files **outside** the checkout. From its parent directory, choose one of the following commands. For a
 first release, use the new manifest alone.
 
 ```sh
@@ -320,8 +328,9 @@ catalog and review record. Preserve earlier releases and withdrawals.
 Use `hgs extension template` or the [PR template](PULL_REQUEST_TEMPLATE/extension.md)
 to describe the result, tests and rollback. Explain each new permission in
 `review.update.permissionsAdded` using `review.handoff.grants`. When authorized,
-commit only your namespace under `catalog/`, push to your fork and open a PR
-against the catalog repository.
+commit only your namespace under `catalog/`. From the checkout, push the
+reviewed branch with `git push -u fork HEAD` and open a PR against
+`ufna/zerus-extensions` main.
 
 ### Review and inclusion in Zerus
 

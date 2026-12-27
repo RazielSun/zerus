@@ -31,7 +31,8 @@ Run this from the clean catalog root using trusted tools and the installed hgs.
 
 A prepared result means local files only. Inspect the diff. Keep prior releases and
 withdrawals. Use hgs extension template and explain each new permission. Commit only
-the catalog changes for the one namespace. For preflight from trusted main, with the
+one namespace. Push only to your fork and open a PR against ufna/zerus-extensions.
+For preflight from trusted main, with the
 candidate commit available, supply the actual author and absolute path to hgs.
 
   python3 -B catalog/review.py --head SHA --actor LOGIN --actor-id ID --hgs ABS

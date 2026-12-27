@@ -136,7 +136,7 @@ pub(super) fn describe() -> Result<Value> {
             "maxDevices":256,"pageSize":16,"maxPilot":16,"maxAgeSeconds":86400,
         },
         "index":{
-            "apiVersion":1,"guide":["hgs","guide","extension-index"],
+            "apiVersion":1,"guide":["hgs","guide","extension-index"],"repository":"ufna/zerus",
             "reviewedPublication":"catalog/publish.py","operator":"catalog/pages.py",
             "sign":"index sign ROOT --key INDEX_PUB --expect-sha256 ROOT_SHA --signer ABS",
             "verify":"index verify FILE INDEX_PUB [PREVIOUS_SEQUENCE PREVIOUS_SHA]",
