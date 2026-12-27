@@ -17,12 +17,32 @@ struct Endpoint {
     id: &'static str,
     revision: Arc<AtomicU64>,
     tx: mpsc::SyncSender<Message>,
+    requests: Arc<tokio::sync::Semaphore>,
 }
 
 enum Message {
     Created(u64, Launch),
     Reload,
-    Request(u64, Request),
+    Request(u64, Request, tokio::sync::OwnedSemaphorePermit),
+}
+
+const REQUESTS: usize = 8;
+
+impl Endpoint {
+    fn new(id: &'static str) -> (Self, mpsc::Receiver<Message>) {
+        // Keep one FIFO so unlink/disable cannot be overtaken by a launch.
+        // Renderer probes must never take the slots reserved for creations.
+        let (tx, rx) = mpsc::sync_channel(REQUESTS + super::LIMIT);
+        (
+            Self {
+                id,
+                revision: Arc::default(),
+                tx,
+                requests: Arc::new(tokio::sync::Semaphore::new(REQUESTS)),
+            },
+            rx,
+        )
+    }
 }
 
 // Invalidating a generation also stops a poll that was already in flight
@@ -79,23 +99,29 @@ impl Messaging {
         }
         for e in &self.0 {
             let version = e.revision.load(Ordering::Acquire);
-            let _ = e.tx.try_send(Message::Created(
-                version,
-                Launch {
-                    changed: {
-                        use tauri::Emitter;
-                        let app = app.clone();
-                        Arc::new(move || {
-                            let _ = app.emit("external-chat-export", ());
-                        })
+            if e.tx
+                .try_send(Message::Created(
+                    version,
+                    Launch {
+                        changed: {
+                            use tauri::Emitter;
+                            let app = app.clone();
+                            Arc::new(move || {
+                                let _ = app.emit("external-chat-export", ());
+                            })
+                        },
+                        computer: computer.into(),
+                        launch: launch.into(),
+                        project: project.into(),
+                        created,
+                        retry: None,
+                        expires: Instant::now() + Duration::from_secs(120),
                     },
-                    computer: computer.into(),
-                    launch: launch.into(),
-                    project: project.into(),
-                    created,
-                    expires: Instant::now() + Duration::from_secs(120),
-                },
-            ));
+                ))
+                .is_err()
+            {
+                eprintln!("{}: automatic export queue unavailable", e.id);
+            }
         }
     }
 
@@ -106,22 +132,23 @@ impl Messaging {
             .find(|e| e.id == provider)
             .ok_or(UNAVAILABLE)?;
         let version = endpoint.revision.load(Ordering::Acquire);
+        let permit = endpoint
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| UNAVAILABLE)?;
         endpoint
             .tx
-            .try_send(Message::Request(version, request))
+            .try_send(Message::Request(version, request, permit))
             .map_err(|_| UNAVAILABLE)
     }
 
     fn register<A: Messenger>(&mut self, dir: &Path, host: &Host, settings: &Settings) {
         let key = format!("extensions/{}", A::ID);
         let path = dir.join(A::FILE);
-        let (tx, rx) = mpsc::sync_channel(8);
-        let revision = Arc::<AtomicU64>::default();
-        let endpoint = Arc::new(Endpoint {
-            id: A::ID,
-            tx,
-            revision: revision.clone(),
-        });
+        let (endpoint, rx) = Endpoint::new(A::ID);
+        let endpoint = Arc::new(endpoint);
+        let revision = endpoint.revision.clone();
         let weak = Arc::downgrade(&endpoint);
         let watch = key.clone();
         settings.subscribe(Box::new(move |name, _, _| {
@@ -186,7 +213,8 @@ fn serve<A: Messenger>(
                 }
                 continue;
             }
-            if let Message::Request(sent, (cmd, session, reply)) = message {
+            if let Message::Request(sent, (cmd, session, reply), permit) = message {
+                drop(permit);
                 let result = match &mut active {
                     Ok((w, _)) if sent == activation.version && activation.check().is_ok() => {
                         w.handle(cmd, session)
@@ -224,8 +252,13 @@ impl<A: Messenger> Worker<A> {
             if self.launches.is_empty() || self.api.is_none() {
                 return None;
             }
-            *next = Instant::now() + Duration::from_millis(400);
-            return Some(Duration::from_millis(400));
+            // Frequent status requests must not keep pushing the first
+            // launch's readiness check 400 ms into the future.
+            let now = Instant::now();
+            if now >= *next {
+                *next = now + Duration::from_millis(400);
+            }
+            return Some(next.saturating_duration_since(now));
         }
         if self.typing.is_none() && self.store.links.iter().any(|link| !link.paused) {
             self.typing = super::typing::Watch::start(
@@ -249,5 +282,51 @@ impl<A: Messenger> Worker<A> {
                 };
         }
         Some(next.saturating_duration_since(Instant::now()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_requests_cannot_crowd_out_new_sessions_or_reorder_commands() {
+        let (endpoint, rx) = Endpoint::new("test");
+        let messaging = Messaging(vec![Arc::new(endpoint)]);
+        let status = || {
+            (
+                super::super::Command::Status,
+                None,
+                tokio::sync::oneshot::channel().0,
+            )
+        };
+        for _ in 0..REQUESTS {
+            messaging.request("test", status()).unwrap();
+        }
+        assert!(messaging.request("test", status()).is_err());
+        for n in 0..super::super::LIMIT {
+            let launch = Launch {
+                changed: Arc::new(|| {}),
+                computer: String::new(),
+                launch: n.to_string(),
+                project: "design".into(),
+                created: 1,
+                retry: None,
+                expires: Instant::now() + Duration::from_secs(120),
+            };
+            assert!(messaging.0[0]
+                .tx
+                .try_send(Message::Created(0, launch))
+                .is_ok());
+        }
+        for _ in 0..REQUESTS {
+            assert!(matches!(rx.try_recv(), Ok(Message::Request(..))));
+        }
+        messaging.request("test", status()).unwrap();
+        for n in 0..super::super::LIMIT {
+            assert!(
+                matches!(rx.try_recv(),Ok(Message::Created(0, launch)) if launch.launch == n.to_string())
+            );
+        }
     }
 }

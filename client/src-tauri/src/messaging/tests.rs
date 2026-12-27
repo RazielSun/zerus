@@ -153,12 +153,18 @@ impl Adapter for FakeAdapter {
             Ok(())
         }
     }
-    fn check_forum(&self, _: i64) -> Result<()> {
+    fn check_forum(&self, _: i64) -> topics::TopicResult {
+        if self.no_network.get() {
+            return Err(topics::TopicError::Retry(UNAVAILABLE, Duration::ZERO));
+        }
         Ok(())
     }
     fn create_topic(&self, group: i64, title: &str) -> Result<i64> {
         let mut topics = self.topics.borrow_mut();
         topics.push((group, title.to_owned()));
+        if self.lost_ack.get() {
+            return Err(UNAVAILABLE);
+        }
         Ok(41 + topics.len() as i64)
     }
     fn edit_topic(&self, group: i64, thread: i64, title: &str) -> TopicEdit {
@@ -317,6 +323,70 @@ impl Sessions for FakeHost {
 }
 fn load(path: &std::path::Path) -> Store {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn fresh_launch() -> topics::Launch {
+    topics::Launch {
+        changed: Arc::new(|| {}),
+        computer: String::new(),
+        launch: "launch".into(),
+        project: "design".into(),
+        created: 100,
+        retry: None,
+        expires: Instant::now() + Duration::from_secs(120),
+    }
+}
+
+#[test]
+fn temporary_reads_can_retry_but_topic_creation_and_changed_projects_never_do() {
+    use topics::TopicError::{Retry, Stop};
+    let (_temp, mut w) = fixture();
+    let mut id = w.store.links.remove(0).id;
+    let launch = fresh_launch();
+    id.launch = Some(launch.launch.clone());
+    let group = forum(-21, Some("design"));
+    let attempt = |w: &mut Worker<FakeAdapter, FakeHost>| {
+        w.attach_topic(
+            id.clone(),
+            &group,
+            TopicTitle::new(None, "Review"),
+            Some(&launch),
+            None,
+        )
+    };
+    w.api.as_ref().unwrap().no_network.set(true);
+    assert!(matches!(attempt(&mut w), Err(Retry(UNAVAILABLE, _))));
+    w.api.as_ref().unwrap().no_network.set(false);
+    w.host.page.replace(Some(json!({"cursor":2})));
+    assert!(matches!(attempt(&mut w), Err(Retry(activity::OFFLINE, _))));
+    w.host.page.replace(None);
+    w.host.moved.set(true);
+    assert_eq!(attempt(&mut w), Err(Stop(STALE)));
+    assert!(w.api.as_ref().unwrap().topics.borrow().is_empty());
+    w.host.moved.set(false);
+    w.api.as_ref().unwrap().lost_ack.set(true);
+    assert_eq!(attempt(&mut w), Err(Stop(UNAVAILABLE)));
+    assert_eq!(w.api.as_ref().unwrap().topics.borrow().len(), 1);
+    assert!(w.store.links.is_empty());
+}
+
+#[test]
+fn automatic_export_recovers_on_a_later_read_with_a_single_topic() {
+    let (_temp, mut w) = fixture();
+    let mut id = w.store.links.remove(0).id;
+    let launch = fresh_launch();
+    id.launch = Some(launch.launch.clone());
+    let group = forum(-21, Some("design"));
+    let title = TopicTitle::new(None, "Review");
+    w.api.as_ref().unwrap().no_network.set(true);
+    assert!(matches!(
+        w.attach_topic(id.clone(), &group, title.clone(), Some(&launch), None),
+        Err(topics::TopicError::Retry(_, _))
+    ));
+    w.api.as_ref().unwrap().no_network.set(false);
+    w.attach_topic(id, &group, title, Some(&launch), None)
+        .unwrap();
+    assert_eq!(w.api.as_ref().unwrap().topics.borrow().len(), 1);
+    assert_eq!(load(&w.file).links.len(), 1);
 }
 fn fixture() -> (tempfile::TempDir, Worker<FakeAdapter, FakeHost>) {
     let temp = tempfile::tempdir().unwrap();
@@ -1634,10 +1704,10 @@ fn old_direct_groups_remain_exclusive_and_new_forum_defaults_are_opt_in() {
             w.store.links[0].id.clone(),
             &forum(-21, Some("p")),
             TopicTitle::new(None, "Design"),
-            true,
+            Some(&fresh_launch()),
             None
         ),
-        Err(LINKED)
+        Err(topics::TopicError::Stop(LINKED))
     );
     assert!(w.api.as_ref().unwrap().topics.borrow().is_empty());
     assert_eq!(
@@ -1663,16 +1733,23 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
     let group = forum(-21, Some("design"));
     let mut sibling = id.clone();
     sibling.selection.session = "sibling".into();
+    sibling.launch = Some("launch".into());
     w.attach_topic(
         id.clone(),
         &group,
         TopicTitle::new(None, "Review"),
-        false,
+        None,
         Some(true),
     )
     .unwrap();
-    w.attach_topic(sibling, &group, TopicTitle::new(None, "Spec"), true, None)
-        .unwrap();
+    w.attach_topic(
+        sibling,
+        &group,
+        TopicTitle::new(None, "Spec"),
+        Some(&fresh_launch()),
+        None,
+    )
+    .unwrap();
     let first = Address::Topic {
         group: -21,
         thread: 42,
@@ -1744,7 +1821,7 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
         .unwrap()
         .incoming
         .replace(vec![pending(first, 54), pending(second, 93)]);
-    w.attach_topic(id, &group, TopicTitle::new(None, "Review"), false, None)
+    w.attach_topic(id, &group, TopicTitle::new(None, "Review"), None, None)
         .unwrap();
     assert_eq!(w.store.links[1].input_after, 54);
     assert_eq!(w.store.links[1].chat.id, first);
@@ -1771,7 +1848,7 @@ fn session_renames_edit_only_the_verified_thread_without_activity_or_replay() {
             id,
             &forum(-21, project),
             TopicTitle::new(prefix, "Review"),
-            false,
+            None,
             None,
         )
         .unwrap();
@@ -1809,7 +1886,7 @@ fn old_topics_learn_a_baseline_and_disconnected_topics_wait_for_reactivation() {
         id.clone(),
         &group,
         TopicTitle::new(Some("Design"), "Review"),
-        false,
+        None,
         None,
     )
     .unwrap();
@@ -1835,7 +1912,7 @@ fn old_topics_learn_a_baseline_and_disconnected_topics_wait_for_reactivation() {
         id,
         &group,
         TopicTitle::new(Some("Design"), "Offline"),
-        false,
+        None,
         None,
     )
     .unwrap();
@@ -1853,7 +1930,7 @@ fn uncertain_topic_edits_survive_restart_and_do_not_block_replies_or_repeat() {
         id,
         &forum(-21, Some("p")),
         TopicTitle::new(None, "Review"),
-        false,
+        None,
         None,
     )
     .unwrap();
@@ -1897,7 +1974,7 @@ fn provider_backoff_defers_edits_and_uses_only_the_latest_name() {
         id,
         &forum(-21, Some("p")),
         TopicTitle::new(None, "Review"),
-        false,
+        None,
         None,
     )
     .unwrap();
@@ -2003,6 +2080,7 @@ fn automatic_export_isolated_by_project_and_confirmed_group() {
         launch: id.into(),
         project: id.into(),
         created: chrono::Utc::now().timestamp() + 10,
+        retry: None,
         expires: Instant::now() + Duration::from_secs(30),
     };
     let s = w.store.links[0].id.selection.clone();
@@ -2094,6 +2172,7 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
         launch: "launch".into(),
         project: "p".into(),
         created: 100,
+        retry: None,
         expires: Instant::now() + Duration::from_secs(30),
     };
     worker.enqueue(launch.clone());
@@ -2146,9 +2225,46 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     present(1, json!([]));
     assert!(worker.launched_session(&launch).is_none());
     present(2, json!(["workstation\ncodex/repo/review"]));
-    assert!(worker.launched_session(&launch).as_ref() == Some(&s));
+    let active = worker.launched_session(&launch).unwrap();
+    let now = Instant::now();
+    let mut delayed = launch.clone();
+    assert!(!delayed.defer(active.clone(), Duration::from_secs(31), now));
+    assert!(delayed.defer(active.clone(), Duration::from_secs(12), now));
+    worker.launches.clear();
+    worker.enqueue(delayed.clone());
+    worker.advance_launch();
+    assert_eq!(worker.launches.len(), 1);
+    let mut changed = active.clone();
+    changed.selection.run = "superseded".into();
+    let mut stale = launch.clone();
+    assert!(stale.defer(changed, Duration::ZERO, now));
+    assert_eq!(
+        worker.export(&s, "-21", Some(&stale), None),
+        Err(topics::TopicError::Stop(STALE))
+    );
+    worker.launches[0].expires = now;
+    worker.advance_launch();
+    assert!(worker.launches.is_empty());
+    let reason = "Session setup timed out. Add the session to export manually.";
+    assert_eq!(worker.view(Some(&s)).problem, Some(reason));
+    let mut other = s.clone();
+    other.session = "elsewhere".into();
+    assert_ne!(worker.view(Some(&other)).problem, Some(reason));
+    worker.enqueue(delayed);
+    worker.set_automatic("-21", Some("p"), Some(false)).unwrap();
+    assert!(worker.launches.is_empty());
+    assert!(
+        worker
+            .launched_session(&launch)
+            .map(|id| id.selection)
+            .as_ref()
+            == Some(&s)
+    );
     assert_eq!(worker.suggestion(&s, None).unwrap().1.name, "Review");
-    assert_eq!(worker.export(&s, "-20", None, None), Err(STALE));
+    assert_eq!(
+        worker.export(&s, "-20", None, None),
+        Err(topics::TopicError::Stop(STALE))
+    );
     worker
         .handle(Command::RemoveForum { key: "-21".into() }, None)
         .unwrap();
@@ -2157,8 +2273,16 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
         "Design: Review"
     );
     assert_eq!(
-        worker.export(&s, "-20", Some("ungrouped"), None),
-        Err(STALE)
+        worker.export(
+            &s,
+            "-20",
+            Some(&topics::Launch {
+                project: "ungrouped".into(),
+                ..launch.clone()
+            }),
+            None
+        ),
+        Err(topics::TopicError::Stop(STALE))
     );
     // A rename can arrive through the catalog while Activity is closed.
     // The durable session and conversation still identify the export.
@@ -2799,11 +2923,13 @@ fn automatic_topics_and_dedicated_groups_share_progress_defaults_but_keep_their_
         w.set_update_defaults(Some("design".into()), Some(true))
             .unwrap();
         if automatic {
+            let mut id = link.id;
+            id.launch = Some("launch".into());
             w.attach_topic(
-                link.id,
+                id,
                 &forum(-21, None),
                 TopicTitle::new(Some("Design"), "Session"),
-                true,
+                Some(&fresh_launch()),
                 None,
             )
             .unwrap();
