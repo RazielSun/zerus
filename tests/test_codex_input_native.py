@@ -1172,6 +1172,73 @@ class StartupFixture(test_pause.Harness):
         self.assertEqual(sum(row['texts'][-1:] == [text] for row in self.server.requests), 1)
 
 class NativeCodexStartup(StartupFixture):
+    def test_settings_before_first_resumed_turn_preserve_the_original_conversation(self):
+        bundled = json.loads(subprocess.check_output(
+            [os.environ['HGS_CODEX_TEST_BIN'], 'debug', 'models', '--bundled'],
+            env=self.env, cwd=self.root, timeout=20))
+        levels = [dict(effort=e, description=e) for e in ('low', 'medium', 'high', 'xhigh')]
+        models = [dict(bundled['models'][0], slug=slug, display_name=title, visibility='list',
+                       supported_reasoning_levels=levels) for slug, title in (
+            ('gpt-6.1-sol', 'GPT-6.1-Sol'), ('gpt-6.3-astra', 'GPT-6.3-Astra'))]
+        catalog = self.native_home / 'models.json'
+        catalog.write_text(json.dumps(dict(models=models)))
+        config = self.native_home / 'config.toml'
+        route = config.read_text().replace('[model_providers.fixture]\n',
+            '[model_providers.fixture]\nauth={command="/bin/echo", args=["fixture"]}\n')
+        config.write_text('model_catalog_json=' + json.dumps(str(catalog)) + '\nmodel_reasoning_effort="high"\n' + route)
+        self.launch()
+        self.deliver_first()
+        self.pause_settled_original()
+        conversation = self.binding(self.name)['conversation_id']
+        self.hgs('resume', self.name, '-d')
+        self.until('waiting for the first resumed prompt', lambda: self.inspect().get('resume_message_can_send'))
+        info = self.inspect()
+        self.assertNotEqual(info['run_id'], self.run_id)
+        self.assertEqual(info['expected_id'], conversation)
+        self.assertFalse(info['fork_supported'])
+        self.assertTrue(info['settings_change_supported'], info['settings_change_reason'])
+        self.assertTrue(info['effort_change_supported'], info['effort_change_reason'])
+        self.assertEqual(info['settings_apply_when'], 'now')
+        before = config.read_bytes()
+        count = len(self.server.raw_requests)
+        request = dict(request_id=str(uuid.uuid4()), expected_run_id=info['run_id'],
+                       expected_conversation_id=conversation, model='gpt-6.3-astra', effort='xhigh')
+
+        def settings(payload):
+            return subprocess.run([str(test_pause.HGS), 'settings', self.name, '--json'],
+                                  env=self.env, input=json.dumps(payload), text=True, capture_output=True, timeout=30)
+
+        self.assertNotEqual(settings(dict(request, request_id=str(uuid.uuid4()), expected_run_id=self.run_id)).returncode, 0)
+        self.t('send-keys', '-t', self.name, '-l', 'KEEP_DRAFT')
+        self.until('unsent native draft', lambda: 'KEEP_DRAFT' in self.screen())
+        self.assertFalse(self.inspect()['settings_change_supported'])
+        self.assertNotEqual(settings(dict(request, request_id=str(uuid.uuid4()))).returncode, 0)
+        self.assertIn('KEEP_DRAFT', self.screen())
+        self.assertNotIn('/model', self.screen())
+        self.t('send-keys', '-t', self.name, 'C-u')
+        self.until('empty native prompt', lambda: self.inspect().get('settings_change_supported'))
+        result = settings(request)
+        self.assertEqual(result.returncode, 0, result.stderr + self.screen())
+        self.assertEqual(json.loads(result.stdout)['status'], 'applied')
+        self.assertRegex(self.screen(), r'GPT-6\.3[- ]Astra xhigh')
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(len(self.server.raw_requests), count)
+        state = self.inspect()
+        self.assertEqual((state['model'], state['effort']), ('gpt-6.3-astra', 'xhigh'))
+        self.assertEqual(state['expected_id'], conversation)
+        self.assertTrue(state['resume_message_can_send'])
+        self.assertFalse(state['fork_supported'])
+        text = 'First real message after changing resumed settings'
+        send = dict(request_id=str(uuid.uuid4()), expected_run_id=info['run_id'],
+                    expected_conversation_id=conversation, text=text)
+        result = subprocess.run([str(test_pause.HGS), 'send', self.name, '--json'], env=self.env,
+                                input=json.dumps(send), text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.until('the original thread must accept the message', lambda: self.turn_completed(text))
+        self.assertEqual(self.binding(self.name)['conversation_id'], conversation)
+        first = self.server.raw_requests[count]
+        self.assertEqual((first['model'], first['reasoning']['effort']), ('gpt-6.3-astra', 'xhigh'))
+
     def test_fork_after_native_failure_with_unclosed_tool_hooks(self):
         self.launch()
         self.deliver_first()

@@ -545,9 +545,9 @@ remain on the selected host: project synchronization does not move conversations
 
 Before the agent confirms its conversation and creates native history, pause is
 unavailable. Codex and Kimi may defer creation until the first message. Codex can
-also defer `SessionStart` after resume; Activity may send the first resumed message,
-pause or clear only after verifying the exact process, matching history and empty
-native input. Codex reports such a clear with the next message's `SessionStart`,
+also defer `SessionStart` after resume. Activity may send the first resumed message,
+change session settings, pause or clear only after verifying the exact process,
+matching history and empty native input. Codex reports such a clear with the next message's `SessionStart`,
 which then names the new conversation instead of the restored one. A sent first
 message or an archive restore still waits for that confirmation.
 Unknown flags or noninteractive modes such as `codex exec` are not guessed.
@@ -4481,9 +4481,14 @@ checking Terminal before retrying.
 The Activity model selector changes supported per-session model, effort and speed settings,
 leaving account defaults intact. Codex/Kimi options come from the selected
 account's native catalog. Before the first message, verified empty native input
-can allow selection without creating a conversation. Startup prompts, drafts,
-unconfirmed resume and an already submitted first message block that operation.
-Unverified states fall back to Terminal with an explanation.
+can allow selection without creating a conversation. After an ordinary Codex
+resume, Activity can also apply settings before the first resumed message
+when the supervised process holds the exact saved history open and its
+native prompt is empty. Zerus checks ownership again while operating the
+picker. The change sends no message and leaves confirmation of the resumed
+conversation to Codex. Startup prompts, drafts, outstanding work, an archive
+restore, a pending context reset or an already submitted first message block
+this early change. Unverified states fall back to Terminal with an explanation.
 
 For Codex, **Speed** offers **Standard**, **Fast** and, where advertised,
 **Ultrafast**. The account's model catalog determines the options. Faster

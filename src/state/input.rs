@@ -332,6 +332,7 @@ impl SendMode {
 pub(super) enum InputAdmission {
     Working,
     Ready,
+    Settings,
     Fork,
 }
 
@@ -406,7 +407,9 @@ pub(super) fn checked_failed(name: &str, run_id: &str, conversation_id: &str) ->
 /// Session settings may precede the first user message, when Codex/Kimi have
 /// not created a conversation yet. Other idle-only actions keep checked_ready.
 pub(super) fn checked_settings(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
-    if !conversation_id.is_empty() { return checked_ready(name, run_id, conversation_id); }
+    if !conversation_id.is_empty() {
+        return checked_input(name, run_id, conversation_id, InputAdmission::Settings);
+    }
     let record = checked_input(name, run_id, conversation_id, InputAdmission::Working)?;
     if !first_message_ready(&record) {
         return Err("The new session is not ready for model settings; refresh or open Terminal".into());
@@ -423,7 +426,7 @@ pub(crate) fn first_message_ready(record: &Value) -> bool {
 fn idle_only(record: &Value, admission: InputAdmission) -> Result<()> {
     let settled = match admission {
         InputAdmission::Working => return Ok(()),
-        InputAdmission::Ready => telemetry::settled(record),
+        InputAdmission::Ready | InputAdmission::Settings => telemetry::settled(record),
         InputAdmission::Fork => telemetry::fork_settled(record),
     };
     if settled {
@@ -927,8 +930,15 @@ fn checked_bound_record_gate(
     if resumed_message {
         resume_input::ready(&record)?;
     }
+    let resumed_settings = admission == InputAdmission::Settings && resume_input::settings_candidate(&record);
+    if resumed_settings {
+        // Check the supervised process and its open history on every picker
+        // observation. The picker checks the empty composer before its first
+        // key and requires its own recognized screens while the menu is open.
+        resume_input::owned(&record)?;
+    }
     if (string(&record, "conversation_id").is_empty() && !first_message)
-        || (!string(&record, "expected_id").is_empty() && !resumed_message)
+        || (!string(&record, "expected_id").is_empty() && !resumed_message && !resumed_settings)
         || !string(&record, "error").is_empty()
         || pause_active(&record)
     {
@@ -962,7 +972,9 @@ fn checked_bound_record_gate(
     }
     // Text can be submitted to a working agent's native composer. The terminal
     // checks below still require an empty recognized prompt, never a dialog.
-    idle_only(&record, admission)?;
+    if !resumed_settings {
+        idle_only(&record, admission)?;
+    }
     if ordinary_typing(&record).is_some() {
         return Err(Gate::PendingInput("previous input has not been confirmed yet: another message is being entered into this session; try again in a few seconds".into()));
     }

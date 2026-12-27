@@ -1027,9 +1027,9 @@ fn observed_summary(
         "compaction_started": if record["phase"] == "compacting" { record.get("compaction_started").or_else(||record.get("last_main_progress_at")).unwrap_or(&json!(0)).clone() } else { json!(0) },
         "current_tool": last_tool.map(|tool| string(tool, "name")).unwrap_or(""),
         "tool_detail": last_tool.map(|tool| string(tool, "detail")).unwrap_or("")}));
-    extend_summary(&mut output, effort::summary(record, live_pane));
-    extend_summary(&mut output, fork::summary(record, live_pane));
     let resumed = resume_input::summary_check(record, live_pane);
+    extend_summary(&mut output, effort::summary(record, live_pane, &resumed));
+    extend_summary(&mut output, fork::summary(record, live_pane));
     extend_summary(&mut output, session_action::summary(record, live_pane, &resumed, archive_name_taken));
     output["terminal_supported"] = json!(live_pane && string(record,"archive_id").is_empty() && process_alive(record));
     output["terminal_reason"] = json!(if output["terminal_supported"] == true { "" } else { backend::TERMINAL_NEEDS_PANE.text() });
