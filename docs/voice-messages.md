@@ -191,11 +191,20 @@ editing settings cannot silently change that pin: a changed profile requires
 explicit reselection. The queued voice worker passes the pin through ASR
 acceptance, where a mismatch fails before audio is sent to the provider.
 Discovery must not replace an unavailable explicit selection with another
-provider. If recording finishes before discovery confirms the selected
-service, the draft stays in the editor. Once the service is ready, the
-editor names it and offers **Send**. Only an explicit send gesture or
-**Send** with a confirmed service authorizes submission. Refreshing services
-alone never submits the recording.
+provider. On desktop, Zerus checks the saved speech computer first when
+the choice includes a machine, profile and revision. The conversation
+computer must verify its route. Other computers load separately and cannot
+replace the selection. Older CLIs use the full discovery request.
+
+Finishing a single automatic voice recording in an empty editor can start
+the three-second countdown while that exact choice is still being checked.
+The draft must be saved and the conversation must require no confirmation.
+Only a matching service confirmed by the end of the countdown can receive
+the recording. Switching sessions ends the countdown immediately and uses
+the same check. If verification is still pending, the recording stays in
+preview. Once ready, the editor offers **Send**. A provider reply never
+starts or extends the countdown, submits audio or undoes a cancellation.
+Without a versioned choice, finishing before discovery still keeps a preview.
 
 ## Android recording gesture
 

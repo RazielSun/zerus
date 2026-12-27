@@ -43,7 +43,7 @@ export function draftStatus(v: VoiceShown) {
   // The recorder can stop before discovery finishes. If the selected route
   // is now valid, the next gesture is Send, not another provider selection.
   if (v.review_provider && v.send_enabled) {
-    return { icon:"info", tone:"review", label:tr("The recording finished before %1 was ready. You can send it now.", voiceProviderLabel(provider)), action:"send" };
+    return { icon:"info", tone:"review", label:tr("Press Send to use %1.", voiceProviderLabel(provider)), action:"send" };
   }
   if (v.notice_visible && v.notice_detail && !v.review_provider) {
     return { icon:"circle-alert", tone:"error", label:voiceNotice(v.notice_detail), action:v.send_enabled ? "send" : undefined };
@@ -136,7 +136,15 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
       const available = new Set(choices(v));
       v.providers.forEach((p,index) => {
         if (available.has(p)) items.push({ label:voiceProviderLabel(p), checked:index === v.provider,
-          action:safe(() => { void voice.input({ kind:"choose_provider",index }); }) });
+          action:() => {
+            // More computers can arrive while this menu is open. An index is
+            // still valid only for the same recording and exact service.
+            const current = voice.shown();
+            if (voice === driver() && id === it.id && current?.provider_enabled && current.key === v.key
+              && current.id === v.id && current.provider === v.provider
+              && JSON.stringify(current.providers[index]?.profile) === JSON.stringify(p.profile))
+              void voice.input({ kind:"choose_provider", index });
+          } });
       });
     }
     if (!providersOnly && voice && v?.refresh_enabled)

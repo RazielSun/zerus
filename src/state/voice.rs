@@ -44,6 +44,9 @@ fn bounded(value: &Value, max: usize, empty: bool) -> bool {
     })
 }
 pub(crate) fn validate_request(value: &Value) -> Result<()> {
+    if value.get("preferred_machine_id").is_some() {
+        return Err("Preferred speech discovery requires a compatible desktop client".into());
+    }
     if value.get("first_session_id").is_some() {
         return Err("First voice messages require a compatible desktop client".into());
     }
@@ -75,7 +78,14 @@ fn prepare_request(value: &Value) -> Result<Option<video::Video>> {
             if object.contains_key("rejection") || object.contains_key("message_id") { fields.extend(["message_id","rejection"]); }
         },
         "status" | "cancel" => fields.push("message_id"),
-        "profiles" => (),
+        "profiles" => {
+            if let Some(machine) = object.get("preferred_machine_id") {
+                if !uuid(machine) {
+                    return Err("Invalid preferred speech computer".into());
+                }
+                fields.push("preferred_machine_id");
+            }
+        }
         _ => return Err("Unknown voice action".into()),
     }
     if object.len() != fields.len()
@@ -614,7 +624,17 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     }
     let config = crate::config::Config::load().map_err(|e| e.message)?;
     if request["action"] == "profiles" {
-        let mut profiles = speech::voice_computers(&config)?;
+        #[cfg(unix)]
+        let preferred = request["preferred_machine_id"]
+            .as_str()
+            .and_then(|machine| speech::preferred_voice_computer(&config, machine));
+        // Windows discovery already checks only the local machine.
+        #[cfg(windows)]
+        let preferred = None;
+        let mut profiles = match preferred {
+            Some(reply) => reply,
+            None => speech::voice_computers(&config)?,
+        };
         profiles["features"] = json!(["voice_video","voice_rejection_v1"]);
         if let Some(route) = direct_profile(&target) {
             profiles["features"] = json!(["voice_video","voice_rejection_v1","voice_direct_v1"]);
@@ -1647,6 +1667,24 @@ mod tests {
         assert!(validate_request(&v).is_err());
         v = json!({"action":"profiles","request_id":ID,"expected_run_id":"run","expected_conversation_id":""});
         assert!(validate_request(&v).is_ok());
+    }
+    #[test]
+    fn preferred_voice_discovery_is_desktop_only_and_profiles_only() {
+        let mut value = json!({"action":"profiles","request_id":ID,"expected_run_id":"run",
+            "expected_conversation_id":"conversation","preferred_machine_id":ID});
+        assert!(prepare_request(&value).is_ok());
+        assert!(validate_request(&value).is_err());
+        for invalid in [
+            json!("local"),
+            Value::Null,
+            json!(uuid::Uuid::nil().to_string()),
+        ] {
+            value["preferred_machine_id"] = invalid;
+            assert!(prepare_request(&value).is_err());
+        }
+        let mut submit = request();
+        submit["preferred_machine_id"] = json!(ID);
+        assert!(prepare_request(&submit).is_err());
     }
     #[test]
     fn request_pins_exact_positive_profile_revision() {

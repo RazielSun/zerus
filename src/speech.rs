@@ -272,6 +272,31 @@ fn voice_request_timeout(
 }
 
 #[cfg(unix)]
+pub(crate) fn preferred_voice_computer(config: &Config, machine: &str) -> Option<Value> {
+    // Keep an unverified route on the ordinary discovery path. A saved UUID
+    // alone cannot establish a route to another computer.
+    let via = voice_route(config, machine).ok()?;
+    let name = if via.is_empty() {
+        config.selves.first().map_or("Local", String::as_str)
+    } else {
+        via.as_str()
+    };
+    let reply = voice_request_timeout(
+        config,
+        machine,
+        &json!({"action":"providers"}),
+        Duration::from_secs(8),
+    )
+    .ok()?;
+    if reply["schema"] != 1 || reply["available"] != true {
+        return None;
+    }
+    Some(json!({"schema":1,"preferred_only":true,"computers":[{
+        "machine_id":machine,"name":name,"profiles":reply["profiles"],"available":true
+    }]}))
+}
+
+#[cfg(unix)]
 pub(crate) fn voice_computers(config: &Config) -> std::result::Result<Value, String> {
     let deadline = std::time::Instant::now() + Duration::from_secs(25);
     // Discovery verifies aliases and refreshes the local identity cache. Its

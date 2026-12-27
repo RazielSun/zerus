@@ -2091,9 +2091,11 @@ five recordings of two minutes each with text and files. **Send** or Enter
 sends the whole draft together once all transcripts are ready. The original
 WAV files count towards the message attachment limit. Capture
 opens the local microphone without waiting for speech computers or providers.
-Provider discovery runs in the background. If the selected service becomes
-ready after you finish recording, click **Send** to use it. If discovery
-fails, you can still play the recording and refresh the list of services.
+Desktop checks the saved speech service first. For automatic voice messages,
+the exact saved service and revision can be confirmed during the three-second
+countdown. If the check is still pending when the countdown ends, the
+recording stays in preview. Click **Send** once the service is ready.
+If discovery fails, you can still play the recording and refresh the list of services.
 An unavailable selected provider stays selected until you explicitly change it.
 A retained recording also pins a versioned provider's configuration revision;
 editing that profile requires explicit reselection before sending the recording.
