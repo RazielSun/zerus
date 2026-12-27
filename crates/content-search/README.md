@@ -21,9 +21,11 @@ unsupported histories retain their bounded native/legacy fallback.
 The helper stages at most 256 directory entries / 1 MiB of paths / 25 ms in a
 slice. Small search headers are prepared across the catalog before historical
 message ingestion, so a long history cannot hide later sessions from fresh
-fallback. Each preparation/ingestion slice consumes at most 32 file opens / 128 public records / 4 MiB of
-retained metadata and history / 250 ms. Cold metadata preparation has a separate
-256 MiB aggregate raw-I/O bound; one record and its transient body remain
+fallback. Each slice consumes at most 128 public records, 4 MiB of retained
+metadata and history, and 250 ms. Preparation and interactive catch-up use at
+most 32 file opens. Background history ingestion allows 96 opens across the
+page, with up to 32 in an individual source step. Cold metadata preparation
+has a separate 256 MiB aggregate raw-I/O bound. One record and its transient body remain
 capped at 64 MiB, and at most 32 source handles are retained. It validates canonical
 JSON and retains only search fields, excluding private job output. Small
 projections (at most 1 MiB each) live in a bounded 32 MiB / 50,000-row cache.
@@ -33,8 +35,10 @@ Replacement, deletion or in-place edits invalidate the projection. Larger
 public snapshots retain their original metadata/history limits.
 
 History ingestion shares one immediate SQLite transaction across a queue page
-of at most 16 sources. The worker checks up to four previously indexed bindings
-once per page and independently revalidates every source it ingests. After the
+of at most 16 sources for interactive catch-up or 32 for the detached worker.
+A query priority visit occupies one of those slots. The worker checks up to
+four previously indexed bindings once per page and independently revalidates
+every source it ingests. After the
 first visit, it starts another source only while the page has used less than
 25 ms and 512 KiB of the ingestion byte budget. An admitted source keeps the
 remaining slice budget. Matching projections and unchanged queue fields are
@@ -42,6 +46,14 @@ not republished. The worker commits messages, source checkpoints, queue position
 and coverage together. A failed page rolls back and resumes from the previous
 commit. Individual provider problems still have their own fallback status.
 Exact-target diagnostic steps retain their per-source commits.
+
+New caches use partial indexes for unknown headers, invalid records and
+references with fallback disabled. Fallback totals come from the existing
+transactional counters. Purging a retired source walks the unique message
+index in message-key order and deletes at most 32 documents. Existing caches
+keep their original indexes so an upgrade does not walk or rebuild them.
+Completing a live source updates only its queue completion flag when the
+fallback value already matches.
 
 A census retains its native directory iterators and at most one deferred path
 between slices, under a private discovery lease. Interrupted/changing censuses
@@ -86,8 +98,11 @@ index all 4,096 messages. Use `--seconds 0` for a quiet catalog.
 
 Use `python3 bench/search-catchup.py OLD NEW --archives 1024 --cold single`
 to measure the first pass with one short public message per archive and a
-second pass with no changes. Use `--cold empty` for empty histories. Select
-a disk-backed `TMPDIR` when measuring storage traffic. The worker's Linux
+second pass with no changes. Use `--cold empty` for empty histories.
+For 1,500 current sessions, pass `--archives 0 --current 1500 --cold single`.
+Add `--init-with OLD` to create the empty schema with the old CLI before
+populating each fixture. This measures upgrades separately from fresh caches.
+Select a disk-backed `TMPDIR` when measuring storage traffic. The worker's Linux
 `/proc/PID/io` counters are reported in MiB. Compare logical reads and writes
 (`rchar`, `wchar`) separately from storage I/O (`read_bytes`, `write_bytes`)
 and cancelled writes. Fixture creation is outside the measurement.

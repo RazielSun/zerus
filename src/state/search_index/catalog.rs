@@ -232,11 +232,13 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         }
-        self.index.connection().execute_batch("CREATE INDEX IF NOT EXISTS catalog_known ON catalog_queue(identity,id);
+        // Only unknown headers and references with fallback disabled need
+        // these probes. Keep existing full indexes on upgraded databases so
+        // opening a large cache never requires a rebuild.
+        self.index.connection().execute_batch("CREATE INDEX IF NOT EXISTS catalog_known ON catalog_queue(identity,id) WHERE identity IS NULL;
             CREATE INDEX IF NOT EXISTS catalog_source ON catalog_queue(source,id);
-            CREATE INDEX IF NOT EXISTS catalog_source_fallback ON catalog_queue(source,fallback,id);
-            CREATE INDEX IF NOT EXISTS catalog_fallback ON catalog_queue(fallback,updated DESC,id DESC);
-            CREATE INDEX IF NOT EXISTS catalog_skipped ON catalog_queue(skipped,id);
+            CREATE INDEX IF NOT EXISTS catalog_source_fallback ON catalog_queue(source,fallback,id) WHERE fallback=0;
+            CREATE INDEX IF NOT EXISTS catalog_skipped ON catalog_queue(skipped,id) WHERE skipped=1;
             CREATE TRIGGER IF NOT EXISTS fallback_insert AFTER INSERT ON catalog_queue BEGIN
                 UPDATE catalog_totals SET fallback=fallback+NEW.fallback WHERE id=1; END;
             CREATE TRIGGER IF NOT EXISTS fallback_update AFTER UPDATE OF fallback ON catalog_queue BEGIN
