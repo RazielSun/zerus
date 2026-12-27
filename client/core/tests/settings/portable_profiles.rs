@@ -64,6 +64,26 @@ fn schema_selects_one_exact_library_and_both_guard_the_review() {
 }
 
 #[test]
+fn team_phase_reference_round_trips_only_the_render_grant() {
+    let scratch = Scratch::new("profile-phase");
+    let settings = Settings::open(scratch.0.join("settings.json"), None);
+    let mut profile = linked_profile();
+    profile["packages"][0] = json!({
+        "id":"ember.phase-progress", "version":"1.0.0", "digest":"a1".repeat(32),
+        "permissions":["teams.progress.render/1"]
+    });
+    let accepted = json!({ (LINKED): library(&profile) });
+    assert!(apply(&settings, json!({ (LINKED):"" }), accepted.clone()).is_ok());
+    let bytes = settings
+        .extension_profile_for_export(&profile.to_string())
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), profile);
+    profile["packages"][0]["permissions"] = json!(["teams.tasks.read/1"]);
+    assert!(apply(&settings, accepted, json!({ (LINKED):library(&profile) })).is_err());
+    assert!(settings.flush_within(FLUSH));
+}
+
+#[test]
 fn invalid_references_never_change_a_preference_or_become_exportable() {
     let scratch = Scratch::new("profile-bad-ref");
     let path = scratch.0.join("settings.json");

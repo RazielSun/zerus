@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>com.hgdev.hgs-tray.extension</string>
+        <key>CFBundleURLSchemes</key><array><string>zerus</string></array>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+    </dict></array>
     <!-- Merged into the switch bundle's Info.plist (tauri.switch.conf.json).
          Qt's arrangement: Launch Services shows en.lproj's Zerus only while this
          unlocalized name equals the bundle folder, hgs-tray.app. -->

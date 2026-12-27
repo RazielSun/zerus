@@ -7,7 +7,7 @@ messages or run code. Use fresh output paths.
   hgs extension dev starter.json
   hgs extension validate starter.json
 
-Starters include overview (default) and background. Dev shows synthetic data.
+Starters include overview (default), background, inspector and teams. Dev shows synthetic data.
 Validate returns JSON with permissions, slot APIs and digest.
 
   hgs extension describe
@@ -17,6 +17,14 @@ Expect apiVersion 1. Read sdk, queries, activity, limits, examples.first and exa
 Read coverage and dataUse for each query. Overview totals cover all computers.
 Offline counts sessions on computers without fresh status data. Background respects
 Sessions filters. Inspector cards use the selected session.
+Teams shows progress for a single selected phase with Agent Teams preview on.
+It uses only a complete live snapshot. It cannot change the team or read task text.
+
+For a portable phase draft, inspect hgs extension plan --describe and run
+hgs extension plan FILE --next-node N. This only previews. Read hgs guide
+team-planning before proposing a reviewed draft to a live team.
+For a separate local Wasm metric inspect hgs extension run --describe.
+A manifest never grants a module execution or access to team records.
 
 Report missing queries with a synthetic example. Never invent queries or broaden access.
 Save this UTF-8 draft as first.draft.json. Use your own namespace before sharing.

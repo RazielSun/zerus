@@ -29,6 +29,7 @@ function label(part: PackageContribution) {
     case "overview.metric/1": return metricLabel(part.query);
     case "session.inspector/1": return inspectorLabel(part.query);
     case "sessions.view/1": return tr("Background sessions");
+    case "teams.phase/1": return tr("Phase progress");
   }
 }
 
@@ -88,7 +89,7 @@ export function PackagePreviewPanel(props: { item: PackagePreview }) {
     <For each={props.item.manifest.contributes}>{part =>
       <div>
         <span>{part.slot === "overview.metric/1" ? tr("Overview") :
-          part.slot === "sessions.view/1" ? tr("Sessions") : tr("Session side panel")}</span>
+          part.slot === "sessions.view/1" ? tr("Sessions") : part.slot === "teams.phase/1" ? tr("Team phases") : tr("Session side panel")}</span>
         <strong>{label(part)}</strong>
       </div>
     }</For>

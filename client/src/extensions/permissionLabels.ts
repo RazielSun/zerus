@@ -11,6 +11,7 @@ export function permissionSource(permission: string) {
     case "session.subagents.render/1": return trNoop("Show subagent activity");
     case "activity.breakdown.render/1": return trNoop("Show Activity breakdown");
     case "activity.groups.render/1": return trNoop("Show Activity groups");
+    case "teams.progress.render/1": return trNoop("Show progress for the selected team phase");
     default: return trNoop("Unknown permission");
   }
 }

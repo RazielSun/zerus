@@ -1,3 +1,4 @@
+import { startExtensionReviewLinks } from "./extensions/reviewLinks";
 import { importLocalFavorites } from "./store/importLocalFavorites";
 import { showQtUpgradeNotice } from "./store/qtUpgrade";
 import { DesktopServiceStatus } from "./ui/components/DesktopServiceStatus";
@@ -161,7 +162,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
     const onVisibility = () => { void teams.hidden(document.hidden).catch(() => {}); };
     document.addEventListener("visibilitychange", onVisibility);
     onVisibility();
-    const off = [installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands(),
+    const off = [startExtensionReviewLinks(), installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands(),
       () => document.removeEventListener("visibilitychange", onVisibility)];
     onCleanup(() => off.forEach((undo) => undo()));
   });

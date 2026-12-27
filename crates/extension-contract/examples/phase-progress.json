@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "ember.phase-progress",
+  "version": "1.0.0",
+  "requires": {
+    "extensions": 1,
+    "features": ["teams.phase/1", "teams.progress/1"]
+  },
+  "contributes": [
+    {
+      "id": "progress",
+      "slot": "teams.phase/1",
+      "query": "teams.progress/1",
+      "scope": "selection"
+    }
+  ],
+  "permissions": ["teams.progress.render/1"]
+}

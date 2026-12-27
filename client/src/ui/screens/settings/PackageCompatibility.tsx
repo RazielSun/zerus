@@ -14,6 +14,7 @@ function name(slot: string) {
   switch (slot) {
     case "overview.metric/1": return tr("Overview metrics");
     case "sessions.view/1": return tr("Session views");
+    case "teams.phase/1": return tr("Team phases");
     case "session.inspector/1": return tr("Session side panel");
     default: return slot;
   }
@@ -30,6 +31,7 @@ function purpose(slot: string) {
   switch (slot) {
     case "overview.metric/1": return tr("Count sessions across all computers in this window.");
     case "sessions.view/1": return tr("Find sessions with background work.");
+    case "teams.phase/1": return tr("Follow the selected phase in Agent Teams preview.");
     case "session.inspector/1": return tr("Follow the plan and the work of agents.");
   }
 }
@@ -38,6 +40,7 @@ function feature(slot: string, query: string) {
   switch (slot) {
     case "overview.metric/1": return metricLabel(query as MetricQuery);
     case "sessions.view/1": return tr("Background sessions");
+    case "teams.phase/1": return tr("Phase progress");
     case "session.inspector/1": return inspectorLabel(query as InspectorQuery);
   }
 }
@@ -51,7 +54,7 @@ function SupportedFeatures(props: { rows: SlotContract[] }) {
           <div class="pc-about">
             <div class="pc-heading">
               <Icon size={16} name={row.slot === "overview.metric/1" ? "layout-dashboard" :
-                row.slot === "sessions.view/1" ? "list-tree" : "panel-right"} />
+                row.slot === "sessions.view/1" ? "list-tree" : row.slot === "teams.phase/1" ? "users" : "panel-right"} />
               <strong>{name(row.slot)}</strong>
               <span class="pc-version" title={tr("Available here %1", version(row.slot, row.minor))}>
                 <span class="sr-only">{tr("Available here %1", version(row.slot, row.minor))}</span>

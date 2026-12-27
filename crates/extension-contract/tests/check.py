@@ -14,6 +14,7 @@ SAMPLES = CRATE.parents[1] / "client/src/extensions/examples"
 FLEET = SAMPLES / "fleet-review.json"
 REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\private\share\qa.json")
 FINGERPRINTS = {
+    CRATE / "examples/phase-progress.json": "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224",
     CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     SAMPLES / "background.json": "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
@@ -98,13 +99,13 @@ class CheckPackage(unittest.TestCase):
 
     def test_contracts_match_the_author_table(self):
         contracts = self.report(check("--contracts", data=b"ignored"))
-        self.assertEqual(len(contracts), 3)
+        self.assertEqual(len(contracts), 4)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
-            "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3,
+            "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3, "teams.phase/1": 0,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
-        self.assertEqual(len(rows), 9)
+        self.assertEqual(len(rows), 10)
         introduced = {"activity.breakdown/1": 1, "activity.groups/1": 2}
         for entry in contracts:
             self.assertEqual(set(entry), {"slot", "minor", "queries"})
@@ -258,7 +259,7 @@ class AuthorPackage(unittest.TestCase):
 
     def test_templates_match_validator_and_render_synthetic_examples(self):
         slots = {"overview": "overview.metric/1", "background": "sessions.view/1",
-                 "inspector": "session.inspector/1"}
+                 "inspector": "session.inspector/1", "teams": "teams.phase/1"}
         for template, slot in slots.items():
             with self.subTest(template=template):
                 manifest = self.init(template)

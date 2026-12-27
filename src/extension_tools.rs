@@ -6,9 +6,11 @@ use std::process::ExitCode;
 mod author_sdk;
 mod delivery;
 mod desktop;
+mod executable;
 mod fleet;
 mod incidents;
 mod index;
+mod plan;
 mod publish;
 
 #[path = "../crates/extension-contract/src/tools/author.rs"]
@@ -23,7 +25,9 @@ mod input;
 mod schema;
 
 const HELP: &str = "hgs guide extension                                  author workflow for agents
-hgs extension create ID [starter]                    write a starter (overview, background, inspector)
+hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams)
+hgs extension plan FILE --next-node N                preview a portable Teams phase draft
+hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
 hgs extension dev FILE                               preview synthetic results locally
 hgs extension validate FILE                          check APIs, grants and package digest
 hgs extension submit FILE [--previous FILE]          prepare a local catalog proposal on stdout
@@ -33,7 +37,7 @@ hgs extension compose DRAFT                          derive a complete manifest 
 hgs extension draft FILE                             edit a validated manifest as a draft
 hgs extension review [OLD] NEW                       preview, compare and prepare a handoff
 hgs extension template                               write the Markdown submission form
-hgs extension init ID overview|background|inspector   write a starter manifest
+hgs extension init ID overview|background|inspector|teams   write a starter manifest
 hgs extension schema [--draft]                       write a manifest or draft JSON Schema
 hgs extension preview FILE                           preview on synthetic sessions
 hgs extension diff OLD NEW                           review an update and its grants
@@ -68,6 +72,12 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     if cmd == "fleet" {
         return fleet::run(rest);
     }
+    if cmd == "plan" {
+        return plan::run(rest);
+    }
+    if cmd == "run" {
+        return executable::run(rest);
+    }
     if matches!(rest, [flag] if flag=="--help" || flag=="-h") {
         return Ok(include_str!("agent_guide/extension-delivery.md")
             .trim_end()
@@ -92,6 +102,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         args.first().and_then(|cmd| cmd.to_str()),
         Some(
             "digest"
+                | "plan"
+                | "run"
                 | "index"
                 | "fleet"
                 | "sign"

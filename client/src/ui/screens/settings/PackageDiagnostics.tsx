@@ -14,13 +14,13 @@ function Measurements() {
     for (const pkg of enabled) for (const c of pkg.manifest.contributes) {
       if (c.slot === "overview.metric/1") metrics.add(c.query);
       else if (c.slot === "sessions.view/1") views++;
-      else cards.add(c.query);
+      else if (c.slot === "session.inspector/1") cards.add(c.query);
     }
     return { enabled: enabled.length, metrics: metrics.size, views, cards: cards.size };
   });
   const hidden = () => readLayout(text("client/overviewLayout")).hidden.metrics;
   return <>
-    <p>{tr("This window only. Settings, Overview and Sessions share a single subscription.")}</p>
+    <p>{tr("All views in this window share one package subscription.")}</p>
     <dl class="tabular">
       <div><dt>{tr("Active subscriptions")}</dt><dd>{Number(stats().subscribed)}</dd></div>
       <div><dt>{tr("Views using the reader")}</dt><dd>{stats().viewers}</dd></div>

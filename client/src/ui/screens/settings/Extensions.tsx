@@ -9,7 +9,7 @@ import { tr, trNoop } from "../../../i18n";
 import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
-import { catalogFields, extensionCatalog } from "../../../extensions/extensionCatalog";
+import { catalogFields, extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { reviewListing } from "../../../extensions/packageImpact";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { activityDisplayNames } from "../../../extensions/inspectorSlots";
@@ -23,7 +23,7 @@ import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { ProviderAdapters, providerRequirements, providerSummary } from "./ProviderAdapters";
 import { LocalPackages } from "./ExtensionPackages";
-import { ExtensionCatalog } from "./ExtensionCatalog";
+import { ExtensionCatalog, LinkedCatalogPackage } from "./ExtensionCatalog";
 import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
 import { ExtensionPublishers } from "./ExtensionPublishers";
@@ -177,6 +177,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [returnTo, setReturnTo] = createSignal<Filter>("all");
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
+  const [linked, setLinked] = createSignal<{ entry?: CatalogPackage }>();
   // Only the most recently requested review may open after a native check.
   let latest = 0;
   const claimReview = () => {
@@ -235,6 +236,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       ...manifest.contributes.flatMap(c => {
         if (c.slot === "overview.metric/1") return [c.id, metricLabel(c.query)];
         if (c.slot === "sessions.view/1") return [c.id, names(trNoop("Background sessions on connected computers"))];
+        if (c.slot === "teams.phase/1") return [c.id, names(trNoop("Team phases")), names(trNoop("Phase progress"))];
         const fields = [c.id, inspectorLabel(c.query)];
         if (c.query === "activity.groups/1") {
           fields.push(names(activityDisplayNames[c.rules.display]), c.rules.display,
@@ -302,6 +304,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   };
   function select(key: Filter) {
     batch(() => {
+      setLinked(undefined);
       setDeveloper(false);
       setReplaceFile(false);
       setPackageTools(false);
@@ -316,7 +319,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const importMatch = createMemo(() => searchTools() && !file() && !repository() && matches(names(trNoop("Import…")),
     names(trNoop("Open catalog file…")), names(trNoop("Import package…")), names(trNoop("Import profile or kit…")),
     names(trNoop("Paste catalog JSON…")), names(trNoop("Signed catalog"))));
-  const catalogMatches = () => filter() === "all" && words().length > 0 && (counts().catalog > 0 || importMatch());
+  const catalogMatches = () => (filter() === "all" || (managing() && noMatches())) &&
+    words().length > 0 && (counts().catalog > 0 || importMatch());
   function manage(id: string) {
     batch(() => { select("packages"); setQuery(id); });
     queueMicrotask(() => {
@@ -330,11 +334,22 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   // A sidebar search can jump to an item excluded by the current filters.
   createEffect(on(() => props.reveal, destination => {
     if (!destination) return;
+    const install = destination.anchor?.startsWith("install-");
+    // A website cannot replace an open confirmation or supersede a write.
+    if (install && (document.querySelector("dialog[open]") || packages.saving() || repository()?.pending === "write")) return;
     claimReview();
     reset();
     setPublisherQuery("");
     setReturnTo("all");
     setDiagnosing(destination.anchor === "extension-diagnostics");
+    if (install) {
+      // Check the whole anchor against trusted data. Neither a search hit
+      // nor a package from an open file may stand in for the linked offer.
+      const entry = extensionCatalog.find((item): item is CatalogPackage => item.kind === "package" &&
+        !!item.official && destination.anchor === `install-${item.id}@${item.reference.digest}`);
+      setFilter("catalog");
+      setLinked({ entry });
+    }
     if (destination.anchor === "extension-packages" || destination.anchor === "extension-package-tools"
       || optionIds.some(id => destination.anchor === id && extensionOptions[id].owner === "local-packages")) {
       setFilter("packages");
@@ -376,6 +391,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   }
   function auxiliary(key: "updates" | "publishers" | "sources") {
     claimReview();
+    setLinked(undefined);
     const current = filter();
     if (current !== "updates" && current !== "publishers" && current !== "sources") setReturnTo(current);
     setFilter(key);
@@ -436,6 +452,11 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               <Icon name="check" size={14} />{tr("Close order editor")}
             </button>
           </Show>
+          <button type="button" class="btn small extension-update-link" hidden={!managing()}
+            data-setting={managing() ? "extension-updates" : undefined} onClick={() => auxiliary("updates")}>
+            <Icon name="download" size={15} />{tr("Updates")}
+            <Show when={updates.ready().length}>{count => <span>{count()}</span>}</Show>
+          </button>
           <Dropdown class="field extension-more" actionLabel={tr("More")} aria-label={tr("More")}
             data-setting="extension-profiles" value={null} options={moreOptions()} onChange={more} />
         </div>
@@ -459,7 +480,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
             </button>
           </div>
-          <Show when={!sources() && !updating()}>
+          <Show when={!sources() && !updating() && !linked()}>
             <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
               value={publishing() ? publisherQuery() : query()}
               onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
@@ -471,11 +492,6 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               {tr(filters[key])} <span>{counts()[key]}</span>
             </button>
           }</For>
-          <button type="button" class="extension-update-link" data-setting={managing() ? "extension-updates" : undefined}
-            onClick={() => auxiliary("updates")}>
-            <Icon name="download" size={15} />{tr("Updates")}
-            <Show when={updates.ready().length}>{count => <span>{count()}</span>}</Show>
-          </button>
         </div>
         <Show when={secondary() || developer() || packageTools()}>
           <div class="extension-context" data-setting={secondary() ? "extension-" + filter() : packageTools() ? "extension-package-tools" : undefined}>
@@ -506,14 +522,22 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       </Show>
       {launcherStatus.error}
       <Show when={catalogMatches()}>
-        <button type="button" class="btn small ec-discover" onClick={() => select("catalog")}>
-          <Icon name="box" size={14} />
-          {counts().catalog ? tr("View catalog matches (%1)", counts().catalog) : tr("Import in Catalog")}
-          <Icon name="arrow-right" size={14} />
-        </button>
+        <div class="ec-matches">
+          <Show when={noMatches() && !showPackages()}>
+            <span role="status">{tr("No matches in this view.")}</span>
+          </Show>
+          <button type="button" class="btn small ec-discover" onClick={() => select("catalog")}>
+            <Icon name="box" size={14} />
+            {counts().catalog ? tr("View catalog matches (%1)", counts().catalog) : tr("Import in Catalog")}
+            <Icon name="arrow-right" size={14} />
+          </button>
+        </div>
       </Show>
       <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
-      <Show when={filter() === "catalog"}>
+      <Show when={linked()} keyed>{request =>
+        <LinkedCatalogPackage entry={request.entry} manage={manage} claimReview={claimReview} back={() => browse("bundled")} />
+      }</Show>
+      <Show when={filter() === "catalog" && !linked()}>
         <ExtensionCatalog clearSearch={() => setQuery("")} resetKey={props.reveal} entries={catalog()} manage={manage} claimReview={claimReview}
           advanced={developer()} showImport={(developer() || importMatch()) && (!file() || replaceFile())}
           showDeveloper={(developer() && !words().length) || developerMatch()}

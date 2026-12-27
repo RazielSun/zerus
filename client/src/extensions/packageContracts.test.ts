@@ -25,7 +25,12 @@ const inspector: SlotContract = {
     { query: "activity.groups/1", since: 2, permission: "activity.groups.render/1" },
   ],
 };
-const contracts = [overview, views, inspector];
+const phases: SlotContract = {
+  slot: "teams.phase/1", minor: 0, queries: [
+    { query: "teams.progress/1", since: 0, permission: "teams.progress.render/1" },
+  ],
+};
+const contracts = [overview, views, inspector, phases];
 function setup() {
   const invoke = vi.fn().mockResolvedValue(contracts);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });

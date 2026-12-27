@@ -27,7 +27,7 @@
   .pc-developers > summary { min-height: 40px; font-size: var(--fs-md); font-weight: 600; }
   .pc-developers > summary span { margin-inline-start: auto; font-size: var(--fs-sm); font-weight: 400; color: var(--z-color-muted); }
   .package-compatibility > [role=alert] { color: var(--z-color-danger); }
-  .pc-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .pc-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }
   .pc-slot {
     display: grid;
     grid-row: span 2;

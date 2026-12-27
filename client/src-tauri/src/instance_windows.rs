@@ -34,6 +34,8 @@ mod adversarial;
 pub enum Activation {
     Show,
     Sessions,
+    #[cfg(feature = "live")]
+    Extension(crate::extension_link::Link),
     /// Public UI navigation only; never carries a callback token or permission.
     #[cfg(feature = "live")]
     Navigation(zerus_client_core::desktop::activation::Target),
@@ -50,6 +52,10 @@ const TARGET_LINE: usize =
 const TARGET_LINE: usize = LINE;
 /// Only a line that already announced a target may grow past [`LINE`].
 fn line_limit(bytes: &[u8]) -> usize {
+    #[cfg(feature = "live")]
+    if bytes.starts_with(b"zerus:") {
+        return crate::extension_link::LIMIT + 1;
+    }
     if bytes.starts_with(TARGET_PREFIX) {
         TARGET_LINE
     } else {
@@ -62,6 +68,8 @@ impl Activation {
             Self::Show => b"show\n".to_vec(),
             Self::Sessions => b"sessions\n".to_vec(),
             #[cfg(feature = "live")]
+            Self::Extension(link) => link.line(),
+            #[cfg(feature = "live")]
             Self::Navigation(target) => {
                 match zerus_client_core::desktop::activation::encode_navigation(target) {
                     Some(encoded) => format!("target {encoded}\n").into_bytes(),
@@ -71,6 +79,13 @@ impl Activation {
         }
     }
     fn parse(bytes: &[u8]) -> Option<Self> {
+        #[cfg(feature = "live")]
+        if bytes.starts_with(b"zerus:") {
+            return crate::extension_link::Link::parse(
+                std::str::from_utf8(bytes.strip_suffix(b"\n").unwrap_or(bytes)).ok()?,
+            )
+            .map(Self::Extension);
+        }
         match bytes.trim_ascii() {
             b"show" => Some(Self::Show),
             b"sessions" => Some(Self::Sessions),
@@ -356,7 +371,7 @@ fn listen(
                 if let Some(lf) = bytes.iter().position(|b| *b == b'\n') {
                     if let Some(activation) = Activation::parse(&bytes[..=lf]) {
                         let _ = sender.try_send(activation);
-                    } else if bytes.starts_with(TARGET_PREFIX) {
+                    } else if bytes.starts_with(TARGET_PREFIX) || bytes.starts_with(b"zerus:") {
                         // A malformed target is neither navigation nor a hello.
                     } else if lf + 1 == bytes.len() && same_user(&pipe) {
                         if let Some(answer) =
@@ -1536,4 +1551,19 @@ mod tests {
         drop(next);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[cfg(all(test, feature = "live"))]
+#[test]
+fn extension_link_instance_roundtrip() {
+    let url = format!(
+        "zerus://extension/install?id=kiln.batch-watch&digest={}",
+        "ab".repeat(32)
+    );
+    let activation = Activation::Extension(crate::extension_link::Link::parse(&url).unwrap());
+    assert_eq!(Activation::parse(&activation.line()), Some(activation));
+    assert_eq!(
+        Activation::parse(format!("{url}&enable=1").as_bytes()),
+        None
+    );
 }

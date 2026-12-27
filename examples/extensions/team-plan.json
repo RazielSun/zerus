@@ -1,0 +1,26 @@
+{
+  "api": "teams.plan/1",
+  "draft": {
+    "title": "Check a change before release",
+    "barrier": true,
+    "nodes": [
+      {
+        "id": 1,
+        "title": "Document the API change",
+        "role": "developer",
+        "pipeline": "reviewed",
+        "criteria": ["Both request and response examples are valid."],
+        "writes": ["docs/api.md"]
+      },
+      {
+        "id": 2,
+        "title": "Exercise the documented workflow",
+        "role": "developer",
+        "pipeline": "reviewed",
+        "kind": "check",
+        "deps": [{"node": 1}],
+        "criteria": ["The walkthrough works from a clean checkout."]
+      }
+    ]
+  }
+}

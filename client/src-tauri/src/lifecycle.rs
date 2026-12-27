@@ -112,6 +112,14 @@ pub fn on_event(app: &AppHandle, event: &RunEvent) {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => reopen(app),
+        #[cfg(all(feature = "live", target_os = "macos"))]
+        RunEvent::Opened { urls } => {
+            if let [url] = urls.as_slice() {
+                if let Some(link) = crate::extension_link::Link::parse(url.as_str()) {
+                    crate::extension_link::open(app, link);
+                }
+            }
+        }
         RunEvent::Exit => exit(app),
         _ => {}
     }

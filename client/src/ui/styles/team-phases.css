@@ -27,3 +27,17 @@
 .phase-dependency { margin: 6px 0; justify-content: space-between; }
 .phase-pane pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 620px) { .phase-editor-grid { grid-template-columns: 1fr; } .phase-editor-list { max-height: 160px; } }
+.phase-package-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-block: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--z-color-border);
+  border-radius: var(--z-radius-md);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.phase-package-progress progress { max-width: 100%; accent-color: var(--z-color-accent); }
+.phase-package-progress bdi { margin-inline-start: auto; overflow-wrap: anywhere; }

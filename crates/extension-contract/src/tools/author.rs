@@ -17,7 +17,7 @@ const USAGE: &str = "describe\n\
                      compose DRAFT\n\
                      draft FILE\n\
                      review [OLD] NEW\n\
-                     init ID overview|background|inspector\n\
+                     init ID overview|background|inspector|teams\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
@@ -256,6 +256,9 @@ fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
         Some("background") => json!([
             {"id":"jobs","slot":"sessions.view/1","query":"sessions.background/1","scope":"selection"}
         ]),
+        Some("teams") => json!([
+            {"id":"progress","slot":"teams.phase/1","query":"teams.progress/1","scope":"selection"}
+        ]),
         Some("inspector") => json!([
             {"id":"tools","slot":"session.inspector/1","query":"activity.groups/1","scope":"selection",
              "rules":{"display":"bars","groups":[
@@ -325,6 +328,10 @@ fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'sta
         "overview.active/1" => ("Active", json!(5)),
         "overview.all/1" => ("All sessions", json!(12)),
         "sessions.background/1" => ("Background sessions", json!({"matching":2})),
+        "teams.progress/1" => (
+            "Phase progress",
+            json!({"accepted":3,"remaining":2,"cancelled":1}),
+        ),
         "session.progress/1" => (
             "Plan progress",
             json!({"done":3,"working":1,"pending":2,"total":6,"partial":false}),

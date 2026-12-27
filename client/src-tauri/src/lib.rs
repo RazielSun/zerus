@@ -56,6 +56,8 @@ mod drops;
 pub mod entry;
 mod exit_flush;
 #[cfg(feature = "live")]
+mod extension_link;
+#[cfg(feature = "live")]
 mod external_open;
 mod file_reference;
 #[cfg(feature = "live")]
@@ -246,6 +248,8 @@ pub struct Startup {
     pub identity: identity::Identity,
     /// Started with `--sessions`, or a build that opens its window by default.
     pub opens_sessions: bool,
+    #[cfg(feature = "live")]
+    extension_review: Option<extension_link::Link>,
     #[cfg(all(feature = "live", any(target_os = "linux", windows)))]
     navigation: Option<zerus_client_core::desktop::activation::Target>,
     #[cfg(all(feature = "live", target_os = "linux"))]
@@ -430,6 +434,12 @@ pub fn run() {
                 .clone()
                 .map(instance::Activation::Navigation)
                 .unwrap_or(activation);
+            #[cfg(feature = "live")]
+            let activation = options
+                .extension_review
+                .clone()
+                .map(instance::Activation::Extension)
+                .unwrap_or(activation);
             #[cfg(all(
                 feature = "live",
                 any(target_os = "linux", target_os = "macos", windows)
@@ -581,6 +591,8 @@ pub fn run() {
             },
             #[cfg(all(feature = "live", any(target_os = "linux", windows)))]
             navigation: options.target,
+            #[cfg(feature = "live")]
+            extension_review: options.extension_review,
             #[cfg(all(feature = "live", target_os = "linux"))]
             activation_token,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -667,6 +679,10 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
         .manage(window_theme::Theme::default())
         .manage(lifecycle::Lifecycle { menu_bar })
         .manage(exit_flush::ExitFlush::default());
+    #[cfg(feature = "live")]
+    let builder = builder.manage(extension_link::Pending(std::sync::Mutex::new(
+        startup.extension_review,
+    )));
     #[cfg(all(feature = "media", any(target_os = "macos", windows)))]
     let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     #[cfg(target_os = "macos")]
@@ -1567,6 +1583,12 @@ fn forward_activations(
         .name("zerus-client-activations".into())
         .spawn(move || {
             for activation in activations {
+                #[cfg(feature = "live")]
+                if let instance::Activation::Extension(link) = activation {
+                    let target = app.clone();
+                    let _ = app.run_on_main_thread(move || extension_link::open(&target, link));
+                    continue;
+                }
                 #[cfg(all(feature = "live", any(target_os = "linux", windows)))]
                 if let instance::Activation::Navigation(target) = activation {
                     if let Some(sender) = desk::sender(&app) {
@@ -1729,6 +1751,7 @@ fn main_commands(
 #[cfg(feature = "live")]
 fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        extension_link::take_extension_review,
         commands::start,
         commands::fleet_refresh,
         commands::dashboard_watch,

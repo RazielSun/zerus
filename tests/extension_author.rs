@@ -98,6 +98,35 @@ fn sdk_discovers_creates_previews_and_prepares_an_offline_catalog_update() {
 }
 
 #[test]
+fn team_phase_starter_supports_review_and_rejects_a_broader_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut pkg = run(dir, &["create", "ember.phase-progress", "teams"], 0);
+    let sample = include_str!("../crates/extension-contract/examples/phase-progress.json");
+    assert_eq!(pkg, serde_json::from_str::<Value>(sample).unwrap());
+    fs::write(dir.join("phase.json"), sample).unwrap();
+    let preview = run(dir, &["dev", "phase.json"], 0);
+    assert_eq!(preview["synthetic"], true);
+    assert_eq!(
+        preview["requirements"],
+        json!([{"slot":"teams.phase/1","required":0,"supported":0}])
+    );
+    assert_eq!(
+        preview["contributions"][0]["example"],
+        json!({"accepted":3,"remaining":2,"cancelled":1})
+    );
+    let proposal = run(dir, &["submit", "phase.json"], 0);
+    assert_eq!(proposal["manifest"], pkg);
+    assert_eq!(proposal["review"]["preview"]["digest"], preview["digest"]);
+    pkg["permissions"] = json!(["teams.progress.render/1", "teams.tasks.read/1"]);
+    fs::write(dir.join("phase.json"), pkg.to_string()).unwrap();
+    assert_eq!(
+        run(dir, &["validate", "phase.json"], 1)["error"],
+        "permissions"
+    );
+}
+
+#[test]
 fn sdk_rejects_invalid_submissions_and_emits_only_a_review_for_newer_apis() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -361,6 +390,7 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
                 }
                 "sessions.view/1" => assert_eq!(rule["coverage"], "filteredSessions"),
                 "session.inspector/1" => assert_eq!(rule["coverage"], "selectedSession"),
+                "teams.phase/1" => assert_eq!(rule["coverage"], "selectedTeamPhase"),
                 other => panic!("missing scope check for {other}"),
             }
             let option = &variants[count];

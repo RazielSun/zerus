@@ -347,7 +347,7 @@ PY
 fi
 while IFS= read -r line || [ -n "${line}" ]; do
     case "${line}" in
-        Exec=*) line="Exec=${DESKTOP_EXEC}" ;;
+        Exec=*) line="Exec=${DESKTOP_EXEC} %u" ;;
         Icon=*) line="Icon=${SYMBOLIC_DEST}" ;;
     esac
     NEW_DESKTOP+="${line}"$'\n'
@@ -357,6 +357,11 @@ if [ "$(cat "${DESKTOP_DEST}" 2>/dev/null || true)" != "${NEW_DESKTOP}" ]; then
     printf '%s\n' "${NEW_DESKTOP}" > "${DESKTOP_DEST}"
     DESKTOP_CHANGED=1
     CHANGED=1
+fi
+
+# Refresh URI handlers without overriding a user's existing default handler.
+if [ "${DESKTOP_CHANGED}" = "1" ] && command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${DESKTOP_DEST%/*}" >/dev/null 2>&1 || true
 fi
 
 # Plasma keeps its own application cache in addition to the GTK icon cache.
