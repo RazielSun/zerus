@@ -34,6 +34,7 @@ export const telegram = {
     trNoop("Give the bot Manage Topics permission in Telegram."),
     trNoop("Topic creation is uncertain. Check Telegram before trying again."),
     trNoop("Remove a topic group before adding another."),
+    trNoop("Remove an automatic export exception before adding another."),
     trNoop("Automatic export is busy. Add the session to export manually."),
     trNoop("Session setup timed out. Add the session to export manually."),
     trNoop("Allow the bot to join groups and read group messages in BotFather."),

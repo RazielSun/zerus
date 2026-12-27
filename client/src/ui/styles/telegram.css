@@ -20,7 +20,7 @@
   }
   .tg-intro { padding-top: 12px; }
   .tg-groups > section { padding-block: 16px; }
-  .tg-groups > section + section, .tg-manual { border-top: 1px solid var(--z-color-divider); }
+  .tg-groups > section + section, .tg-auto { border-top: 1px solid var(--z-color-divider); }
   .tg-groups .tg-line > .btn, .tg-groups .tg-line > .tg-buttons { flex: none; }
   .tg-groups .tg-copy { gap: 2px; }
   .tg-groups .tg-copy h3 { margin-bottom: 4px; }
@@ -33,8 +33,10 @@
   .tg-project .dropdown-trigger { flex: 1 1 160px; min-width: 0; max-width: 100%; }
   .tg-project .tg-buttons { margin-inline-start: auto; }
   .tg-single { padding: 2px 4px; }
-  .tg-manual { padding-block: 12px; }
-  .tg-manual p { margin-top: 4px; }
+  .tg-auto { margin-top: 8px; }
+  .tg-auto .set-row { padding-block: 10px 4px; }
+  .tg-auto + .btn { margin-top: 8px; }
+  .tg-auto .set-row-control { flex-wrap: wrap-reverse; justify-content: flex-end; }
   .tg-pair { padding-top: 18px; }
   .tg-pair .tg-copy { gap: 12px; }
   .tg-pair ol { list-style: decimal; padding-inline-start: 20px; }

@@ -1375,6 +1375,8 @@ fn changed_reply_file_is_not_substituted_on_retry_and_unknown_is_not_replayed() 
 
 fn forum(group: i64, project: Option<&str>) -> Forum {
     Forum {
+        automatic_since: None,
+        overrides: Default::default(),
         group,
         project: project.map(str::to_owned),
         title: "Forum".into(),
@@ -1512,6 +1514,135 @@ fn two_sessions_in_one_forum_isolate_input_and_reuse_a_disabled_topic_without_re
 }
 
 #[test]
+fn legacy_automatic_export_migrates_to_existing_destinations_only() {
+    let (_temp, mut w) = fixture();
+    let mut legacy = serde_json::to_value(&w.store).unwrap();
+    legacy["automatic_since"] = json!(99);
+    legacy["forums"] = json!([
+        {"key":"g", "group":-20, "title":"Shared", "project":null},
+        {"key":"p", "group":-21, "title":"Project", "project":"p"}
+    ]);
+    w.store = serde_json::from_value(legacy).unwrap();
+    assert!(w.store.valid_topics());
+    w.store.recover();
+    assert!(w.store.forums.iter().all(|f| f.automatic_since == Some(99)));
+    w.store.forums[1].automatic_since = None;
+    w.persist().unwrap();
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(w.store.automatic_since.is_none());
+    assert_eq!(w.store.forum("p").unwrap().automatic_since, None);
+    assert_eq!(w.store.forum("q").unwrap().automatic_since, Some(99));
+    let mut group = w.store.links[0].chat.clone();
+    group.id = Address::Group(-22);
+    w.configure_forum(Some("q".into()), group.clone()).unwrap();
+    assert_eq!(w.store.forum("q").unwrap().automatic_since, None);
+    w.configure_forum(None, group).unwrap();
+    assert_eq!(w.store.forum("other").unwrap().automatic_since, Some(99));
+}
+
+#[test]
+fn automatic_export_isolated_by_project_and_confirmed_group() {
+    use zerus_client_core::swarm;
+    let (temp, fixture) = fixture();
+    let pump = crate::pump::Pump::default();
+    let org = json!({"default_project":"ungrouped","projects":[
+        {"id":"ungrouped","name":"Inbox","sessions":[]},
+        {"id":"p","name":"Project","sessions":[]},
+        {"id":"q","name":"Shared A","sessions":[]},
+        {"id":"r","name":"Shared B","sessions":[]}
+    ]});
+    pump.present(&org, Arc::new(swarm::members(&org)), 1, Default::default());
+    let host = Host {
+        pump,
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut w = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    w.store = fixture.store;
+    w.store.forums = vec![forum(-20, None), forum(-21, Some("p"))];
+    let command = |key: &str, project: Option<&str>, enabled| Command::Automatic {
+        key: key.into(),
+        project: project.map(str::to_owned),
+        enabled,
+    };
+    let launch = |id: &str| topics::Launch {
+        changed: Arc::new(|| {}),
+        computer: String::new(),
+        launch: id.into(),
+        project: id.into(),
+        created: chrono::Utc::now().timestamp() + 10,
+        expires: Instant::now() + Duration::from_secs(30),
+    };
+    let s = w.store.links[0].id.selection.clone();
+    assert!(matches!(
+        w.handle(command("-21", Some("p"), true), Some(s)),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        w.handle(command("-20", Some("p"), true), None),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        w.handle(command("-21", None, true), None),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        w.handle(command("-20", Some("missing"), true), None),
+        Err(STALE)
+    ));
+    assert!(matches!(
+        w.handle(command("fixture", None, true), None),
+        Err(STALE)
+    ));
+    w.handle(command("-21", Some("p"), true), None).unwrap();
+    w.enqueue(launch("p"));
+    w.enqueue(launch("q"));
+    assert_eq!(w.launches.len(), 1);
+    assert_eq!(w.launches[0].project, "p");
+    w.handle(command("-20", None, true), None).unwrap();
+    w.enqueue(launch("q"));
+    w.enqueue(launch("r"));
+    assert_eq!(w.launches.len(), 3);
+    w.handle(command("-20", Some("q"), false), None).unwrap();
+    assert_eq!(w.launches.len(), 2);
+    w.handle(command("-21", Some("p"), false), None).unwrap();
+    assert_eq!(w.launches.len(), 1);
+    assert_eq!(w.launches[0].project, "r");
+    w.store = load(&w.file);
+    assert!(w.store.valid_topics());
+    let snapshot = serde_json::to_value(w.handle(Command::Bindings, None).unwrap()).unwrap();
+    assert_eq!(snapshot["forums"][0]["overrides"]["q"], false);
+    assert_eq!(snapshot["forums"][1]["automatic"], false);
+    assert_eq!(snapshot["bindings"].as_array().unwrap().len(), 1);
+    w.enqueue(launch("q"));
+    w.enqueue(launch("p"));
+    assert_eq!(w.launches.len(), 1);
+    w.handle(command("-20", None, false), None).unwrap();
+    assert!(w.launches.is_empty());
+    w.handle(command("-20", Some("q"), true), None).unwrap();
+    w.enqueue(topics::Launch {
+        created: 1,
+        ..launch("q")
+    });
+    assert!(w.launches.is_empty());
+    w.enqueue(launch("q"));
+    assert_eq!(w.launches.len(), 1);
+    w.handle(Command::RemoveForum { key: "-21".into() }, None)
+        .unwrap();
+    assert_eq!(w.launches.len(), 1);
+    w.handle(
+        Command::InheritAutomatic {
+            key: "-20".into(),
+            project: "q".into(),
+        },
+        None,
+    )
+    .unwrap();
+    assert!(w.launches.is_empty());
+    assert!(load(&w.file).forums[0].overrides.is_empty());
+}
+
+#[test]
 fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_never_leaves_a_forum() {
     use zerus_client_core::{swarm, Change, ComputerId, ComputerStatus, MachineMeta, ViewRow};
     let (temp, mut fixture) = fixture();
@@ -1535,10 +1666,10 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     };
     worker.enqueue(launch.clone());
     assert!(worker.launches.is_empty());
-    worker.store.automatic_since = Some(101);
+    worker.store.forums[1].automatic_since = Some(101);
     worker.enqueue(launch.clone());
     assert!(worker.launches.is_empty());
-    worker.store.automatic_since = Some(99);
+    worker.store.forums[1].automatic_since = Some(99);
     worker.enqueue(launch.clone());
     worker.enqueue(launch.clone());
     worker.advance_launch();
@@ -1584,12 +1715,13 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     assert!(worker.launched_session(&launch).is_none());
     present(2, json!(["workstation\ncodex/repo/review"]));
     assert!(worker.launched_session(&launch).as_ref() == Some(&s));
-    assert_eq!(worker.suggestion(&s).unwrap().1, "Review");
-    assert_eq!(worker.export(&s, "-20", false), Err(STALE));
+    assert_eq!(worker.suggestion(&s, None).unwrap().1, "Review");
+    assert_eq!(worker.export(&s, "-20", None), Err(STALE));
     worker
         .handle(Command::RemoveForum { key: "-21".into() }, None)
         .unwrap();
-    assert_eq!(worker.suggestion(&s).unwrap().1, "Design: Review");
+    assert_eq!(worker.suggestion(&s, None).unwrap().1, "Design: Review");
+    assert_eq!(worker.export(&s, "-20", Some("ungrouped")), Err(STALE));
     let mut link = original;
     link.chat = Chat {
         scope: Scope::Project,

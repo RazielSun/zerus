@@ -1,6 +1,7 @@
 //! A forum is a destination for future exports. A live binding pins a single
 //! thread. Changes to project membership or defaults never redirect a live feed.
 use super::*;
+use std::collections::BTreeMap;
 
 // Preserve the v1 integer and inbox key for direct groups. Older builds must
 // reject topic records instead of accidentally publishing them to General.
@@ -44,6 +45,12 @@ pub(super) struct Forum {
     pub group: i64,
     pub title: String,
     pub project: Option<String>,
+    #[serde(default)]
+    pub automatic_since: Option<i64>,
+    // Shared groups only. A missing entry inherits the default, null is
+    // explicitly manual, and a timestamp opts in from that launch time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, Option<i64>>,
 }
 
 #[derive(Serialize)]
@@ -51,6 +58,9 @@ pub(super) struct ForumView {
     key: String,
     title: String,
     project: Option<String>,
+    automatic: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    overrides: BTreeMap<String, bool>,
 }
 
 impl From<&Forum> for ForumView {
@@ -59,6 +69,12 @@ impl From<&Forum> for ForumView {
             key: f.key.clone(),
             title: f.title.clone(),
             project: f.project.clone(),
+            automatic: f.automatic_since.is_some(),
+            overrides: f
+                .overrides
+                .iter()
+                .map(|(id, since)| (id.clone(), since.is_some()))
+                .collect(),
         }
     }
 }
@@ -89,6 +105,9 @@ impl Store {
             && self.forums.iter().enumerate().all(|(i, f)| {
                 f.group < 0
                     && !f.key.is_empty()
+                    && f.overrides.len() <= LIMIT
+                    && (f.overrides.is_empty() || f.project.is_none())
+                    && f.overrides.keys().all(|id| !id.is_empty())
                     && !self.forums[..i]
                         .iter()
                         .any(|g| g.key == f.key || f.project == g.project)
@@ -113,6 +132,17 @@ impl Store {
             .iter()
             .find(|f| f.project.as_deref() == Some(project))
             .or_else(|| self.forums.iter().find(|f| f.project.is_none()))
+    }
+
+    fn automatic_for(&self, launch: &Launch) -> bool {
+        self.forum(&launch.project)
+            .and_then(|f| {
+                f.overrides
+                    .get(&launch.project)
+                    .copied()
+                    .unwrap_or(f.automatic_since)
+            })
+            .is_some_and(|since| launch.created >= since)
     }
 
     pub(super) fn remember_topic(&mut self, link: Binding) {
@@ -149,6 +179,17 @@ pub(super) fn topic_name(project: Option<&str>, session: &str) -> String {
 }
 
 impl<A: Adapter, H: Sessions> Worker<A, H> {
+    // A changed destination invalidates only its own pending launches.
+    pub(super) fn discard_launches_for(&mut self, project: Option<&str>) {
+        self.launches.retain(|l| match project {
+            Some(id) => l.project != id,
+            None => self
+                .store
+                .forum(&l.project)
+                .is_some_and(|f| f.project.is_some()),
+        });
+    }
+
     pub(super) fn configure_forum(&mut self, project: Option<String>, chat: Chat) -> Result<()> {
         let group = chat.id.group();
         if self
@@ -167,14 +208,21 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         self.activation.check()?;
         self.api.as_ref().ok_or(LOCKED)?.check_forum(group)?;
         self.activation.check()?;
-        self.store.forums.retain(|f| f.project != project);
+        self.discard_launches_for(project.as_deref());
+        let previous = self
+            .store
+            .forums
+            .iter()
+            .position(|f| f.project == project)
+            .map(|i| self.store.forums.remove(i));
         self.store.forums.push(Forum {
             key: Uuid::new_v4().to_string(),
             project,
             group,
             title: chat.title,
+            automatic_since: previous.as_ref().and_then(|f| f.automatic_since),
+            overrides: previous.map(|f| f.overrides).unwrap_or_default(),
         });
-        self.launches.clear();
         self.auto_error = None;
         self.persist()
     }
@@ -269,6 +317,47 @@ impl Forum {
 }
 
 impl<A: Messenger> Worker<A> {
+    pub(super) fn set_automatic(
+        &mut self,
+        key: &str,
+        project: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<()> {
+        // Bind to the exact group shown in Settings. A stale shared-group
+        // action must not configure a newly linked project group.
+        if let Some(id) = project {
+            if self.store.forum(id).is_none_or(|f| f.key != key) {
+                return Err(STALE);
+            }
+            if enabled.is_some() {
+                self.validate_project(Some(id))?;
+            }
+        }
+        let forum = self
+            .store
+            .forums
+            .iter_mut()
+            .find(|f| f.key == key)
+            .ok_or(STALE)?;
+        let now = || chrono::Utc::now().timestamp();
+        if forum.project.as_deref() == project {
+            forum.automatic_since = enabled.ok_or(STALE)?.then(now);
+        } else {
+            let id = project.ok_or(STALE)?;
+            if let Some(enabled) = enabled {
+                if forum.overrides.len() >= LIMIT && !forum.overrides.contains_key(id) {
+                    return Err("Remove an automatic export exception before adding another.");
+                }
+                forum.overrides.insert(id.to_owned(), enabled.then(now));
+            } else {
+                forum.overrides.remove(id).ok_or(STALE)?;
+            }
+        }
+        self.launches.retain(|l| self.store.automatic_for(l));
+        self.auto_error = None;
+        self.persist()
+    }
+
     pub(super) fn validate_project(&self, project: Option<&str>) -> Result<()> {
         if project.is_some_and(|p| self.host.pump.project_name(p).is_none()) {
             return Err(STALE);
@@ -276,12 +365,20 @@ impl<A: Messenger> Worker<A> {
         Ok(())
     }
 
-    pub(super) fn suggestion(&self, s: &Selection) -> Result<(&Forum, String)> {
+    pub(super) fn suggestion(
+        &self,
+        s: &Selection,
+        launch_project: Option<&str>,
+    ) -> Result<(&Forum, String)> {
         let (project, label, title) = self
             .host
             .pump
             .topic_context(&s.computer, &s.run)
             .ok_or(STALE)?;
+        // Two projects can share the same forum key but differ in consent.
+        if launch_project.is_some_and(|id| id != project) {
+            return Err(STALE);
+        }
         let forum = self.store.forum(&project).ok_or(STALE)?;
         Ok((
             forum,
@@ -289,14 +386,19 @@ impl<A: Messenger> Worker<A> {
         ))
     }
 
-    pub(super) fn export(&mut self, s: &Selection, key: &str, automatic: bool) -> Result<()> {
+    pub(super) fn export(
+        &mut self,
+        s: &Selection,
+        key: &str,
+        launch_project: Option<&str>,
+    ) -> Result<()> {
         let id = self.host.capture(s)?;
-        let (forum, name) = self.suggestion(s)?;
+        let (forum, name) = self.suggestion(s, launch_project)?;
         if forum.key != key || name.trim().is_empty() {
             return Err(STALE);
         }
         let forum = forum.clone();
-        self.attach_topic(id, &forum, &name, automatic)?;
+        self.attach_topic(id, &forum, &name, launch_project.is_some())?;
         self.auto_error = None;
         Ok(())
     }
@@ -314,11 +416,7 @@ pub(super) struct Launch {
 
 impl<A: Messenger> Worker<A> {
     pub(super) fn enqueue(&mut self, launch: Launch) {
-        if self
-            .store
-            .automatic_since
-            .is_some_and(|since| launch.created >= since)
-            && self.store.forum(&launch.project).is_some()
+        if self.store.automatic_for(&launch)
             && !self.launches.iter().any(|l| l.launch == launch.launch)
         {
             if self.launches.len() < LIMIT {
@@ -336,6 +434,9 @@ impl<A: Messenger> Worker<A> {
         let Some(launch) = self.launches.pop_front() else {
             return;
         };
+        if !self.store.automatic_for(&launch) {
+            return;
+        }
         if Instant::now() >= launch.expires {
             self.auto_error = Some("Session setup timed out. Add the session to export manually.");
             (launch.changed)();
@@ -361,7 +462,7 @@ impl<A: Messenger> Worker<A> {
         let key = forum.key.clone();
         // Consume before any network call. An unknown createForumTopic
         // result must never be retried by the worker.
-        if let Err(e) = self.export(&s, &key, true) {
+        if let Err(e) = self.export(&s, &key, Some(&launch.project)) {
             self.auto_error = Some(e);
         }
         (launch.changed)();
