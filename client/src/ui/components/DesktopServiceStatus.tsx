@@ -11,9 +11,13 @@ const MigrationReportDialog = lazyView(() => import("./MigrationReportDialog"), 
 const TaskMessageInputsDialog = lazyView(() => import("./TaskMessageInputsDialog"), (m) => m.TaskMessageInputsDialog);
 
 const repairOffered = () => serviceRepairAvailable(desktopService.state()) || serviceRepair.busy();
-/** Explain an idle or stopped service in place of the loading skeletons. */
-export const servicePausedEmpty = () => (!!servicePaused(desktopService.state()) || firstChoicePending(desktopService.state()) || repairOffered())
-  && !Object.keys(catalog.computers).length;
+/** Only empty list/detail placeholders use this. A known computer can
+ * outlive the connection and must not hide an explicit Resume action. */
+export const servicePausedEmpty = () => {
+  const paused = servicePaused(desktopService.state());
+  return paused === "resume" || ((!!paused || firstChoicePending(desktopService.state()) || repairOffered())
+    && !Object.keys(catalog.computers).length);
+};
 
 const resume = () => void ownershipActions.rearm().catch(error => toast(tr("Background service"), String(error), "error", true));
 const resumeBlocked = () => ownershipActions.busy() || !!desktopService.state()?.notification_ownership?.running;
@@ -46,7 +50,9 @@ export function PausedServiceDetail() {
       </>}>
         <h2>{firstChoicePending(desktopService.state()) ? tr("Turning on background mode") : tr("Background work is paused")}</h2>
         <Show when={settings()} fallback={<>
-          <p>{tr("Zerus runs your sessions through a background service, which stays paused until you resume it.")}</p>
+          <p>{desktopService.state()?.notification_ownership?.status?.rearm_required
+            ? tr("Background access was revoked. Resume background work to load sessions on this computer.")
+            : tr("Zerus runs your sessions through a background service, which stays paused until you resume it.")}</p>
           <button type="button" class="btn primary" disabled={resumeBlocked()} onClick={resume}>{tr("Resume background work")}</button>
         </>}>
           <p>{pausedSettingsBody(desktopService.state())}</p>

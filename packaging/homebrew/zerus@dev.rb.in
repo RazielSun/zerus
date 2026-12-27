@@ -20,9 +20,10 @@ cask "zerus@dev" do
   binary "#{appdir}/Zerus.app/Contents/Resources/bin/zerus-setup"
 
   caveats <<~EOS
-    Run this once as your user, without sudo:
-      zerus-setup
-    It creates ~/.local/bin/hgs for SSH and the Keychain session bridge.
+    On first install, run zerus-setup without sudo before opening Zerus.
+    It registers the desktop service, SSH command and Keychain bridge.
+    For normal upgrades, quit and reopen Zerus. Skip setup and removal.
+    If sessions are paused, choose Settings > Background service > Resume background work.
     Optional: zerus-setup --autostart --workers
     Before uninstalling: zerus-setup --remove
     This channel follows verified main builds. To switch to nightly:

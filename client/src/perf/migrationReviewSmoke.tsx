@@ -2,7 +2,7 @@
 // Two read-only report commands return synthetic records; all other IPC is forbidden.
 import { render } from "solid-js/web";
 import { desktopService } from "../store/desktopService";
-import { DesktopServiceStatus } from "../ui/components/DesktopServiceStatus";
+import { DesktopServiceStatus, servicePausedEmpty } from "../ui/components/DesktopServiceStatus";
 import { MachinesStatus } from "../ui/components/MachinesStatus";
 import { applyBatch } from "../store/catalog";
 import type { DesktopService } from "../types";
@@ -126,6 +126,17 @@ async function run() {
     check(!document.querySelector('[role="tooltip"]') && document.activeElement === summary, "Escape did not dismiss the tooltip while preserving focus");
     summary.blur();
   }
+  // The host rows above survived disconnection. A service waiting for
+  // access cannot load those hosts by retrying their connections.
+  desktopService.apply({ ...baseline, code: "background_unready",
+    background: Object.fromEntries(Object.keys(baseline.background).map(key => [key, { ready: false, code: "not_started" }])),
+    notification_ownership: { ...ownership, activation: { pending: false, running: false, needs_resume: true, code: "activation_required" } } });
+  await settle();
+  check(servicePausedEmpty(), "known computers hid the empty Resume action");
+  check(!footer.querySelector(".machines-retry"), "paused service offered an ineffective computer retry");
+  check(footer.textContent?.includes("Resume background work"), "paused service lost its Resume action");
+  desktopService.apply(baseline); await settle();
+  check(!servicePausedEmpty() && footer.querySelector(".machines-retry"), "normal host retry did not return");
   check(calls === 0, "status presentation attempted native IPC");
   dispose();
   const result = { failures, calls, commands, reads, layouts, cases: ["Qt refusal detail", "read-only review", "unknown no-replay guidance", "close/cancel focus", "healthy/no retry", "not-ready/retry", "rearm/resume", "pending/check", "fixed page/footer geometry", "900px action bounds", "keyboard status reasons and Escape"] };

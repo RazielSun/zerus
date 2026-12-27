@@ -85,9 +85,9 @@ def reviewed_cask_templates(version, digest, channel="stable", tag=None):
     """Expected bytes for validating existing casks, never for creating new ones."""
     templates = [render_cask(version, digest, channel, tag)]
     previous = ROOT / "packaging/homebrew/previous"
-    # Preserve exact sealed bytes from before Homebrew required multiline
-    # conflict arrays. Only Stable and Nightly have an earlier Qt template.
-    directories = [previous / "inline"]
+    # Keep sealed casks with the old SSH-only guidance, and the earlier
+    # inline conflicts. Only Stable and Nightly have an earlier Qt template.
+    directories = [previous / "ssh", previous / "inline"]
     if channel in ("stable", "nightly"):
         directories.append(previous)
     for directory in directories:

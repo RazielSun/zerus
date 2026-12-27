@@ -290,10 +290,21 @@ Homebrew update/channel-switch command and a separate DMG download.
 
 The cask installs `/Applications/Zerus.app`, links `hgs` and `zerus-setup` into
 Homebrew's `bin` directory and installs `tmux` as a dependency. It starts nothing
-and does not write to your home directory. Run `zerus-setup` once as your normal
-user, **without sudo**. It links `~/.local/bin/hgs` for SSH protocols and installs
-the on-demand session bridge that lets agents started over SSH use your login
-Keychain. Options:
+and does not write to your home directory. On first install run `zerus-setup`
+as your normal user **without sudo**, then open Zerus. If Zerus was already
+running, quit and reopen it. Setup registers the desktop service, links
+`~/.local/bin/hgs` for SSH and installs the on-demand login Keychain bridge.
+
+For an ordinary Homebrew upgrade, quit and reopen Zerus after the upgrade.
+Homebrew repeats the first-install instructions. You can skip both
+`zerus-setup --remove` and `zerus-setup` when the integration is already installed.
+
+Registration and connection to the service do not clear a previous pause.
+If setup reports that background work is paused, open **Settings > Background
+service > Resume background work** to allow the service to load sessions again.
+Removing and reinstalling the service preserves this choice.
+
+Optional setup commands
 
 ```sh
 zerus-setup --autostart   # start Zerus at login

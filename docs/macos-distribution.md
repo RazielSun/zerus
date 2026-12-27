@@ -339,8 +339,9 @@ feed parsers; it does not indicate a Qt dependency in Next.
 `SHA256SUMS` covers both assets. New casks use the templates in
 `packaging/homebrew/` with only the version, digest and, for a nightly, the
 immutable `nightly-RUN_ID` tag substituted. Sealed-candidate validation also
-accepts the exact reviewed pre-Next templates in `packaging/homebrew/previous/`
-so publication retries preserve the original candidate without rebuilding it.
+accepts the exact reviewed older templates in `packaging/homebrew/previous/`,
+including casks with the earlier setup instructions. Publication retries
+preserve the original candidate without rebuilding it.
 The cask continues to download the ZIP. Deploy DMG-aware `update_feed.py` on
 the website mirror before publishing the first DMG candidate: both macOS files
 remain on GitHub and are excluded from the existing desktop catalog artifact kinds.

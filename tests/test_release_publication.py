@@ -122,7 +122,7 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest"):
             macos_release.render_cask(VERSION, "C" * 64)
 
-    def test_inline_conflicts_are_only_accepted_as_exact_prior_casks(self):
+    def test_old_setup_guidance_and_inline_conflicts_only_pass_for_exact_prior_casks(self):
         for channel, version, tag, conflicts in (
             ("stable", VERSION, None, '["zerus@nightly", "zerus@dev"]'),
             ("nightly", "0.49.0.r1.gaaaaaaa.n1", "nightly-101", '["zerus", "zerus@dev"]'),
@@ -131,14 +131,23 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(channel=channel):
                 args = version, "c" * 64, channel, tag
                 current = macos_release.render_cask(*args)
-                start = current.index("  conflicts_with cask: ")
-                end = current.index("\n  ]\n", start) + len("\n  ]")
-                inline = current[:start] + "  conflicts_with cask: " + conflicts + current[end:]
-                macos_release.require_sealed_cask(inline, *args)
-                with self.assertRaisesRegex(ValueError, "template"):
-                    macos_release.require_template_cask(inline, *args)
+                self.assertIn("On first install, run zerus-setup without sudo", current)
+                self.assertIn("For normal upgrades, quit and reopen Zerus.", current)
+                self.assertIn("Settings > Background service > Resume background work", current)
+                prior = (ROOT / "packaging/homebrew/previous/ssh" /
+                         f"{macos_release.cask_for(channel)}.rb.in").read_text()
+                old = macos_release._render_cask(prior, *args)
+                self.assertIn("It creates ~/.local/bin/hgs for SSH", old)
+                start = old.index("  conflicts_with cask: ")
+                end = old.index("\n  ]\n", start) + len("\n  ]")
+                inline = old[:start] + "  conflicts_with cask: " + conflicts + old[end:]
+                for sealed in (old, inline):
+                    macos_release.require_sealed_cask(sealed, *args)
+                    with self.assertRaisesRegex(ValueError, "template"):
+                        macos_release.require_template_cask(sealed, *args)
                 for changed in (inline.replace(conflicts, '["other"]'), inline + "# edited\n",
-                                inline.replace("c" * 64, "d" * 64)):
+                                inline.replace("c" * 64, "d" * 64), old + "# edited\n",
+                                old.replace("without sudo", "with sudo")):
                     with self.assertRaisesRegex(ValueError, "template"):
                         macos_release.require_sealed_cask(changed, *args)
 

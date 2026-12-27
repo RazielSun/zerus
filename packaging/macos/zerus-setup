@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Create opt-in per-user integration for the Zerus application from Homebrew.
 
-SSH protocols call ~/.local/bin/hgs, and agents started over SSH need the
-desktop security-session bridge to reach the login Keychain. A cask cannot
-write to a user's home, so this explicit command performs those steps. It
-checks every conflict first, never replaces files it did not create and never
-restarts anything that already runs.
+Run once before opening Zerus. This registers the desktop service, links
+~/.local/bin/hgs for SSH and installs the login Keychain bridge. A normal
+Homebrew upgrade keeps this setup. Removing and reinstalling the service
+preserves your sessions and any previous pause in background access.
 """
 import argparse
 import os
@@ -143,7 +142,7 @@ def remove(app, links):
             destination.unlink()
         elif os.path.lexists(destination):
             print(f"Kept {destination}: it does not point into {app}.")
-    print("Removed Zerus links and agents. Agent sessions, tmux and ~/.config/hgs were left untouched.")
+    print("Removed Zerus integration. Sessions, tmux, settings and background access history were kept.")
     return 0
 
 
@@ -220,7 +219,7 @@ def main():
     if result.returncode:
         print("zerus-setup: desktop IPC is not ready; inspect hgs desktop status --json.", file=sys.stderr)
         return 1
-    print("Zerus is ready for SSH sessions. Existing agent sessions and tmux servers were left running.")
+    print("SSH command and Keychain bridge installed. Existing agent sessions and tmux servers were left running.")
     if not args.autostart:
         print("Optional login start: zerus-setup --autostart")
     if not args.workers:
