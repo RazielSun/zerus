@@ -4356,7 +4356,11 @@ preserving the literal answer text.
 
 After verified terminal submission or confirmation from the native queue,
 Zerus locks the submitted answer and shows the next unanswered question or
-the composer. The submission survives polling and GUI restarts. Codex records
+the composer. While Codex is compacting or has yet to record the answer,
+Activity shows a read-only receipt above the composer. Use **Show answer**
+to check the question and the text sent. If multiple answers are waiting,
+use the arrows to review them. Answers already visible in the native queue
+keep their queue entry. The submission survives polling and GUI restarts. Codex records
 the answer when the exact reply appears in its conversation. If Codex closes
 the question first, this exact submitted answer stays as a read-only delivery
 receipt until acknowledgement; it is not an outstanding request for input.

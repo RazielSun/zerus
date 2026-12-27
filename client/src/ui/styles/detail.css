@@ -537,6 +537,8 @@
   .act-submission-status { display: inline-flex; align-items: center; gap: 6px; color: var(--z-color-text); }
   .act-submission-status svg { color: var(--z-color-accent); flex: none; }
   .act-submission-status .tabular { white-space: nowrap; }
+  .act-pending-answer .act-submission-body b { display: block; color: var(--z-color-accent); font-size: var(--fs-xs); }
+  .act-pending-answer .act-submission-body p { margin: 0 0 8px; color: var(--z-color-muted); }
   .act-submission-reason { flex-basis: 100%; color: var(--z-color-text); }
   .act-submission-preview { flex: 0 0 100%; min-width: 0; border-top: 1px solid var(--z-color-divider); padding-top: 4px; }
   .act-submission-preview button {
