@@ -1,8 +1,8 @@
 ## Extension proposal
 
-For the repository catalog, [register the namespace](https://github.com/ufna/zerus/blob/main/catalog/PUBLISHERS.md) separately before the first release.
-Include [listing metadata](https://github.com/ufna/zerus/blob/main/catalog/LISTINGS.md) for each active package.
-Run the [protected-base preflight](https://github.com/ufna/zerus/blob/main/catalog/README.md#review-a-submission) or see `hgs guide extension-submit`.
+Submit packages to [Zerus Extensions](https://github.com/ufna/zerus-extensions/pulls). For a new publisher, [register the namespace](https://github.com/ufna/zerus-extensions/blob/main/catalog/PUBLISHERS.md) separately before the first release.
+Include [listing metadata](https://github.com/ufna/zerus-extensions/blob/main/catalog/LISTINGS.md) for each active package.
+Run the [protected-base preflight](https://github.com/ufna/zerus-extensions/blob/main/catalog/README.md#review-a-submission) or see `hgs guide extension-submit`.
 
 - What should someone be able to do and where will they see it?
 - Package ID, namespace, maintainer handle and license
