@@ -45,6 +45,7 @@ pub(crate) struct Protocol {
     model: String,
     pub thread: String,
     busy: bool,
+    turn_seen: bool,
     retired: bool,
 }
 
@@ -76,6 +77,7 @@ impl Protocol {
                 if p["threadId"] == self.thread =>
             {
                 self.busy = true;
+                self.turn_seen = true;
                 if p["model"].is_string() && p["model"] != self.model {
                     self.retired = true;
                 }
@@ -123,8 +125,10 @@ impl Protocol {
         if v.get("method").is_some() {
             let p = &v["params"];
             match string(v, "method") {
-                "turn/started" if p["threadId"] == self.thread => self.busy = true,
-                "turn/completed" if p["threadId"] == self.thread => self.busy = false,
+                "turn/started" | "turn/completed" if p["threadId"] == self.thread => {
+                    self.turn_seen = true;
+                    self.busy = v["method"] == "turn/started";
+                }
                 "account/updated" if self.account.is_some() => self.retired = true,
                 "model/rerouted" if p["threadId"] == self.thread => self.retired = true,
                 "thread/closed" if p["threadId"] == self.thread => self.retired = true,
@@ -223,7 +227,11 @@ impl Protocol {
     pub fn ready(&self) -> bool {
         !self.busy && !self.retired && self.requests.is_empty()
     }
+    pub fn first_prompt(&self) -> bool {
+        !self.turn_seen && !self.thread.is_empty() && !self.retired
+    }
     pub fn offered(&mut self) {
+        self.turn_seen = true;
         self.busy = true;
     }
 }
@@ -309,12 +317,14 @@ mod tests {
     fn turn_serialization_and_authority_change() {
         let mut p = native();
         assert!(p.ready());
+        assert!(p.first_prompt());
         p.observe_client(&json!({"method":"turn/start","params":{"threadId":THREAD}}));
         assert!(!p.ready());
         p.observe_server(&json!({"method":"turn/completed","params":{"threadId":"unrelated"}}));
         assert!(!p.ready());
         p.observe_server(&json!({"method":"turn/completed","params":{"threadId":THREAD}}));
         assert!(p.ready());
+        assert!(!p.first_prompt());
         for method in [
             "account/logout",
             "thread/resume",

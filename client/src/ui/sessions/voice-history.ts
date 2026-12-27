@@ -63,14 +63,19 @@ function echoes(events: readonly ActivityEvent[], rows: Recording[]): Set<Activi
 
 export function mergeVoiceHistory(events: readonly ActivityEvent[], summary: Record<string, unknown> | undefined,
   local: readonly LocalMessage[], recordings = new Map<string, Recording>()): readonly ActivityEvent[] {
-  const conversation = summary?.conversation_id;
-  if (typeof conversation !== "string" || !conversation) return events;
+  const conversation = summary?.conversation_id ?? "";
+  if (typeof conversation !== "string") return events;
+  // An empty conversation alone never identifies a display target. Only
+  // first-message receipts from this exact Codex launch can appear here.
+  const inScope = (v: Voice) => v.conversation_id === conversation && (!!conversation
+    || (summary?.agent === "codex" && !!summary.session_id && !!summary.run_id
+      && v.first_session_id === summary.session_id && v.run_id === summary.run_id));
   const inspected = Array.isArray(summary?.voice_messages) ? summary.voice_messages.slice(-LIMIT) : [];
   // Local and Watch updates arrive independently. Retain the newest revision
   // only for this display target and never carry a recording across a clear.
-  for (const [id, row] of recordings) if (row.voice.conversation_id !== conversation) recordings.delete(id);
+  for (const [id, row] of recordings) if (!inScope(row.voice)) recordings.delete(id);
   const admit = (e: ActivityEvent) => {
-    if (!recording(e, conversation)) return;
+    if (!recording(e, conversation) || !inScope(e.voice)) return;
     const old = recordings.get(e.voice.id);
     if (!old || e.voice.revision > old.voice.revision
       || (e.voice.revision === old.voice.revision && !old.voice.native_binding && e.voice.native_binding)) {

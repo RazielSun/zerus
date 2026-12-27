@@ -130,6 +130,9 @@ pub struct Target {
     pub conversation: String,
     #[serde(default)]
     pub session_id: String,
+    /// The native composer verified this fresh Codex run for its first input.
+    #[serde(default)]
+    pub first_message: bool,
     /// The cold-cache warning before sending, empty for none.
     pub warning: String,
     pub available: bool,
@@ -144,6 +147,25 @@ pub struct Target {
 }
 
 impl Target {
+    fn matches_message(&self, message: &Value) -> bool {
+        if message["run_id"] != self.run {
+            return false;
+        }
+        if !self.first_message {
+            return message["conversation_id"] == self.conversation;
+        }
+        message["first_session_id"] == self.session_id
+            && message["conversation_id"].as_str().is_some_and(|id| id.is_empty() || canonical_uuid(id))
+    }
+
+    fn can_record(&self) -> bool {
+        if self.first_message {
+            return !self.draft_only && self.conversation.is_empty()
+                && canonical_uuid(&self.session_id) && canonical_uuid(&self.run);
+        }
+        self.draft_only || (!self.run.is_empty() && !self.conversation.is_empty())
+    }
+
     pub fn ownership(&self) -> Option<crate::drafts::SessionOwnership> {
         crate::drafts::SessionOwnership::new(
             &self.host,
@@ -155,6 +177,8 @@ impl Target {
 
     pub fn same_conversation(&self, other: &Target) -> bool {
         self.draft_only == other.draft_only
+            && self.first_message == other.first_message
+            && (!self.first_message || self.session_id == other.session_id)
             && self.key == other.key
             && self.host == other.host
             && self.session == other.session
@@ -726,6 +750,8 @@ impl VoiceComposer {
             session: text(&meta, "session").into(),
             run: text(&meta, "run").into(),
             conversation: text(&meta, "conversation").into(),
+            first_message: meta.get("first_session_id").is_some(),
+            session_id: text(&meta, "first_session_id").into(),
             draft_only: meta
                 .get("draft_only")
                 .and_then(Value::as_bool)
@@ -786,12 +812,16 @@ impl VoiceComposer {
 
     fn identity(&mut self, action: &str) -> Map<String, Value> {
         let request = (self.ids)();
-        voice::identity(
+        let mut payload = voice::identity(
             action,
             &request,
             &self.target.run,
             &self.target.conversation,
-        )
+        );
+        if self.target.first_message {
+            payload.insert("first_session_id".into(), json!(self.target.session_id));
+        }
+        payload
     }
 
     fn load_profiles(&mut self) {
@@ -842,6 +872,12 @@ impl VoiceComposer {
                 return;
             }
         };
+        if target.first_message && !reply.get("features").and_then(Value::as_array)
+            .is_some_and(|features| features.iter().any(|f| f == "voice_first_v1"))
+        {
+            self.profile_error = "Update Zerus on the session computer to send voice as the first message.".into();
+            return;
+        }
         let preferred_machine = self
             .selected_profile
             .get("machine_id")
@@ -1064,6 +1100,9 @@ impl VoiceComposer {
         form.insert("session".into(), json!(self.target.session));
         form.insert("run".into(), json!(self.target.run));
         form.insert("conversation".into(), json!(self.target.conversation));
+        if self.target.first_message {
+            form.insert("first_session_id".into(), json!(self.target.session_id));
+        }
         form.insert(
             "speech".into(),
             Value::Object(self.selected_profile.clone()),
@@ -1166,7 +1205,7 @@ impl VoiceComposer {
         if self.loading
             || self.state != State::Idle
             || !target.available
-            || (!target.draft_only && (target.run.is_empty() || target.conversation.is_empty()))
+            || !target.can_record()
             || !self.input_visible
         {
             return;
@@ -1799,8 +1838,7 @@ impl VoiceComposer {
                         "request_id"
                     };
                     if message.get("id") == request.get(id_key)
-                        && text(&message, "run_id") == target.run
-                        && text(&message, "conversation_id") == target.conversation
+                        && target.matches_message(&message)
                     {
                         self.effects.push(Effect::Message {
                             key: target.key.clone(),
@@ -1864,7 +1902,11 @@ impl VoiceComposer {
             "code",
             "detail",
         ];
-        let keys: HashSet<&str> = proof.keys().map(String::as_str).collect();
+        let mut keys: HashSet<&str> = proof.keys().map(String::as_str).collect();
+        if self.target.first_message && (!keys.remove("first_session_id")
+            || proof["first_session_id"] != self.target.session_id) {
+            return false;
+        }
         let generation = integer(proof.get("generation"));
         let old = integer(self.rejection.get("generation"));
         let uuid = |key: &str| {
@@ -1885,7 +1927,7 @@ impl VoiceComposer {
             && proof.get("request_id") == request.get("request_id")
             && field("message_id") == self.id
             && field("run_id") == self.target.run
-            && field("conversation_id") == self.target.conversation
+            && proof.get("conversation_id").and_then(Value::as_str) == Some(&self.target.conversation)
             && proof
                 .get("intent")
                 .is_some_and(|intent| intent.is_object() && json_equal(intent, &self.intent()))
@@ -1944,8 +1986,7 @@ impl VoiceComposer {
         let message_value = Value::Object(message.clone());
         if !error.is_empty()
             || text(&message_value, "id") != self.id
-            || text(&message_value, "run_id") != self.target.run
-            || text(&message_value, "conversation_id") != self.target.conversation
+            || !self.target.matches_message(&message_value)
         {
             self.state = State::Uncertain;
             self.notice = if error.is_empty() {
@@ -2265,7 +2306,7 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             && (recording
                 || (c.state == State::Idle
                     && current.available
-                    && (current.draft_only || !current.conversation.is_empty())
+                    && current.can_record()
                     && c.input_visible)),
         voice_danger: recording,
         voice_icon: if recording {
@@ -2296,6 +2337,8 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
         },
         voice_detail: if !recording && !current.available && !current.reason.is_empty() {
             current.reason.clone()
+        } else if !recording && !current.can_record() {
+            "Waiting for a confirmed conversation or a verified first prompt.".into()
         } else if recording {
             if c.preview_before_send {
                 "Stop recording and preview before sending. Space or Esc to preview."

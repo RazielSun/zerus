@@ -17,6 +17,17 @@ const history = { ...base, voice_messages: [sent] };
 const player = { kind: "media", media: "voice", id: "v" + id, durationMs: 4224, file: { request_id: id, index: 0 } };
 
 describe("Activity recording handoff", () => {
+  it("keeps a first recording on its own unbound run until the host supplies the bound row", () => {
+    const p = createTranscriptProjection();
+    const first = { ...row, voice: { ...voice, conversation_id: "", first_session_id: "session" } };
+    const pending = { ...base, session_id: "session", conversation_id: null, voice_messages: [first] };
+    expect(p.build([], pending)).toMatchObject([{ ...player, state: "transcribing" }]);
+    expect(p.build([], { ...pending, run_id: "other" })).toEqual([]);
+    expect(p.build([], { ...pending, session_id: "other" })).toEqual([]);
+    expect(p.build([], pending)).toHaveLength(1);
+    expect(p.build([prompt], history)).toMatchObject([{ ...player, state: "submitted" }]);
+    expect(p.build([], { ...pending, voice_messages: [] })).toEqual([]);
+  });
   it("uses the Codex turn proof for a direct clip without treating the label as a transcript", () => {
     const turn = "00000000-0000-4000-8000-000000000033";
     const native_binding = { provider_source: "codex_transcript", provider_message_id: "native-id", turn_id: turn };

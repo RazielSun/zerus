@@ -1076,8 +1076,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   const [removedInbox, setRemovedInbox] = createSignal<{ target?: string; native: string[]; requests: string[] }>();
   const voiceFeed = createVoiceFeed(() => {
     const view = mainComposer(), row = s();
-    return view && row?.runId && row.conversationId ? { handle:view.handle, key:view.key, run:row.runId,
-      conversation:row.conversationId, offline:computerOffline(row.computer) } : undefined;
+    return view && row?.runId && (row.conversationId || (row.agent === "codex" && row.sessionId)) ? {
+      handle:view.handle, key:view.key, run:row.runId,
+      conversation:row.conversationId ?? "", offline:computerOffline(row.computer) } : undefined;
   });
   const insertDraft = voiceInsertion();
   const projected = createMemo(() => {

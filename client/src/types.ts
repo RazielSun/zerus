@@ -1142,6 +1142,7 @@ export interface ComposerView {
   offers_outbox?: boolean;
   offers_native_queue?: boolean;
   ordinary_send_block?: string;
+  first_voice_ready?: boolean;
   waiting_in_zerus?: WaitingMessage[];
   queue_revision?: number;
   queue_binding?: QueueBinding;

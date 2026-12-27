@@ -141,10 +141,10 @@ impl Channel {
         });
         let reply = if let Some(route) = route.filter(rejection::direct_route) {
             if id == "profile" {
-                json!({"thread":self.protocol.thread,"route":route})
+                json!({"thread":self.protocol.thread,"route":route,"first_prompt":self.protocol.first_prompt()})
             } else if uuid(&json!(id)) && self.pending.is_none() && self.protocol.ready() {
                 target["conversation_id"] = json!(self.protocol.thread);
-                if let Ok(Some(offer)) = Offer::reserve(target, &route, id) {
+                if let Ok(Some(offer)) = Offer::reserve(target, &route, id, self.protocol.first_prompt()) {
                     let request = offer.request();
                     self.pending = Some(offer);
                     self.protocol.offered();

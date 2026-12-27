@@ -1,5 +1,18 @@
 # Persistent voice messages
 
+## Starting a Codex conversation by voice
+
+On desktop, finish the startup prompts in a new Codex session. As soon as
+the terminal accepts its first message, **Voice** can start the conversation.
+You can use a speech profile or, when available, confirm **Codex / Direct
+audio**. No introductory text is needed. The first recording appears in
+Activity and follows the conversation once Codex confirms it.
+
+The session computer must support first voice messages. An older host,
+a resumed session or a fork still needs a confirmed conversation. If a
+different prompt starts the conversation while you record, Zerus keeps the
+preview and will not send it to the new destination.
+
 ## Direct Codex audio preview
 
 On the computer that runs Codex, enable **Settings → Voice input → Direct
@@ -7,7 +20,7 @@ audio for new Codex sessions (preview)** or run `hgs voice codex-direct enable`.
 Use `status` to inspect the preference and `disable` to remove it. It starts
 off. Changing this setting does not restart a session. Start a fresh tracked
 Codex session on Linux or macOS and complete its normal startup and hook
-review. Once the conversation is bound, use **Stop and preview** and choose
+review. At the first prompt or later, use **Stop and preview** and choose
 **Codex / Direct audio** from the recording menu in Activity. Check the
 computer, account and model in the confirmation for each recording.
 
@@ -264,9 +277,9 @@ to it between rounds.
 
 The workflow states are `queued`, `transcribing`, `ready`, `waiting_agent`,
 `delivering`, `submitted`, `failed`, `cancelled` and `uncertain`. The same message
-UUID survives every transition. Only recognized text is delivered to the native
-agent; the original audio is a voice-history attachment, not an instruction for
-the agent to read a file. Native input receipts prevent replay after ambiguous
+UUID survives every transition. Speech profiles deliver recognized text to the
+agent and keep the original audio as a voice-history attachment. Direct audio
+delivers the WAV after confirmation. Native input receipts prevent replay after ambiguous
 delivery. Voice messages are processed in order for each conversation; an
 ordinary typed message can be sent while recognition is pending.
 
@@ -282,7 +295,22 @@ confirmation from the voice worker.
 
 Desktop invokes `hgs [@host] voice <session> --json`. The fixed JSON request
 contains `action`, `request_id`, `expected_run_id` and
-`expected_conversation_id`. Actions:
+`expected_conversation_id`.
+
+For a fresh Codex prompt, desktop requires the live inspection's
+`first_voice_can_send` and the exact first-input checks. It adds
+`first_session_id` to each request, keeps `expected_conversation_id` empty,
+and requires `voice_first_v1` from provider discovery. Only one recording can
+occupy this session and run's first prompt. Refusals and status checks retain
+the original identity. The mobile relay still requires a bound conversation.
+
+For recognized text, the submitted receipt waits for the matching native
+input acknowledgement and main SessionStart. The worker reports this as
+`delivering` and never replays input. For direct audio the launch supervisor
+binds its verified unused thread when reserving the offer. Both paths move
+the recording and its history index together, retaining the original UUID.
+
+Supported actions follow.
 
 * `profiles`: returns `computers`, each containing `machine_id`, `name`,
   `profiles`, `available` and an optional `reason`. Computers are queried
