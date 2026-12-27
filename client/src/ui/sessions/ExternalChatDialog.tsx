@@ -32,7 +32,7 @@ export default function ExternalChatDialog(props: ChatTarget) {
     const custom = () => (view()?.binding ? view()?.update_override : initialUpdates()) !== undefined;
     const enabled = () => (view()?.binding ? undefined : initialUpdates()) ?? !!view()?.updates;
     const needsAttention = () => view()?.paused || problem() || view()?.missed_notice;
-    const hint = () => tr("Progress appears as a temporary preview in private topics and as silent messages in groups. Final replies use normal notifications.");
+    const hint = () => tr("Private topics show temporary previews. Group delivery follows Telegram settings in Zerus. Final replies use normal notifications.");
     function changeUpdates(value?: boolean) {
       const key = view()?.binding;
       if (key) void run({ op: "updates", key, enabled: value ?? null });

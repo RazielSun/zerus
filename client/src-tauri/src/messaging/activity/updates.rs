@@ -274,7 +274,7 @@ impl Page {
         });
     }
 
-    // A private preview is a snapshot, never a backlog. Consume the eligible
+    // A preview is a snapshot, never a backlog. Consume the eligible
     // window together and let a regular publication win immediately. A row
     // newer than that publication belongs to a later snapshot.
     pub(in crate::messaging) fn preview_delivery(

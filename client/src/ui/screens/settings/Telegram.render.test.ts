@@ -665,6 +665,20 @@ it("shows inherited users read-only until the owner confirms a session override"
     action: { kind: "customize" } }, target.selection);
 });
 
+it("defaults to editing group prompts and explains banners before sending separate updates", async () => {
+  mock.mockResolvedValueOnce({ ...connected, update_defaults: { enabled: true, projects: {} } })
+    .mockResolvedValue({ ...connected, update_defaults: { enabled: true, projects: {}, separate_messages: true } });
+  mount();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("No new messages"));
+  expect(document.body.textContent).toContain("typing indicator");
+  document.querySelector<HTMLElement>('[aria-label="Progress in groups"]')!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Separate messages"));
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(e => e.textContent?.includes("Separate messages"))!;
+  option.click();
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "group_progress", key: "account", separate_messages: true }, undefined);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Telegram may still show a banner"));
+});
+
 it("shows the default collection timer and lets the owner require manual confirmation", async () => {
   mock.mockResolvedValueOnce(connected).mockResolvedValue({ ...connected, collection_delay: "manual" });
   mount();
