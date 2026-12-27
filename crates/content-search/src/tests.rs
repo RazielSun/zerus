@@ -326,7 +326,9 @@ fn large_catalog_plans_bound_candidate_source_and_purge_lookups() {
     }
     let purge_plan: Vec<String> = index
         .db
-        .prepare("EXPLAIN QUERY PLAN SELECT id FROM messages WHERE source=? ORDER BY id LIMIT 32")
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE source=? ORDER BY message LIMIT 32",
+        )
         .unwrap()
         .query_map([key], |r| r.get(3))
         .unwrap()
@@ -335,7 +337,8 @@ fn large_catalog_plans_bound_candidate_source_and_purge_lookups() {
     println!("purge query plan: {purge_plan:?}");
     assert!(purge_plan
         .iter()
-        .any(|line| line.contains("COVERING INDEX messages_source (source=?)")));
+        .any(|line| line.contains("COVERING INDEX sqlite_autoindex_messages_1 (source=?)")));
+    assert!(!purge_plan.iter().any(|line| line.contains("TEMP B-TREE")));
     let page = index.query("commmon", 100, None).unwrap();
     assert_eq!(page.candidates, CANDIDATES);
     assert!(page.next_cursor.is_some());

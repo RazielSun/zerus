@@ -133,6 +133,37 @@ fn live_history_keeps_fresh_legacy_fallback_after_cache_ingestion() {
 }
 
 #[test]
+fn live_completion_leaves_legacy_fallback_indexes_untouched() {
+    let (_temp, state, mut store) = fixture(false);
+    discover(&store, &state);
+    store
+        .index
+        .connection()
+        .execute_batch(
+            "DROP INDEX catalog_known;
+         DROP INDEX catalog_source_fallback;
+         DROP INDEX catalog_skipped;
+         CREATE INDEX catalog_known ON catalog_queue(identity,id);
+         CREATE INDEX catalog_source_fallback ON catalog_queue(source,fallback,id);
+         CREATE INDEX catalog_skipped ON catalog_queue(skipped,id);
+         CREATE INDEX catalog_fallback ON catalog_queue(fallback,updated DESC,id DESC);
+         CREATE TEMP TRIGGER no_fallback_rewrite BEFORE UPDATE OF fallback ON catalog_queue
+            WHEN OLD.fallback=NEW.fallback
+            BEGIN SELECT RAISE(ABORT,'unchanged fallback rewritten'); END;",
+        )
+        .unwrap();
+    consume_until(&mut store, &state, |store| totals(store) == (0, 1));
+    let full: usize = store.index.connection().query_row(
+        "SELECT count(*) FROM pragma_index_list('catalog_queue')
+         WHERE name IN ('catalog_known','catalog_source_fallback','catalog_skipped','catalog_fallback')
+         AND partial=0",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(full, 4);
+    assert_eq!(store.index.status().unwrap().messages, 6);
+}
+
+#[test]
 fn large_job_records_progress_through_discovery_and_catchup() {
     for archive in [false, true] {
         let (_temp, state, mut store) = fixture(archive);
@@ -348,12 +379,24 @@ fn cancellation_does_not_consume_or_mark_a_source_complete() {
 fn queue_ranges_use_bounded_index_searches_including_retired_references() {
     let (_temp, state, store) = fixture(true);
     discover(&store, &state);
+    let partial: usize = store
+        .index
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM pragma_index_list('catalog_queue')
+         WHERE name IN ('catalog_known','catalog_source_fallback','catalog_skipped') AND partial=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(partial, 3);
     for (sql, index) in [
         ("SELECT id FROM catalog_queue WHERE done=0 AND id>4 ORDER BY id LIMIT 16", "catalog_pending"),
         ("SELECT id FROM catalog_queue WHERE seen<'generation' ORDER BY seen,id LIMIT 16", "catalog_seen"),
         ("SELECT id FROM catalog_queue WHERE seen>'generation' ORDER BY seen,id LIMIT 16", "catalog_seen"),
         ("SELECT id FROM catalog_queue WHERE source='source' AND fallback=0 ORDER BY id LIMIT 16", "catalog_source_fallback"),
         ("SELECT id FROM catalog_queue WHERE identity IS NULL LIMIT 1", "catalog_known"),
+        ("SELECT id FROM catalog_queue WHERE skipped=1 LIMIT 1", "catalog_skipped"),
     ] {
         let plan = store.index.connection().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap()
             .query_map([], |r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
@@ -604,6 +647,39 @@ fn prepared_archives(count: usize) -> (tempfile::TempDir, PathBuf, Store) {
         }
     }
     panic!("archive headers did not converge");
+}
+
+#[test]
+fn worker_page_bounds_include_the_priority_visit_and_resume_the_regular_queue() {
+    let (_temp, state, mut store) = prepared_archives(65);
+    let db = store.index.connection();
+    let last: i64 = db
+        .query_row("SELECT max(id) FROM catalog_queue", [], |row| row.get(0))
+        .unwrap();
+    db.execute(
+        "INSERT INTO meta VALUES('query_revisit', ?)",
+        [last.to_string()],
+    )
+    .unwrap();
+    for (pass, limit) in [(Pass::Interactive, 16), (Pass::Worker, 32)] {
+        let mut rows = store.queue_page(0, pass).unwrap();
+        let first = rows[0].0;
+        store.prioritize_revisit(&mut rows, pass).unwrap();
+        assert_eq!(rows.len(), limit);
+        assert_eq!((rows[0].0, rows[1].0), (last, first));
+    }
+    let cancel = AtomicBool::new(false);
+    for _ in 0..96 {
+        let page = store.consume_worker_page(&state, &cancel).unwrap();
+        assert!(page.visited_paths <= 32 && page.ingestion.files <= 96);
+        assert!(page.ingestion.records <= 128 && page.ingestion.bytes <= 4 << 20);
+        assert!(page.ingestion.errors.is_empty());
+        if totals(&store) == (0, 0) {
+            assert_eq!(store.index.status().unwrap().messages, 65);
+            return;
+        }
+    }
+    panic!("worker did not drain the queue after the priority visit");
 }
 
 #[test]
@@ -1078,7 +1154,7 @@ fn live_append_jumps_once_then_resumes_regular_work_across_slices() {
     let db = store.index.connection();
     db.execute("UPDATE catalog_queue SET done=0", []).unwrap();
     store.queue_cursor(0).unwrap();
-    let rows = store.queue_page(0, false).unwrap();
+    let rows = store.queue_page(0, Pass::Interactive).unwrap();
     assert_eq!(rows.len(), 2);
     let append = |index: usize, message: &str| {
         let binding: Value = serde_json::from_slice(&fs::read(&rows[index].1).unwrap()).unwrap();

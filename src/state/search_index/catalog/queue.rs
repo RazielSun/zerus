@@ -9,6 +9,22 @@ pub(crate) struct CatchupProgress {
     pub ingestion: Progress,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Headers,
+    Interactive,
+    Worker,
+}
+
+impl Pass {
+    fn limit(self) -> usize {
+        match self {
+            Self::Interactive => 16,
+            Self::Worker | Self::Headers => 32,
+        }
+    }
+}
+
 impl Store {
     pub(in crate::state::search_index) fn mark_retired_references(&self, key: &str) -> Result<()> {
         let current: bool = self
@@ -93,7 +109,22 @@ impl Store {
         budget: &Budget,
         cancel: &AtomicBool,
     ) -> Result<CatchupProgress> {
-        self.consume_mode(state, budget, cancel, false)
+        self.consume_mode(state, budget, cancel, Pass::Interactive)
+    }
+
+    pub(in crate::state::search_index) fn consume_worker_page(
+        &mut self,
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<CatchupProgress> {
+        // A short history normally opens a queued binding, revalidates it
+        // and opens the transcript. Amortize journal pages over more visits
+        // without extending the admission window or the per-source limits.
+        let budget = Budget {
+            files: Pass::Worker.limit() * 3,
+            ..Budget::interactive()
+        };
+        self.consume_mode(state, &budget, cancel, Pass::Worker)
     }
 
     pub(in crate::state::search_index) fn prepare_metadata(
@@ -102,7 +133,7 @@ impl Store {
         budget: &Budget,
         cancel: &AtomicBool,
     ) -> Result<CatchupProgress> {
-        self.consume_mode(state, budget, cancel, true)
+        self.consume_mode(state, budget, cancel, Pass::Headers)
     }
 
     fn consume_mode(
@@ -110,7 +141,7 @@ impl Store {
         state: &Path,
         budget: &Budget,
         cancel: &AtomicBool,
-        metadata_only: bool,
+        pass: Pass,
     ) -> Result<CatchupProgress> {
         if budget.files > 256
             || budget.directory_entries > 2000
@@ -140,14 +171,7 @@ impl Store {
         // reader's separate connection setup outside the writer lock.
         let mut reader = metadata::Reader::cached(state);
         let owned = self.begin_step()?;
-        let result = self.consume_page(
-            state,
-            budget,
-            cancel,
-            metadata_only,
-            &mut reader,
-            &mut progress,
-        );
+        let result = self.consume_page(state, budget, cancel, pass, &mut reader, &mut progress);
         if owned && result.is_err() {
             // A statement error may leave a partially written page, or SQLite
             // may already have rolled back the entire transaction.
@@ -168,23 +192,24 @@ impl Store {
         state: &Path,
         budget: &Budget,
         cancel: &AtomicBool,
-        metadata_only: bool,
+        pass: Pass,
         reader: &mut metadata::Reader,
         progress: &mut CatchupProgress,
     ) -> Result<()> {
         let started = Instant::now();
+        let metadata_only = pass == Pass::Headers;
         if !metadata_only {
             self.sweep(state, budget, &mut progress.ingestion, cancel, reader)?;
         }
         let last:i64=self.index.connection().query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='queue_cursor'),0)",[],|r|r.get(0)).map_err(|e|e.to_string())?;
-        let mut rows = self.queue_page(if metadata_only { 0 } else { last }, metadata_only)?;
+        let mut rows = self.queue_page(if metadata_only { 0 } else { last }, pass)?;
         if rows.is_empty() && last > 0 {
-            rows = self.queue_page(0, metadata_only)?;
+            rows = self.queue_page(0, pass)?;
         }
         let mut revisit = if metadata_only {
             None
         } else {
-            self.prioritize_revisit(&mut rows)?
+            self.prioritize_revisit(&mut rows, pass)?
         };
         for (id, path, kind) in rows {
             // Group short visits but let a long history release the writer
@@ -347,7 +372,7 @@ impl Store {
             }
         } else {
             let remaining = Budget {
-                files: budget.files - progress.ingestion.files,
+                files: (budget.files - progress.ingestion.files).min(32),
                 directory_entries: budget.directory_entries.saturating_sub(
                     progress
                         .ingestion
@@ -400,13 +425,22 @@ impl Store {
         let fallback = kind != "archive"
             || !complete
                 .is_some_and(|(active, complete, unavailable)| active && complete && !unavailable);
-        self.index
-            .connection()
+        // Assigning fallback even to its current value rewrites the legacy
+        // source and recency indexes. Live rows usually only change done.
+        let db = self.index.connection();
+        let changed = db
             .execute(
-                "UPDATE catalog_queue SET done=?1,fallback=?2 WHERE id=?3 AND (done<>?1 OR fallback<>?2)",
+                "UPDATE catalog_queue SET done=?1 WHERE id=?3 AND fallback=?2 AND done<>?1",
                 params![done, fallback, id],
             )
             .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            db.execute(
+                "UPDATE catalog_queue SET done=?1,fallback=?2 WHERE id=?3 AND fallback<>?2",
+                params![done, fallback, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         self.queue_cursor(id)?;
         progress.visited_paths += 1;
         Ok(())
@@ -481,7 +515,11 @@ impl Store {
     }
     // Promote at most one pending row without expanding the regular page.
     // The slot stores a local queue id, never a path or a search expression.
-    fn prioritize_revisit(&self, rows: &mut Vec<(i64, PathBuf, String)>) -> Result<Option<i64>> {
+    fn prioritize_revisit(
+        &self,
+        rows: &mut Vec<(i64, PathBuf, String)>,
+        pass: Pass,
+    ) -> Result<Option<i64>> {
         let db = self.index.connection();
         let hint: Option<i64> = db.query_row(
             "SELECT CAST(value AS INTEGER) FROM meta WHERE key='query_revisit'", [],
@@ -494,18 +532,19 @@ impl Store {
             ).optional().map_err(|e| e.to_string())?;
             if let Some(row) = priority {
                 rows.retain(|other| other.0 != id);
-                rows.truncate(15);
+                rows.truncate(pass.limit() - 1);
                 rows.insert(0, row);
             }
         }
         Ok(hint)
     }
 
-    fn queue_page(&self, after: i64, metadata_only: bool) -> Result<Vec<(i64, PathBuf, String)>> {
+    fn queue_page(&self, after: i64, pass: Pass) -> Result<Vec<(i64, PathBuf, String)>> {
+        let metadata_only = pass == Pass::Headers;
         let sql = if metadata_only {
-            "SELECT id,path,kind FROM catalog_queue WHERE reader_version<? AND id>=? ORDER BY reader_version,id LIMIT 32"
+            "SELECT id,path,kind FROM catalog_queue WHERE reader_version<? AND id>=? ORDER BY reader_version,id LIMIT ?"
         } else {
-            "SELECT id,path,kind FROM catalog_queue WHERE done=0 AND id>? ORDER BY id LIMIT 16"
+            "SELECT id,path,kind FROM catalog_queue WHERE done=0 AND id>? ORDER BY id LIMIT ?"
         };
         let mut statement = self
             .index
@@ -516,9 +555,9 @@ impl Store {
             Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?), r.get(2)?))
         };
         let rows = if metadata_only {
-            statement.query_map(params![metadata_cache::VERSION, after], map)
+            statement.query_map(params![metadata_cache::VERSION, after, pass.limit()], map)
         } else {
-            statement.query_map([after], map)
+            statement.query_map(params![after, pass.limit()], map)
         }
         .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>()

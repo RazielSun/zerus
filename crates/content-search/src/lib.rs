@@ -248,7 +248,6 @@ impl Index {
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source TEXT NOT NULL REFERENCES sources(id), message TEXT NOT NULL,
                 body TEXT NOT NULL, UNIQUE(source,message));
-            CREATE INDEX IF NOT EXISTS messages_source ON messages(source,id);
             CREATE TABLE IF NOT EXISTS grams(gram TEXT NOT NULL,at REAL NOT NULL,
                 id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
                 PRIMARY KEY(gram,at DESC,id DESC)) WITHOUT ROWID;
@@ -437,9 +436,11 @@ impl Index {
             .query_row("SELECT active FROM sources WHERE id=?", [key], |r| r.get(0))
             .optional()?;
         ensure!(active == Some(false), "only a retired source can be purged");
+        // Retirement hides the entire source first. Any 32 rows suffice,
+        // so walk the existing UNIQUE(source,message) covering index.
         let mut count = self.db.execute(
             "DELETE FROM messages WHERE id IN
-            (SELECT id FROM messages WHERE source=? ORDER BY id LIMIT ?)",
+            (SELECT id FROM messages WHERE source=? ORDER BY message LIMIT ?)",
             params![key, PURGE_ROWS],
         )?;
         if self.has_parts()? {

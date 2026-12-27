@@ -254,7 +254,7 @@ impl Schedule {
         {
             // consume verifies each binding independently. Pruning and catalog
             // readiness still require a complete, current discovery stamp.
-            store.consume(state, &Budget::interactive(), cancel)?;
+            store.consume_worker_page(state, cancel)?;
         }
         Ok(())
     }

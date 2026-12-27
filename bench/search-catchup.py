@@ -37,15 +37,22 @@ def worker_io(worker):
             Path("/proc", str(worker.pid), "io").read_text().splitlines())}
 
 
-def cold_catalog(command, env, root, count, single):
+def cold_catalog(command, env, root, args):
+    index = root / "state" / "content-search-v1"
+    database = index / "index.sqlite3"
+    if args.init_with:
+        # Exercise an existing schema without including setup in worker I/O.
+        subprocess.run([args.init_with.resolve(), *command[1:]], env=env, check=True, timeout=130)
+        if json.loads((index / "worker.json").read_text())["state"] != "complete":
+            raise RuntimeError("Initial empty catalog did not finish")
+    count = args.archives + args.current
+    single = args.cold == "single"
     for n in range(1, count + 1):
-        _, history = binding(root, n, True)
+        _, history = binding(root, n, n <= args.archives)
         if single:
             event = dict(timestamp=n, type="event_msg", payload=dict(
                 type="agent_message", id="result", message=f"Public result {n}"))
             history.write_text(json.dumps(event) + "\n")
-    index = root / "state" / "content-search-v1"
-    database = index / "index.sqlite3"
     for phase in ("cold", "unchanged"):
         start = time.monotonic()
         with subprocess.Popen(command, env=env) as worker:
@@ -58,6 +65,9 @@ def cold_catalog(command, env, root, count, single):
                 "SELECT sources,messages,pending,unavailable FROM totals WHERE id=1").fetchone()
             if coverage != (count, count if single else 0, 0, 0):
                 raise RuntimeError(f"Unexpected {phase} coverage {coverage}")
+            queue = db.execute("SELECT paths,pending,fallback FROM catalog_totals WHERE id=1").fetchone()
+            if queue != (count, 0, args.current):
+                raise RuntimeError(f"Unexpected {phase} queue {queue}")
         print(command[0], phase, coverage[:2], f"{elapsed:.3f}s",
               f"database {database.stat().st_size/2**20:.2f} MiB",
               {key: round(io[key] / 2**20, 2) for key in
@@ -73,7 +83,7 @@ def measure(binary, root, args):
     env.update(HOME=str(root), HGS_STATE_DIR=str(state), HGS_CONFIG_DIR=str(root / "config"))
     command = [binary, "__state", "content-search-worker"]
     if args.cold:
-        return cold_catalog(command, env, root, args.archives, args.cold == "single")
+        return cold_catalog(command, env, root, args)
     hot, _ = binding(root, 0, False)
     for n in range(1, args.archives + 1):
         binding(root, n, True)
@@ -127,13 +137,20 @@ if __name__ == "__main__":
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--archives", type=int, default=1200)
     parser.add_argument("--cold", choices=("empty", "single"),
-                        help="Measure the first and unchanged passes over archives only")
+                        help="Measure the first and unchanged passes over a synthetic catalog")
+    parser.add_argument("--current", type=int, default=0,
+                        help="Add current sessions to a --cold catalog")
+    parser.add_argument("--init-with", type=Path,
+                        help="Initialize an empty --cold catalog with this older CLI first")
     parser.add_argument("--messages", type=int, default=512)
     parser.add_argument("--seconds", type=float, default=5)
     options = parser.parse_args()
+    if not options.cold and (options.current or options.init_with):
+        parser.error("--current and --init-with require --cold")
     if not (0 <= options.seconds <= 60 and 0 <= options.archives <= 50000
+            and 0 <= options.current <= 50000 - options.archives
             and 1 <= options.messages <= 4096):
-        parser.error("Use 0..60 seconds, 0..50000 archives and 1..4096 messages")
+        parser.error("Use 0..60 seconds, 0..50000 total sessions and 1..4096 messages")
     for executable in options.binaries:
         with tempfile.TemporaryDirectory() as scratch:
             measure(executable.resolve(), Path(scratch).resolve(), options)
