@@ -784,10 +784,10 @@ fn existing_branding_is_preserved_and_sync_uses_only_the_chosen_bundled_photo() 
                 && text.contains("\"static\"")
         );
         assert!(text.contains("name=\"avatar\"; filename=\"zerus.jpg\""));
-        let selected = include_bytes!("avatars/frost.jpg");
+        let selected = include_bytes!("avatars/ambush.jpg");
         assert!(photo.windows(selected.len()).any(|part| part == selected));
     });
-    let selected = Avatar::Frost;
+    let selected = Avatar::Ambush;
     assert_eq!(
         api.profile_step(Step::Inspect(0), selected),
         Ok(Step::Preserve)
