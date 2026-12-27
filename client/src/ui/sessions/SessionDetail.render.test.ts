@@ -1508,6 +1508,86 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   expect(card()).toBeNull();
 });
 
+it.each(["en", "ru"] as const)("keeps a submitted optional answer visible through Codex compaction in %s", async lang => {
+  transport.language = lang;
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  onTestFinished(() => height.mockRestore());
+  const row = fixtureRow("Compacting");
+  const key = (await open(row)).slice(1);
+  const scope = { run_id: row.run_id, conversation_id: row.conversation_id };
+  const binding = { ...scope, question_id: "codex-async:call_one:0", question_hash: "hash" };
+  const question = "Which setting?", answer = "Custom <img src='test'> & 雪";
+  const delivery = { ...binding, request_id: uuid(90301), status: "submitted", submitted_at: now() - 73,
+    answers: [{ question_id: "q_0", text: answer, selected_option_ids: [] }] };
+  const card = { ...binding, optional: true, source: "codex_async", accepted: true, answer_delivery: delivery,
+    questions: [{ id: "q_0", question, options: [{ id: "opt_0", label: "Local" }] }] };
+  let rev = 1;
+  const publish = (pending_questions: unknown[], extra: Record<string, unknown> = {}) =>
+    receive({ ...emptyBatch(), activity: [{ computer: "", key, kind: "state", payload: { rev: ++rev, value: {
+      ...scope, phase: "compacting", pending_questions, pending_questions_complete: true, ...extra } } }] });
+  const receipt = () => host.querySelector<HTMLElement>(".act-pending-answer");
+  const toggle = () => receipt()!.querySelector<HTMLButtonElement>(".act-submission-preview button")!;
+  publish([{ ...card, answer_delivery: undefined }]);
+  expect(receipt()).toBeNull();
+  publish([card]);
+  expect(receipt()?.querySelector('[role="status"]')?.textContent).toContain(lang === "ru" ? "сжатие контекста" : "finish compacting");
+  expect(toggle().textContent).toContain(answer);
+  expect(receipt()?.querySelector("time")?.dateTime).toBe(new Date(delivery.submitted_at * 1000).toISOString());
+  toggle().click();
+  const body = receipt()!.querySelector<HTMLElement>(".act-submission-body")!;
+  expect(body.textContent).toContain(question);
+  expect(body.textContent).toContain(answer);
+  expect(body.querySelector("img, a, button, input")).toBeNull();
+  publish([], { pending_questions_complete: false });
+  expect(receipt()?.contains(body)).toBe(true);
+  publish([{ ...card, closed: "task_complete" }], { phase: "tool" });
+  expect(receipt()?.querySelector('[role="status"]')?.textContent).toContain(lang === "ru" ? "в историю" : "record it");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  // The host removes the answered card when the exact native reply lands.
+  publish([], { phase: "tool" });
+  expect(receipt()).toBeNull();
+  activity.applyActivity([{ computer: "", key, kind: "events", payload: { cursor: 2,
+    events: [{ type: "UserPromptSubmit", seq: 2, at: now(), detail: "<envelope>", question_replies: [{ question, answer }] }] } }]);
+  await vi.waitFor(() => expect(host.querySelectorAll(".act-reply-a")).toHaveLength(1));
+  expect(host.querySelector(".act-reply-a")?.textContent).toContain(answer);
+});
+
+it("binds waiting answers to their exact question and session and avoids duplicate queue receipts", async () => {
+  const row = fixtureRow();
+  const key = (await open(row)).slice(1);
+  const scope = { run_id: row.run_id, conversation_id: row.conversation_id };
+  const binding = { ...scope, question_id: "codex-async:call_A:0", question_hash: "hash" };
+  const delivery = { ...binding, request_id: uuid(90302), status: "submitted", submitted_at: now(),
+    answers: [{ question_id: "q_0", text: "", selected_option_ids: ["opt_0"] }] };
+  const card = { ...binding, optional: true, source: "codex_async", answer_delivery: delivery,
+    questions: [{ id: "q_0", question: "Which setting?", options: [{ id: "opt_0", label: "Local only" }] }] };
+  let rev = 1;
+  const publish = (pending_questions: unknown[], extra: Record<string, unknown> = {}) =>
+    activity.applyActivity([{ computer: "", key, kind: "state", payload: { rev: ++rev, value: {
+      ...scope, pending_questions, pending_questions_complete: true, ...extra } } }]);
+  const receipt = () => host.querySelector<HTMLElement>(".act-pending-answer");
+  for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { question_hash: "other" },
+    { question_id: "other" }, { status: "in_progress" }, { status: "uncertain" }, { request_id: "" },
+    { answers: [{ question_id: "q_0", selected_option_ids: ["missing"] }] }, { answers: [{ question_id: "other", text: "Other", selected_option_ids: [] }] }]) {
+    publish([{ ...card, answer_delivery: { ...delivery, ...change } }]);
+    expect(receipt()).toBeNull();
+  }
+  const secondId = "codex-async:call_B:0";
+  const second = { ...card, question_id: secondId, answer_delivery: { ...delivery, question_id: secondId,
+    request_id: uuid(90303), submitted_at: now() - 5, answers: [{ question_id: "q_0", text: "Other", selected_option_ids: [] }] } };
+  publish([second, card, card]);
+  expect(receipt()?.textContent).toContain("Local only");
+  expect(receipt()?.textContent).toContain("1 of 2");
+  receipt()!.querySelector<HTMLButtonElement>('[aria-label="Next answer"]')!.click();
+  expect(receipt()?.textContent).toContain("Other");
+  publish([card], { conversation_id: "other", pending_questions_complete: false });
+  expect(receipt()).toBeNull();
+  publish([card], { codex_queued_messages: [{ ...scope, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue",
+    status: "submitted", native_queued_message_id: uuid(90304), message_id: delivery.request_id, request_id: delivery.request_id,
+    at: now(), detail: "<envelope>", attachments: [], question_replies: [{ question: "Which setting?", answer: "Local only" }] }] });
+  expect(receipt()).toBeNull();
+});
+
 it.each(["en", "ru"] as const)("previews only the current queued peer message in %s", async lang => {
   transport.language = lang;
   const row = fixtureRow("Queued preview");

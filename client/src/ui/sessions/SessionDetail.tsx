@@ -34,7 +34,7 @@ import { snapshotOf } from "./actions-ui";
 import { markEntry } from "./mark-entries";
 import { followViewedReplies } from "./viewed-reply";
 import { Composer } from "./Composer";
-import { PendingZerusSubmission } from "./PendingZerusSubmission";
+import { PendingQuestionAnswers, PendingZerusSubmission } from "./PendingZerusSubmission";
 import { HeldMessage } from "./HeldMessage";
 import { onCommand } from "../../store/shortcuts";
 import { composer } from "../../store/composer";
@@ -388,7 +388,7 @@ export function SessionDetail() {
                           <p class="qcard-body">{tr("Sign in to DeepSeek to start using this session. Complete sign-in in the official DeepSeek UI, then return here.")}</p>
                           <div class="qcard-actions"><button class="btn small" onClick={() => nativeRoute(selected())()}>{tr("Sign in to DeepSeek…")}</button></div>
                         </div></div></Show>
-                        <HeldMessage /><PendingZerusSubmission />
+                        <HeldMessage /><PendingZerusSubmission /><PendingQuestionAnswers />
                       </Show>
                       <div class="cmp-col"><Composer /></div>
                       </ActivityView>

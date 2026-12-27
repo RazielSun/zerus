@@ -1,11 +1,12 @@
 import { MentionText } from "./ActivityLink";
-import { Show, createSignal, createUniqueId } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import { activity } from "../../store/session";
 import { now, selected } from "../../store/ui";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
 import { parseActivityReference } from "./activity-reference";
 import { timeText, toolPreview } from "./transcript";
+import { pendingAnswers, receiptUuid, type AnswerSnapshot } from "./pending-answers";
 
 interface Submission {
   request_id?: unknown;
@@ -20,16 +21,13 @@ interface Submission {
   preview?: unknown;
 }
 
-const uuid = (id: unknown): id is string => typeof id === "string" && /[1-9a-f]/.test(id)
-  && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
-
 function waitTime(at: number) {
   const seconds = Math.max(0, Math.floor(now() - at));
   return seconds >= 3600 ? tr("%1 h %2 m", Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60)
     : tr("%1 m %2 s", Math.floor(seconds / 60), String(seconds % 60).padStart(2, "0"));
 }
 
-function MessagePreview(props: { text: string }) {
+function MessagePreview(props: { text: string; question?: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const id = createUniqueId();
   // A pasted session reference can fill the entire first line. Only shorten
@@ -42,13 +40,54 @@ function MessagePreview(props: { text: string }) {
   return <div class="act-submission-preview">
     <button type="button" aria-expanded={expanded()} aria-controls={id} onClick={() => setExpanded(open => !open)}>
       <Icon name="chevron-right" size={14} />
-      <span>{expanded() ? tr("Hide message") : tr("Show message")}</span>
+      <span>{props.question ? expanded() ? tr("Hide answer") : tr("Show answer")
+        : expanded() ? tr("Hide message") : tr("Show message")}</span>
       <Show when={!expanded()}><span class="ell">{excerpt()}</span></Show>
     </button>
     <div id={id} class="act-submission-body" hidden={!expanded()} tabindex="0">
-      <Show when={expanded()}>{props.text}</Show>
+      <Show when={expanded()}>
+        <Show when={props.question}><b>{tr("Question")}</b><p>{props.question}</p><b>{tr("Your answer")}</b></Show>
+        {props.text}
+      </Show>
     </div>
   </div>;
+}
+
+/** An optional answer leaves the editable card before Codex records it.
+ * Keep its receipt independent of the next form and the ordinary send queue. */
+export function PendingQuestionAnswers() {
+  const snapshot = createMemo<AnswerSnapshot | undefined>(previous => {
+    const session = selected(), target = activity.target();
+    if (!session || target?.id !== session.key || target.key !== session.catalogKey || target.computer !== session.computer) return;
+    return pendingAnswers(session, activity.currentSummary(), previous);
+  });
+  const [chosen, choose] = createSignal<string>();
+  const answers = () => snapshot()?.answers ?? [];
+  const index = createMemo(() => Math.max(0, answers().findIndex(a => a.request === chosen())));
+  const current = () => answers()[index()];
+  const compacting = () => activity.currentSummary()?.phase === "compacting";
+  return <Show when={current()}>{entry => (
+    <aside class="act-zerus-submission is-codex-queue act-pending-answer" aria-label={tr("Answer submitted")}>
+      <span class="act-submission-status">
+        <Icon name="clock" size={14} />
+        <strong role="status">{compacting() ? tr("Answer submitted. Waiting for Codex to finish compacting.")
+          : tr("Answer submitted. Waiting for Codex to record it.")}</strong>
+      </span>
+      <time datetime={new Date(entry().at * 1000).toISOString()}>{timeText(entry().at)}</time>
+      <Show when={answers().length > 1}>
+        <span class="act-submission-status">
+          <button type="button" class="icon-btn small" aria-label={tr("Previous answer")} disabled={!index()}
+            onClick={() => choose(answers()[index() - 1].request)}><Icon name="chevron-left" size={13} /></button>
+          {tr("%1 of %2", index() + 1, answers().length)}
+          <button type="button" class="icon-btn small" aria-label={tr("Next answer")} disabled={index() + 1 >= answers().length}
+            onClick={() => choose(answers()[index() + 1].request)}><Icon name="chevron-right" size={13} /></button>
+        </span>
+      </Show>
+      <Show keyed when={entry().request}>
+        {_request => <MessagePreview text={entry().answer} question={entry().question} />}
+      </Show>
+    </aside>
+  )}</Show>;
 }
 
 /** Renders the host receipt as its own record, independent of native previews. */
@@ -61,10 +100,10 @@ export function PendingZerusSubmission() {
       || !session.conversationId || summary.conversation_id !== session.conversationId) return;
     const value = summary.pending_zerus_submission as Submission | undefined;
     if (!value || value.run_id !== summary.run_id || value.conversation_id !== summary.conversation_id
-      || !uuid(value.request_id)
+      || !receiptUuid(value.request_id)
       || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
       || typeof value.sender !== "string" || !value.sender) return;
-    const codex = session.cmd === "codex" && value.transport === "codex_queue" && uuid(value.native_queued_message_id);
+    const codex = session.cmd === "codex" && value.transport === "codex_queue" && receiptUuid(value.native_queued_message_id);
     const preview = codex && typeof value.preview === "string" && value.preview.length <= 64 * 1024
       && value.preview.trim() ? value.preview : "";
     return { at: value.submitted_at, sender: value.sender, codex, preview, request: value.request_id,
