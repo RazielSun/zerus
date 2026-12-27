@@ -30,7 +30,13 @@
   .tg-groups .tg-copy h3 { margin-bottom: 4px; }
   .tg-groups .tg-copy p { margin-inline-start: 25px; }
   .tg-route { flex-wrap: wrap; min-width: 0; }
-  .tg-route svg { color: var(--z-color-muted); }
+  .tg-route > svg { color: var(--z-color-muted); }
+  .tg-group-link {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0;
+    min-height: 28px; color: var(--z-color-accent); font-weight: 600; text-align: start;
+  }
+  .tg-group-link bdi { min-width: 0; overflow-wrap: anywhere; }
+  .tg-group-link:is(:hover, :focus-visible) bdi { text-decoration: underline; text-underline-offset: 3px; }
   .tg-saved, .tg-project { border-radius: var(--z-radius-md); margin-top: 12px; padding: 10px 12px; background: var(--z-color-surface); }
   .tg-saved { border: 1px solid var(--z-color-border); }
   .tg-saved p { margin-top: 8px; }

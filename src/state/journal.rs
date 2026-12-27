@@ -740,6 +740,8 @@ pub(super) fn log_event_with_send(
         data["claude_prompt_id"] = event["prompt_id"].clone();
         if let Some(request) = claude_request {
             data["claude_outbox_request_id"] = json!(request);
+        } else {
+            messenger::note_claude_candidate(record, &mut data);
         }
         data["conversation_id"] = record["conversation_id"].clone();
     }
@@ -753,6 +755,9 @@ pub(super) fn log_event_with_send(
         if ["kimi_wire","kimi_hook"].contains(&string(event,"turn_identity_source")) {
             data["turn_identity_source"] = event["turn_identity_source"].clone();
         }
+    }
+    if let Some(request) = codex_terminal_request.or(agy_terminal_request).or(kimi_request) {
+        messenger::project_hook(record, request, &mut data);
     }
     if let Some(question) = questions::from_hook(record, event) {
         data["question_request"] = question;
@@ -1904,6 +1909,9 @@ pub(super) fn inspection_with(
     output["message_events_truncated"] = json!(truncated);
     output["message_events_limit"] = json!(MESSAGE_EVENTS_LIMIT);
     output["message_events_max_bytes"] = json!(MESSAGE_EVENTS_BYTES);
+    if record["agent"] == "claude" {
+        messenger::project_claude(&record, &mut output);
+    }
     codex_busy::decorate(&db, &record, &mut output);
     attachments::decorate(&record, "", &mut output);
     output["voice_messages"] = conversation_history::inspected_voice_messages(&record, &output, None);

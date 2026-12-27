@@ -230,6 +230,7 @@ impl super::Sessions for Host {
 
     fn deliver(
         &self,
+        provider: &'static str,
         id: &Identity,
         run: &str,
         text: &str,
@@ -253,6 +254,7 @@ impl super::Sessions for Host {
         };
         match tauri::async_runtime::block_on(actions::dispatch_external_message(
             &self.actions,
+            provider,
             target,
             text.to_owned(),
             attachments,

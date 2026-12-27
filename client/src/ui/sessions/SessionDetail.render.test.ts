@@ -3328,6 +3328,30 @@ it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s",
   expect(matchingRows()).toEqual([`item-local-${id}`]);
 });
 
+it("shows a historical adapter after You only on the attributed prompt when that adapter is disabled", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  onTestFinished(async () => { height.mockRestore(); width.mockRestore(); await setExtensionEnabled("messaging.telegram", true); });
+  await setExtensionEnabled("messaging.telegram", false);
+  const row = fixtureRow();
+  const { run_id, conversation_id } = row;
+  const key = (await open(row)).slice(1);
+  const prompt = { type: "UserPromptSubmit", run_id, conversation_id, detail: "Repeat this" };
+  activity.applyActivity([{ computer: "", key, kind: "state", payload: { rev: 2, value: {
+    run_id, conversation_id, message_events: [
+      { ...prompt, seq: 11, at: 111, codex_terminal_request_id: uuid(78001), messaging_provider: "messaging.telegram" },
+      { ...prompt, seq: 12, at: 112, codex_terminal_request_id: uuid(78002) },
+      { ...prompt, seq: 13, at: 113, codex_terminal_request_id: uuid(78003), messaging_provider: "unknown" },
+    ],
+  } } }]);
+  await vi.waitFor(() => expect(host.querySelector("#item-s13 .act-message-head b")?.textContent).toBe("You"));
+  expect(host.querySelector("#item-s12 .act-message-head b")?.textContent).toBe("You");
+  expect(host.querySelectorAll(".act-messenger")).toHaveLength(1);
+  const label = host.querySelector("#item-s11 .act-message-head b");
+  expect(label?.textContent).toBe("You");
+  expect(label?.querySelector(".act-messenger")?.getAttribute("title")).toBe("Sent via Telegram");
+});
+
 it("updates the queued Codex card in place to You and Sent when the matching prompt arrives", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
@@ -3337,7 +3361,7 @@ it("updates the queued Codex card in place to You and Sent when the matching pro
   const key = (await open(row)).slice(1);
   const request = uuid(78601), client = uuid(78602), turn = uuid(78603);
   const detail = "Review these settings after the build";
-  const receipt = { run_id, conversation_id, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue",
+  const receipt = { messaging_provider: "messaging.telegram", run_id, conversation_id, type: "CodexQueueReceipt", source: "hgs_delivery", transport: "codex_queue",
     status: "submitted", request_id: request, message_id: request, native_queued_message_id: uuid(78604),
     codex_client_id: client, at: 100, detail, attachments: [] };
   const hook = { seq: 11, type: "UserPromptSubmit", run_id, at: 890, codex_activity_turn: turn, detail,
@@ -3350,11 +3374,13 @@ it("updates the queued Codex card in place to You and Sent when the matching pro
   const card = () => host.querySelector(`#item-local-${request}`);
   publish(2, false);
   await vi.waitFor(() => expect(card()?.textContent).toContain("Queued in Codex"));
+  expect(card()?.querySelector('.act-messenger[aria-label="Sent via Telegram"] svg')).toBeTruthy();
   const original = card();
   publish(3, true);
   await vi.waitFor(() => expect(card()?.classList.contains("k-user")).toBe(true));
   expect(card()).toBe(original);
   expect(card()?.querySelector(".act-message-head b")?.textContent).toBe("You");
+  expect(card()?.querySelectorAll('.act-message-head b .act-messenger[title="Sent via Telegram"]')).toHaveLength(1);
   expect(card()?.querySelector(".act-receipt")?.textContent).toBe("Sent");
   expect(host.querySelector("#item-s11")).toBeNull();
 });

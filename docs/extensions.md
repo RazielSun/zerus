@@ -1392,6 +1392,15 @@ snapshot of confirmed links per enabled adapter across normal cards,
 compact rows and strip tiles. Pairing and disconnect actions refresh the
 snapshot. Rendering a row never queries the bot.
 
+Activity looks up a saved adapter ID in the full registry and uses its
+badge and localized settings label even when the adapter is disabled.
+Only the native External Chat send path supplies the ID. The destination
+binds it to the guarded request and delivery receipt. A native prompt or
+queue entry needs a matching receipt. Similar text, the current link and
+the bot cursor cannot establish a source. This optional display field
+contains no chat details and grants no permissions. Older peers keep
+their existing send protocol.
+
 To add a bot integration, register its `messaging.<name>` ID and lazy settings
 page, implement the [native adapter](../client/src-tauri/src/messaging/mod.rs)
 and register the same ID in the [desktop host](../client/src-tauri/src/messaging/runtime.rs).

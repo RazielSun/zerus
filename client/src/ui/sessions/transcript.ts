@@ -210,7 +210,8 @@ function mergeCodexTerminalFiles(events: ActivityEvent[], receipt: ActivityEvent
     sameScope(event) && codexTerminalReceiptId(event) === request
     && (event.attachment_request_id === undefined || event.attachment_request_id === request) ? [index] : []);
   const copy = events.findIndex(event => sameScope(event) && event.source === "hgs_delivery" && event.message_id === request);
-  const files = { attachments: receipt.attachments, attachment_request_id: request };
+  const files = { attachments: receipt.attachments, attachment_request_id: request,
+    ...(receipt.messaging_provider ? { messaging_provider: receipt.messaging_provider } : {}) };
   if (native.length === 1) {
     const index = native[0];
     events[index] = { ...events[index], ...files, detail: receipt.detail,
@@ -246,7 +247,7 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
   if (!receipts.length) return given;
   const events = [...given];
   const valid = receipts.filter(receipt => receipt.source === "hgs_delivery" && receipt.claude_terminal !== true
-    && receipt.codex_outbox !== true && receipt.attachments?.length
+    && receipt.codex_outbox !== true && receipt.transport !== "codex_queue" && receipt.attachments?.length
     && (receipt.codex_terminal === true || (typeof receipt.submitted_text === "string" && receipt.submitted_text.trim()
       && (receipt.claude_outbox === true || receipt.dsh_outbox === true
         || echoMatchesFiles(receipt.submitted_text, receipt.attachments)))));
@@ -967,7 +968,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     if ((e as QueueReceiptEvent)[CODEX_QUEUE_RECEIPT]) {
       const label = e.native_queue_state === "consumed" ? tr("Received by Codex")
         : e.native_queue_state === "queued" ? tr("Queued in Codex") : tr("Accepted into the Codex queue");
-      items.push({ id, kind: "receipt", at, label, body: e.detail, attachments: attachments(e) });
+      items.push({ id, kind: "receipt", at, label, body: e.detail, attachments: attachments(e),
+        ...(e.messaging_provider ? { messagingProvider: e.messaging_provider } : {}) });
       i++; continue;
     }
     const route = routeOf(e);
@@ -1106,6 +1108,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       const label = role !== "user" ? undefined : e.type === "UserPromptQueued" ? tr("You (queued)")
         : e.type === "QuestionAnswered" || replies ? tr("You (answer)") : undefined;
       items.push({ id, kind: role === "user" ? "user" : "agent", at: displayTime, body: role === "user" ? ownMessageText(e) : e.detail ?? "",
+        ...(role === "user" && ordinaryTurn(e) && !childEvent(e) && e.messaging_provider
+          ? { messagingProvider: e.messaging_provider } : {}),
         ...(role === "user" ? { bodyTruncated: ownMessageTruncated(e) } : {}), ...(receiptQueued && { receiptQueued }),
         echoBody: typeof e.attachment_echo === "string" ? e.attachment_echo : undefined,
         attachments: attachments(e), receipt, ...(receiptHint ? { receiptHint, terminalReceipt: true } : {}), label, replies, ...(receiptUnconfirmed ? { receiptUnconfirmed } : {}), ...(inbox ? { inbox } : {}) });
@@ -1506,6 +1510,7 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
       const key = localCopy ? `local-${request}` : typeof durableCopy?.activity_display_key === "string"
         ? durableCopy.activity_display_key : undefined;
       events[events.indexOf(native)] = { ...withReceiptFiles(native, receipt),
+        ...(receipt.messaging_provider ? { messaging_provider: receipt.messaging_provider } : {}),
         ...(key ? { activity_display_key: key } : {}) };
       if (key && input) remember?.(native, { request, input, run, conversation, receipt });
       for (const original of copies) events.splice(events.indexOf(original), 1);

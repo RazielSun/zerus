@@ -38,6 +38,20 @@ describe("ordinary Send through a Codex task queue", () => {
   const snapshot = { ...scope, codex_task_queue_states: [state], user_message_bodies: [plain, body], attachment_messages: [files] };
   const original = { id, kind: "user", body: authored, attachments: [{ request_id: request, index: 0, name: image.name }] };
 
+  it("uses one external photo receipt before and after the matching prompt and after a reload", () => {
+    const projection = createTranscriptProjection();
+    const provider = "messaging.telegram";
+    const photo = { ...receipt, ...state, detail: authored, attachments: [image], messaging_provider: provider };
+    const attachment_messages = [{ ...files, transport: "codex_queue", messaging_provider: provider }];
+    const delivered = { ...summary([photo]), user_message_bodies: [plain, body], attachment_messages };
+    expect(projection.build([], { ...summary([{ ...photo, native_queue_state: "queued" }]), attachment_messages }, []))
+      .toMatchObject([{ ...original, kind: "receipt", messagingProvider: provider }]);
+    const expected = [{ ...original, messagingProvider: provider }];
+    expect(projection.build([hook], delivered, [])).toMatchObject(expected);
+    projection.reset();
+    expect(projection.build([hook], delivered, [])).toMatchObject(expected);
+  });
+
   it.each(["zerus_outbox", "zerus_terminal_status"])("keeps the original image instead of the expanded path for %s", source => {
     const p = createTranscriptProjection();
     const row = { ...send, source };

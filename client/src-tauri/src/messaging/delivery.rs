@@ -370,7 +370,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         self.activation.check()?;
         let link = &mut self.store.links[i];
         let result = match attachments {
-            Ok(files) => self.host.deliver(&link.id, &run, &text, files, request),
+            Ok(files) => self
+                .host
+                .deliver(A::ID, &link.id, &run, &text, files, request),
             Err(error) => Err(InputFailure::Refused(error)),
         };
         if let Some(card) = card {

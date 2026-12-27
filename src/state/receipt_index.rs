@@ -1766,7 +1766,7 @@ fn read_scoped_original(path: &Path, queue_display: bool) -> std::result::Result
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| "oversized")?;
     if value["status"] == "submitted"
         && value["transport"] == "codex_queue"
-        && value["codex_outbox"] == true
+        && (value["codex_outbox"] == true || zerus_client_core::messaging::registered(string(&value, "messaging_provider")).is_some())
         && value["text"].as_str().is_some_and(|text| text.len() <= 64 * 1024)
         && value["submitted_text"].as_str().is_some_and(|text| text.len() <= 96 * 1024)
         && value["attachments"].as_array()

@@ -702,6 +702,7 @@ struct Observed {
 #[derive(Debug, PartialEq)]
 struct SentRequest {
     id: String,
+    messenger: Option<&'static str>,
     files: Vec<Value>,
 }
 
@@ -803,6 +804,9 @@ fn normalize(record: &Value, observed: Option<&Observed>) -> Value {
         for row in events.iter_mut().filter(|e| e["type"] == "UserPromptSubmit") {
             if let Some(request) = observed.requests.get(string(row, "message_id")) {
                 row["request_id"] = json!(request.id);
+                if let Some(provider) = request.messenger {
+                    row["messaging_provider"] = json!(provider);
+                }
                 row["run_id"] = record["run_id"].clone();
                 row["conversation_id"] = record["conversation_id"].clone();
                 if !request.files.is_empty() {
@@ -1008,6 +1012,7 @@ fn sent_requests(
                         && matches!(ledger.removal(record, id), Ok(None)))
                 )))
                 .then(|| (id.to_owned(), SentRequest {
+                    messenger: messenger::provider(&receipt, record),
                     id: request.to_owned(),
                     files: if receipt["status"] == "submitted" {
                         attachments::public_files(&receipt)
@@ -4356,7 +4361,7 @@ mod tests {
             ("msg_gVmstesSuU81H2vTHdmxp65tNI", "request-queued"),
             ("msg_14bb2d63e001NhfRTKy4frROM8", "request-not-a-prompt"),
         ]
-        .map(|(id, request)| (id.to_owned(), SentRequest { id: request.to_owned(), files: Vec::new() }))
+        .map(|(id, request)| (id.to_owned(), SentRequest { messenger: None, id: request.to_owned(), files: Vec::new() }))
         .into();
         let value = normalize(&status_record("ses_A"), Some(&observed));
         let named: Vec<(&str, &str, &str)> = value["events"]
@@ -4410,8 +4415,8 @@ mod tests {
         messages.push(json!({"id": "msg_notARequest000000000000000", "type": "user"}));
         let found = sent_requests(&ledger, &status_record("ses_A"), &messages, &observed.inbox);
         let expected: std::collections::HashMap<String, SentRequest> = [
-            ("msg_6kezDqwZEklnh8eFGVy3UbP6iX".to_owned(), SentRequest { id: a.to_owned(), files: Vec::new() }),
-            ("msg_gVmstesSuU81H2vTHdmxp65tNI".to_owned(), SentRequest { id: b.to_owned(), files: Vec::new() }),
+            ("msg_6kezDqwZEklnh8eFGVy3UbP6iX".to_owned(), SentRequest { messenger: None, id: a.to_owned(), files: Vec::new() }),
+            ("msg_gVmstesSuU81H2vTHdmxp65tNI".to_owned(), SentRequest { messenger: None, id: b.to_owned(), files: Vec::new() }),
         ]
         .into();
         assert_eq!(found, expected);
@@ -4481,7 +4486,7 @@ mod tests {
         let observed = observed("messages", true, opencode2("inbox_busy"));
         let found = sent_requests(&ledger, &status_record("ses_A"), &observed.page.messages, &observed.inbox);
         let expected: std::collections::HashMap<String, SentRequest> =
-            [("msg_gVmstesSuU81H2vTHdmxp65tNI".to_owned(), SentRequest { id: b.to_owned(), files: Vec::new() })].into();
+            [("msg_gVmstesSuU81H2vTHdmxp65tNI".to_owned(), SentRequest { messenger: None, id: b.to_owned(), files: Vec::new() })].into();
         assert_eq!(found, expected);
         // A message in both reads is judged by its delivered copy: an edited
         // delivered body is not attributed even though the queued copy matched.

@@ -1469,11 +1469,70 @@ pub async fn dispatch_as(
     dispatch_composer_as(state, target, action, request_id, None).await
 }
 
+fn mark_messenger(inv: &mut zerus_client_core::Invocation, provider: &str, help: &[u8]) {
+    use zerus_client_core::messaging::{registered, SOURCE_FLAG, SOURCE_MARKER};
+    let (Some(provider), Some(request)) = (registered(provider), inv.request_id.as_ref()) else {
+        return;
+    };
+    if String::from_utf8_lossy(help)
+        .lines()
+        .any(|line| line.trim() == SOURCE_MARKER)
+    {
+        inv.args.push(format!("{SOURCE_FLAG}{provider}:{request}"));
+    }
+}
+
+#[test]
+fn messaging_source_negotiates_without_changing_send_input_or_legacy_commands() {
+    use zerus_client_core::messaging::{SOURCE_MARKER, TELEGRAM};
+    let request = "fdf15d22-689b-4817-baeb-563c2667aa6d";
+    let id = "287cd54e-be9f-45db-a77f-d38923bec92b";
+    let machine = "e9c355d3-68ac-4c8f-aef0-7da19ace8eb5";
+    let target = Target {
+        computer: "peer".into(),
+        name: "codex/p/s".into(),
+        run_id: "run".into(),
+        conversation_id: "thread".into(),
+    };
+    let action = Action::Send {
+        text: "hello".into(),
+        attachments: vec![],
+        agent_id: None,
+        expected_compaction_id: None,
+    };
+    let mut inv = selected_invocation(&target, &action, request, Some(id)).unwrap();
+    zerus_client_core::worktrees::guard(&mut inv.args, machine);
+    let plain = inv.clone();
+    mark_messenger(&mut inv, TELEGRAM, b"legacy");
+    mark_messenger(&mut inv, "unknown", SOURCE_MARKER.as_bytes());
+    assert_eq!(inv.args, plain.args);
+    mark_messenger(&mut inv, TELEGRAM, SOURCE_MARKER.as_bytes());
+    assert_eq!(inv.stdin, plain.stdin);
+    assert_eq!(
+        inv.args.pop().unwrap(),
+        format!("--via-messenger=messaging.telegram:{request}")
+    );
+    assert_eq!(
+        inv.args,
+        [
+            "@peer",
+            "--expect-machine",
+            machine,
+            "send",
+            "codex/p/s",
+            "--session-id",
+            id,
+            "--json"
+        ]
+    );
+}
+
 /// External Chat pins a verified machine for the lifetime of the binding.
 /// Apply the CLI guard to the actual send, even if an SSH alias changed
 /// between a watch refresh and dispatch. Capability probes carry no input.
 pub(crate) async fn dispatch_external_message(
     state: &Actions,
+    provider: &'static str,
     target: Target,
     text: String,
     attachments: Vec<zerus_client_core::attachments::Attachment>,
@@ -1500,6 +1559,15 @@ pub(crate) async fn dispatch_external_message(
             }
             let mut guarded = inv.clone();
             zerus_client_core::worktrees::guard(&mut guarded.args, &machine);
+            // Probe before submission. A missing capability keeps the original
+            // invocation intact. Never retry a send to negotiate metadata.
+            let probe = zerus_client_core::worktrees::guard_probe(&guarded);
+            if let zerus_client_core::Exit::Code {
+                code: 0, stdout, ..
+            } = run(hgs, &probe)
+            {
+                mark_messenger(&mut guarded, provider, &stdout);
+            }
             run(hgs, &guarded)
         },
         None,

@@ -431,6 +431,8 @@ export interface ClaudeNativeInput { uuid: string; prompt_id: string }
 
 /** One Activity event as `inspect` returns it; unknown fields are kept. */
 export interface ActivityEvent {
+  /** Optional attribution from a bound native messaging receipt. */
+  messaging_provider?: string;
   seq?: number;
   /** `updates`: a Claude thinking block its terminal shows as the agent's update. */
   display?: string;

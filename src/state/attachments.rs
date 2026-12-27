@@ -43,6 +43,16 @@ fn belongs(receipt: &Value, record: &Value, agent: &str) -> bool {
                 && receipt["first_message"] == true
                 && receipt["run_id"] == record["run_id"]))
 }
+// Exact native request lookups only. The caller supplies bounded, already
+// attributed rows. Unknown outcomes never acquire a badge.
+pub(super) fn message_receipt(record: &Value, request: &str) -> Option<Value> {
+    if !session_id::canonical(request) { return None; }
+    let bytes = labels::read_file(&directory(record).join(format!("{request}.json")), 256 << 10).ok()??;
+    let original: Value = serde_json::from_slice(&bytes).ok()?;
+    if original["run_id"] != record["run_id"] || original["request_id"] != request { return None; }
+    Some(original)
+}
+
 fn directory(record: &Value) -> PathBuf {
     root().join(if record["agent"]=="opencode" || record["backend"]=="opencode" {"opencode/receipts"} else if record["agent"] == "dsh" || record["backend"] == "dsh" {
         "dsh/receipts"
@@ -266,6 +276,12 @@ fn projected_page(record:&Value,agent:&str,cursor:&str,limit:usize)->Result<(Val
                 message["run_id"] = receipt["run_id"].clone();
             }
         }
+        messenger::project(&mut message, &receipt, record);
+        if message["messaging_provider"].is_string() && receipt["transport"] == "codex_queue" {
+            // The queue projection already carries these files and their exact
+            // native identity. Do not match them a second time by prompt text.
+            message["transport"] = json!("codex_queue");
+        }
         messages.push(message);
     }
     if !gaps.is_empty() {page.metadata["state"]=json!("partial");}
@@ -344,8 +360,10 @@ pub(super) fn page_dispatch(args:&[String])->Result<i32> {
 pub(super) fn history_receipt_value(record:&Value,agent:&str,receipt:&Value)->Option<(Value,String)> {
     if !belongs(receipt,record,agent)||receipt["attachments"].as_array().is_none_or(Vec::is_empty){return None;}
     let text=message_text(receipt);
-    Some((json!({"type":"UserPromptSubmit","source":"hgs_delivery","message_id":receipt["request_id"],"agent_id":"",
-        "at":receipt.get("submitted_at").unwrap_or(&receipt["at"]),"detail":text,"submitted_text":text,"attachments":public_files(receipt)}),string(receipt,"submitted_text").to_owned()))
+    let mut row=json!({"type":"UserPromptSubmit","source":"hgs_delivery","message_id":receipt["request_id"],"agent_id":"",
+        "at":receipt.get("submitted_at").unwrap_or(&receipt["at"]),"detail":text,"submitted_text":text,"attachments":public_files(receipt)});
+    messenger::project(&mut row,receipt,record);
+    Some((row,string(receipt,"submitted_text").to_owned()))
 }
 
 /// An inherited hook names the original terminal send. Look up only that

@@ -122,6 +122,8 @@
   .act-msg header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: var(--fs-sm); }
   .act-msg header b { color: var(--z-color-accent); }
   .act-message-head { min-height: 22px; white-space: normal; }
+  .act-messenger { display: inline-block; vertical-align: -3px; margin-inline-start: 5px; }
+  .act-messenger svg { width: 15px; height: 15px; }
   .act-message-head > :is(.act-stamp, .act-receipt) { min-width: 0; display: inline-flex; align-items: center; }
   .k-user .act-message-head > :is(b, .act-time) { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
   .act-message-head > .act-receipt > svg { flex: none; }

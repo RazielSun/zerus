@@ -378,6 +378,7 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
         "conversation_id",
         "run_id",
         "codex_terminal_request_id",
+        "messaging_provider",
         "message_text",
     ] {
         if let Some(v) = row.get(field) {

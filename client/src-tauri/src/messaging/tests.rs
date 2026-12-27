@@ -33,6 +33,7 @@ struct FakeAdapter {
     download_failed: Cell<bool>,
 }
 impl Adapter for FakeAdapter {
+    const ID: &'static str = "fixture";
     const OFFSET_TTL: Option<i64> = Telegram::OFFSET_TTL;
 
     fn inbox_key(&self, link: &Binding) -> Result<inbox::Key> {
@@ -258,6 +259,7 @@ impl Sessions for FakeHost {
     }
     fn deliver(
         &self,
+        _: &'static str,
         id: &Identity,
         run: &str,
         text: &str,
@@ -1835,6 +1837,35 @@ fn legacy_automatic_export_migrates_to_existing_destinations_only() {
     assert_eq!(w.store.forum("q").unwrap().automatic_since, None);
     w.configure_forum(None, group).unwrap();
     assert_eq!(w.store.forum("other").unwrap().automatic_since, Some(99));
+}
+
+#[test]
+fn opening_a_forum_rejects_stale_keys_and_session_scoped_requests() {
+    let (temp, fixture) = fixture();
+    let host = Host {
+        pump: crate::pump::Pump::default(),
+        actions: crate::actions::Actions::new(temp.path().join("marks")),
+    };
+    let mut w = Worker::<Telegram>::new(fixture.file, host, Default::default()).unwrap();
+    w.store = fixture.store;
+    let mut dest = forum(-1_001_234_567_890, Some("p"));
+    dest.key = "current".into();
+    w.store.forums.push(dest);
+    let command = |key: &str| Command::OpenForum {
+        key: key.to_owned(),
+    };
+    let selected = w.store.links[0].id.selection.clone();
+    assert!(matches!(
+        w.handle(command("current"), Some(selected)),
+        Err(STALE)
+    ));
+    for key in ["unlinked", "-1001234567890", "https://example.invalid/"] {
+        assert!(matches!(w.handle(command(key), None), Err(STALE)));
+    }
+    assert!(serde_json::from_value::<Command>(
+        json!({"op":"open_forum","key":"current","group": -42})
+    )
+    .is_err());
 }
 
 #[test]

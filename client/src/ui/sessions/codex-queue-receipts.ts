@@ -46,6 +46,7 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
       || !validFiles(request, row.attachments) || (!row.detail && !row.attachments?.length)) return;
     const previous = receipts.get(request);
     if (previous && (!sameScope(previous, row) || previous.native_queued_message_id !== row.native_queued_message_id
+      || (previous.messaging_provider && row.messaging_provider && previous.messaging_provider !== row.messaging_provider)
       || (previous.codex_client_id && row.codex_client_id && previous.codex_client_id !== row.codex_client_id))) {
       conflicted.add(request); return;
     }
@@ -110,6 +111,7 @@ export function mergeCodexQueueReceipts(events: readonly ActivityEvent[], summar
     }
     const reply = receipt.question_replies?.length === 1 ? receipt.question_replies[0] : undefined;
     const display = { activity_display_key: `local-${request}`, attachments: receipt.attachments,
+      ...(receipt.messaging_provider ? { messaging_provider: receipt.messaging_provider } : {}),
       detail: reply ? `${reply.question}\n\n${reply.answer}` : receipt.detail,
       ...(reply ? { question_replies: [reply] } : {}) };
     const client = receipt.codex_client_id;

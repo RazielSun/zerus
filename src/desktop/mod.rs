@@ -94,6 +94,17 @@ pub(crate) mod teams;
 mod termination_outcome;
 mod transport;
 mod ui_authority;
+
+/// Reuse the installed frontend identity for optional message attribution.
+/// This observation does not authorize an input or a person-only action.
+pub(crate) fn messaging_frontend(config: &Config) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Ok(location) = Location::new(config) {
+        let scope = ui_authority::Scope::new(config, &location);
+        return matches!(ui_authority::registration::caller(&scope), Ok("installed_frontend"));
+    }
+    false
+}
 mod upgrade;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod verified_send;
