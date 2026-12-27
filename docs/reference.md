@@ -2974,9 +2974,12 @@ start at their next successful sync after a default is enabled. Earlier
 updates are skipped and final replies are unaffected.
 
 Only new text updates visible in Activity with **Detailed output**
-off are eligible. Telegram shows a localized **💭 Progress** heading and
-italic text. Tool output and attachments are excluded. Changing the view
-in Activity has no effect on delivery.
+off are eligible. Telegram shows a localized **💭 Progress** heading
+with regular text by default. Progress updates and file captions support
+bold, italics, strikethrough, web links, inline code and code blocks.
+Headings appear in bold. Code keeps its monospace style. Progress updates
+exclude tool output, attachments and link previews. Changing the view in
+Activity has no effect on delivery.
 
 #### Voice notes
 

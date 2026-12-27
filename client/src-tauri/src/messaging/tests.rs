@@ -1474,7 +1474,8 @@ fn refused_album_rechecks_each_reply_image_and_a_lost_receipt_freezes_the_whole_
 
 #[test]
 fn file_progress_survives_restart_and_long_caption_is_lossless() {
-    for caption in ["", "read this", &"🚀".repeat(900)] {
+    let long_markdown = format!("{}[report](https://example.test/report)", "a".repeat(1000));
+    for caption in ["", "read this", &"🚀".repeat(900), &long_markdown] {
         let (_temp, mut w) = fixture();
         w.host.page.replace(Some(file_page(caption)));
         w.tick().unwrap();
@@ -1489,6 +1490,9 @@ fn file_progress_survives_restart_and_long_caption_is_lossless() {
         assert_eq!(&*api.uploads.borrow(), &["item-0.txt", "item-1.txt"]);
         assert!(sent[0].1.encode_utf16().count() <= 1024);
         assert!(sent[1].1.is_empty());
+        if caption == long_markdown {
+            assert_eq!(sent[2].1, "[report](https://example.test/report)");
+        }
         let text = sent
             .iter()
             .map(|(_, text)| text.as_str())

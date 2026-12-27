@@ -163,7 +163,8 @@ fn final_activity_reply_posts_local_png_once_as_a_photo_with_caption() {
             conversation: "thread".into(),
         },
     };
-    let text = "Скриншот Zerus\n\n![Screen](shots/screen.png)\n[Preview](shots/screen.png)";
+    let text =
+        "📷 **Скриншот** `Zerus`\n\n![Screen](shots/screen.png)\n[Preview](shots/screen.png)";
     let page = Page::parse(
         &json!({"agent":"codex","cursor":1,"events":[
             {"run_id":"run","type":"Stop","seq":1,"message_text":text}
@@ -209,7 +210,12 @@ fn final_activity_reply_posts_local_png_once_as_a_photo_with_caption() {
         );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"photo\"; filename=\"screen.png\""));
-        assert!(text.contains("name=\"caption\"\r\n\r\nСкриншот Zerus\r\n"));
+        assert!(text.contains("name=\"caption\"\r\n\r\n📷 Скриншот Zerus\r\n"));
+        let entities = json!([
+            {"type":"bold","offset":3,"length":8},
+            {"type":"code","offset":12,"length":5}
+        ]);
+        assert!(text.contains(&format!("name=\"caption_entities\"\r\n\r\n{entities}\r\n")));
         assert!(!text.contains("shots/"));
         assert!(body.windows(png.len()).any(|part| part == png));
     });
@@ -670,7 +676,13 @@ fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
                 .unwrap();
             let media: Value = serde_json::from_str(data).unwrap();
             assert_eq!(media[0]["caption"], "👤 You via Zerus\nPhotos");
-            assert_eq!(media[0]["caption_entities"][0]["type"], "bold");
+            assert_eq!(
+                media[0]["caption_entities"],
+                json!([
+                    {"type":"bold","offset":3,"length":13},
+                    {"type":"text_link","offset":17,"length":6,"url":"https://example.test/photos"}
+                ])
+            );
             assert!(media[1]["caption"].is_null());
             for i in [0, 1] {
                 assert_eq!(
@@ -695,7 +707,7 @@ fn album_is_one_multipart_with_one_heading_in_the_right_topic() {
                 },
                 &files,
                 Part {
-                    text: "👤 You via Zerus\nPhotos",
+                    text: "👤 You via Zerus\n[Photos](https://example.test/photos)",
                     heading: true,
                     update: false
                 }

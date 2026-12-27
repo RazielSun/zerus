@@ -1,8 +1,8 @@
 //! Telegram file IDs are opaque and safe to queue. Download URLs include
 //! the bot credential and must never cross the provider boundary.
 use super::{
-    heading_entities, post_with_fallback, Address, Attachment, Part, PostFailure, RemoteFile,
-    Result, Telegram,
+    format, post_with_fallback, Address, Attachment, Part, PostFailure, RemoteFile, Result,
+    Telegram,
 };
 use serde_json::{json, Value};
 use zerus_client_core::attachments::{cache_name, sniff, MAX_ATTACHMENT_BYTES};
@@ -121,6 +121,7 @@ impl Telegram {
         if !(2..=ALBUM_LIMIT).contains(&files.len()) {
             return Err(PostFailure::Rejected(REJECTED, 60));
         }
+        let caption = format::render(caption);
         let converted: Vec<_> = files.iter().map(photo_copy).collect();
         let photos: Vec<_> = files
             .iter()
@@ -139,8 +140,8 @@ impl Telegram {
                 let mut item = json!({"type":kind,"media":format!("attach://{field}")});
                 if i == 0 && !caption.text.is_empty() {
                     item["caption"] = json!(caption.text);
-                    if let Some(entities) = heading_entities(caption) {
-                        item["caption_entities"] = entities;
+                    if !caption.entities.is_empty() {
+                        item["caption_entities"] = json!(caption.entities);
                     }
                 }
                 media.push(item);
@@ -268,16 +269,17 @@ fn multipart(
     file: &Attachment,
     caption: Part<'_>,
 ) -> Vec<u8> {
+    let caption = format::render(caption);
     let mut body = Vec::with_capacity(file.bytes.len() + caption.text.len() + 1024);
     address_parts(&mut body, boundary, chat);
     if !caption.text.is_empty() {
-        text_part(&mut body, boundary, "caption", caption.text);
-        if let Some(entities) = heading_entities(caption) {
+        text_part(&mut body, boundary, "caption", &caption.text);
+        if !caption.entities.is_empty() {
             text_part(
                 &mut body,
                 boundary,
                 "caption_entities",
-                &entities.to_string(),
+                &json!(caption.entities).to_string(),
             );
         }
     }

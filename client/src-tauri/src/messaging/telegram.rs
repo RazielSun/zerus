@@ -2,6 +2,7 @@
 //! a transport error: HTTP diagnostics can contain the token in the URL.
 mod access;
 mod cards;
+mod format;
 mod media;
 mod profile;
 #[cfg(test)]
@@ -473,17 +474,6 @@ fn markdown(text: &str) -> bool {
         })
 }
 
-fn heading_entities(part: Part<'_>) -> Option<Value> {
-    if !part.heading {
-        return None;
-    }
-    let first = part.text.lines().next()?;
-    let label = first.strip_prefix("👤 ")?;
-    Some(
-        json!([{"type":"bold", "offset":"👤 ".encode_utf16().count(), "length":label.encode_utf16().count()}]),
-    )
-}
-
 fn send_text(
     chat: Address,
     part: Part<'_>,
@@ -504,31 +494,29 @@ fn send_text(
                 address(chat, json!({"rich_message":{"markdown":markdown}})),
             )
         } else {
-            let plain = prefix(text, 4096);
+            let mut plain = prefix(text, 4096);
+            if part.update && plain.len() < text.len() {
+                let fit = format::fit(text, 4096);
+                if !fit.trim().is_empty() {
+                    plain = fit;
+                }
+            }
             consumed = plain.len();
+            let part = Part {
+                text: plain,
+                ..part
+            };
+            let formatted = if part.update {
+                format::render(part)
+            } else {
+                format::plain(part)
+            };
             let mut body = address(
                 chat,
-                json!({"text":plain, "link_preview_options":{"is_disabled":true}}),
+                json!({"text":formatted.text, "link_preview_options":{"is_disabled":true}}),
             );
-            if part.update {
-                // Use explicit UTF-16 ranges for literal progress text. It
-                // cannot introduce rich attachments or link previews.
-                let mut entities = Vec::new();
-                let mut offset = 0;
-                if part.heading {
-                    if let Some((title, _)) = plain.split_once('\n') {
-                        let length = title.encode_utf16().count();
-                        entities.push(json!({"type":"bold", "offset":0, "length":length}));
-                        offset = length + 1;
-                    }
-                }
-                let length = plain.encode_utf16().count() - offset;
-                if length > 0 {
-                    entities.push(json!({"type":"italic", "offset":offset, "length":length}));
-                }
-                body["entities"] = Value::Array(entities);
-            } else if let Some(entities) = heading_entities(part) {
-                body["entities"] = entities;
+            if !formatted.entities.is_empty() {
+                body["entities"] = json!(formatted.entities);
             }
             request("sendMessage", body)
         }
@@ -629,7 +617,7 @@ impl Adapter for Telegram {
     }
 
     fn caption<'a>(&self, text: &'a str) -> &'a str {
-        prefix(text, 1024)
+        format::fit(text, 1024)
     }
 
     fn album_limit(file: &Attachment) -> usize {
@@ -1016,7 +1004,26 @@ mod tests {
     }
 
     #[test]
-    fn progress_uses_literal_text_and_utf16_entities_even_across_parts() {
+    fn plain_progress_only_styles_the_heading() {
+        let part = Part {
+            text: "💭 Progress\nChecking the result",
+            heading: true,
+            update: true,
+        };
+        let sent = send_text(Address::Group(-9), part, |method, body| {
+            assert_eq!(method, "sendMessage");
+            assert_eq!(body["text"], part.text);
+            assert_eq!(
+                body["entities"],
+                json!([{"type":"bold","offset":0,"length":11}])
+            );
+            Ok(json!({"chat":{"id":-9},"message_id":123}))
+        });
+        assert_eq!(sent.ok(), Some(part.text.len()));
+    }
+
+    #[test]
+    fn progress_formats_markdown_in_utf16_without_previews_even_across_parts() {
         let title = "💭 Ход работы";
         let detail = "Проверяю 🛠 **пример**";
         let text = format!("{title}\n{detail}");
@@ -1029,7 +1036,8 @@ mod tests {
             };
             let result = send_text(Address::Group(-9), part, |method, body| {
                 assert_eq!(method, "sendMessage");
-                assert_eq!(body["text"], text);
+                let rendered = text.replace("**", "");
+                assert_eq!(body["text"], rendered);
                 assert_eq!(body["link_preview_options"]["is_disabled"], true);
                 let mut expected = Vec::new();
                 let mut offset = 0;
@@ -1038,9 +1046,8 @@ mod tests {
                     expected.push(json!({"type":"bold","offset":0,"length":len}));
                     offset = len + 1;
                 }
-                expected.push(
-                    json!({"type":"italic","offset":offset,"length":detail.encode_utf16().count()}),
-                );
+                offset += "Проверяю 🛠 ".encode_utf16().count();
+                expected.push(json!({"type":"bold","offset":offset,"length":6}));
                 assert_eq!(body["entities"], json!(expected));
                 Ok(json!({"chat":{"id":-9},"message_id":123}))
             });
