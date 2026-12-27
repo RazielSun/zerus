@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, mapArray, Match, onCleanup, onM
 import { Portal } from "solid-js/web";
 import { availableMessengers } from "../../extensions/messaging";
 import { tr } from "../../i18n";
-import { createChatView, setChatTarget, showProgressOnOpen, type ChatTarget } from "../../store/externalChat";
+import { chatError, createChatView, setChatTarget, showProgressOnOpen, type ChatTarget } from "../../store/externalChat";
 import { Dropdown } from "../lib/Dropdown";
 import { AccessButton } from "./ChatAccess";
 import { Icon } from "../lib/icons";
@@ -145,6 +145,9 @@ export default function ExternalChatDialog(props: ChatTarget) {
               : tr("Disconnect this session and have the bot leave the group? Chat history will be kept.")}</p>
           </Show>
           <Show when={view()?.account && !view()?.binding && !inactive() && !view()?.problem}>
+            <Show when={!view()?.pending && !problem() && view()?.export_notice}>
+              {notice => <div class="dlg-error" role="alert">{chatError(provider, notice())}</div>}
+            </Show>
             <p class="dlg-detail">{tr("Everyone in the group can read new messages and agent replies and see attached files. You and trusted accounts can message the agent. Photos and files can include a caption. Limit of 10 MiB per file.")}</p>
           </Show>
           <Show when={(!inactive() || view()?.binding) && problem()}>{issue => <div class="dlg-error" role="alert">{issue()}</div>}</Show>

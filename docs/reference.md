@@ -2849,7 +2849,10 @@ resume, fresh listings and reconnects do not enroll existing sessions.
 For up to two minutes after placement, Zerus can retry temporary failures
 while checking the group and reading the new session. It rechecks the
 session and project before creating a topic. It never automatically repeats
-a topic creation request with an uncertain result.
+a topic creation request with an uncertain result. If automatic export fails,
+**External Chat** can show the last warning for that session while still
+offering a manual connection.
+
 For an existing session or one created elsewhere, open **External Chat**.
 The **Connect to** button names the destination group. The bot uses a
 topic for this session and shares only new messages. Check Telegram
