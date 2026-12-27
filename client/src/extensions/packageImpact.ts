@@ -2,7 +2,7 @@ import { catalogPackageFor } from "./extensionCatalog";
 import { matchesPackage, packageReference, type ProfilePackage } from "./profilePackages";
 import type { ExtensionProfile } from "./profiles";
 import type { CatalogFile, CatalogFileEntry } from "./catalogFile";
-import type { InstalledPackage, PackageChange, PackagePreview, PackageSnapshot } from "./packages";
+import { isBoardSlot, type InstalledPackage, type PackageChange, type PackagePreview, type PackageSnapshot } from "./packages";
 import example from "./examples/catalogs/kiln.json";
 
 export type PackageOrigin = "bundled" | "kit" | "example" | "release" | "catalog" | "signed" | "https" | "test"
@@ -72,6 +72,8 @@ export function packageImpact(item: PackagePreview, step: PackageStep, snapshot:
   // apply different rules, so never call their results identical.
   const others = snapshot?.packages.filter(p => p.enabled && !p.incompatible && p.manifest.id !== id) ?? [];
   const shared = contributes.flatMap(part => {
+    // Board providers share a navigation entry, but each owns separate records.
+    if (isBoardSlot(part.slot)) return [];
     const ids = others.filter(p => p.manifest.contributes.some(c =>
       c.slot === part.slot && c.query === part.query && c.scope === part.scope)).map(p => p.manifest.id);
     return ids.length ? [{ part, ids }] : [];

@@ -2,8 +2,8 @@
 
 Open **Settings → Extensions** to manage this computer's providers,
 optional features and installed packages. Browse the offline **Catalog**
-to add views. A package selects supported metrics, filters, side panel cards or
-team phase summaries. Zerus owns the data and operations. Catalog packages contain data only.
+to add views. A package selects supported metrics, filters, side panel cards,
+team phase summaries or a [task board with a session tab](extension-boards.md). Zerus owns the data and operations. Catalog packages contain data only.
 Use [Executable metrics](executable-extensions.md#use-the-desktop-manager)
 for separately reviewed local WebAssembly files. The two stores have
 separate grants, limits and revisions.

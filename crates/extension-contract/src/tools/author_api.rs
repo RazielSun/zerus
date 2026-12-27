@@ -14,7 +14,14 @@ const VERSION: u32 = 1;
 fn sdk() -> Value {
     json!({
         "apiVersion":1,"offline":true,"writesFiles":false,
-        "starters":["overview","background","inspector","teams"],"defaultStarter":"overview",
+        "starters":["overview","background","inspector","teams","board"],"defaultStarter":"overview",
+        "board":{
+            "describe":["hgs","extension","board","--describe"],
+            "check":["hgs","extension","board","--check","FILE"],
+            "args":["hgs","extension","board","FILE"],"stdin":"-",
+            "offline":false,"writes":true,
+            "scope":"Separate local command. Review the request before use. It can change a provider's board. Render permissions grant no command access."
+        },
         "teamPlan":{"api":"teams.plan/1","describe":["hgs","extension","plan","--describe"],"writes":false},
         "teamProposal":{"api":"teams.proposal/1","describe":["hgs","extension","propose","--describe"],"writes":false,"requiresReview":true},
         "executableMetrics":{
@@ -75,6 +82,14 @@ fn query_usage(query: &str) -> Result<(&'static str, &'static str)> {
         "teams.progress/1" => (
             "selectedTeamPhase",
             "Counts accepted, remaining and cancelled tasks and checks in the selected phase's complete live snapshot. Excludes pipeline stages. Requires Agent Teams preview.",
+        ),
+        "board.tasks/1" => (
+            "localProviderBoard",
+            "Zerus lets you manually create and review tasks on this provider's local board, separately from native Tasks. The package cannot read records or session data.",
+        ),
+        "board.assigned/1" => (
+            "linkedConversation",
+            "Zerus shows this provider's local board tasks explicitly linked to the exact machine and conversation. An assignee match alone never qualifies. The package cannot read records or session data.",
         ),
         "session.progress/1" => (
             "selectedSession",
@@ -138,6 +153,7 @@ pub(super) fn describe() -> Result<Value> {
         "id":first["id"],"version":"1.1.0",
         "contributes":[first["contributes"][0],{"id":"outcomes","query":"activity.groups/1","rules":rules}]
     });
+    let board = super::compose::draft(&super::init("ember.board".as_ref(), "board".as_ref())?);
     Ok(json!({
         "apiVersion":VERSION, "manifestSchema":1, "extensions":1,
         "queries":queries, "limits":limits,
@@ -154,7 +170,7 @@ pub(super) fn describe() -> Result<Value> {
                 "denominator":["PostToolUse","PostToolUseFailure"],"empty":null,
                 "groups":"Exactly two single-kind groups, one per outcome."}
         },
-        "examples":{"first":first,"update":update},
+        "examples":{"first":first,"update":update,"board":board},
         "workflow":{
             "start":["compose DRAFT","review NEW","check NEW"],
             "update":["draft OLD","compose DRAFT","review OLD NEW","check NEW"],

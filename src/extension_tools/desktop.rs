@@ -21,7 +21,10 @@ fn missing() -> Value {
     )
 }
 
-fn unknown() -> Value {
+fn unknown(request: &Value) -> Value {
+    if request["action"] == "board" {
+        return issue("unknown","The desktop did not confirm the board result. Never replay a write. Read receipt by requestId and compare task history.");
+    }
     issue(
         "unknown",
         "The desktop did not confirm the result. Inspect installed packages before any retry.",
@@ -152,6 +155,9 @@ fn request(args: &[OsString]) -> Result<Value> {
 // A zero exit or a valid list from an older writer is insufficient.
 // Check the requested postcondition before telling an agent it succeeded.
 fn confirms(request: &Value, reply: &Value) -> bool {
+    if request["action"] == "board" {
+        return super::board::confirms(request, reply);
+    }
     let (Some(revision), Some(rows)) = (reply["revision"].as_u64(), reply["packages"].as_array())
     else {
         return false;
@@ -264,29 +270,34 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
     let (code, stdout) = match run_isolated_limited(&program, &call, &env, 64 * 1024) {
         Ok(Exit::Code { code, stdout, .. }) => (code, stdout),
         Ok(Exit::StartFailed(_)) => return Err(missing()),
-        _ => return Err(unknown()),
+        _ => return Err(unknown(&value)),
     };
-    let reply: Value = serde_json::from_slice(&stdout).map_err(|_| unknown())?;
+    let reply: Value = serde_json::from_slice(&stdout).map_err(|_| unknown(&value))?;
     if reply["apiVersion"] != 1 {
-        return Err(unknown());
+        return Err(unknown(&value));
     }
     match (code, reply["error"].as_str()) {
         (0, None) if confirms(&value, &reply) => Ok(reply),
         (1, Some(error)) => {
             let hint = match error {
+                "stale" if value["action"] == "board" => "Re-read installed and board list. Review both revisions and the active digest.",
+                "conflict" if value["action"] == "board" => "Check request receipt, task ID, current status and exact session binding.",
+                "permissions" if value["action"] == "board" => "Check the enabled package and its current board and tab grants.",
+                "invalid" if value["action"] == "board" => "Check action, pins and required fields with hgs extension board --describe.",
                 "stale" => "Run installed and review the current revision, version and digest.",
                 "publisher" => "Check the trusted publisher key and signed edition. Never replace a different publisher.",
                 "blocked" => "This exact copy is blocked by a safety decision. Read incidents status and choose a different release.",
                 "withdrawn" => "This copy was withdrawn. Choose a safe update or review the notice in Zerus.",
                 "sequence" | "version" => "Use a newer package version and, for signed updates, a newer edition.",
                 "expired" => "Request a current signed edition.",
+                "storage" if value["action"]=="board"=>"Check the local board store. Never retry an uncertain write. Look up receipt by requestId.",
                 "storage" => "Read installed again. Check profile storage before any retry.",
                 "invalid" | "incompatible" | "limit" | "permissions" => "Review the selected manifest, digest and APIs with this desktop.",
-                _ => return Err(unknown()),
+                _ => return Err(unknown(&value)),
             };
             Err(issue(error, hint))
         }
-        _ => Err(unknown()),
+        _ => Err(unknown(&value)),
     }
 }
 

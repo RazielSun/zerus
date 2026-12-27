@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 mod author_sdk;
+mod board;
 mod delivery;
 mod desktop;
 mod executable;
@@ -26,7 +27,9 @@ mod input;
 mod schema;
 
 const HELP: &str = "hgs guide extension                                  author workflow for agents
-hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams)
+hgs extension create ID [starter]                    write a starter (overview, background, inspector, teams, board)
+hgs extension board --describe                       local task board operations, event pages and receipts
+hgs extension board [--check] FILE                  validate offline or send a local board request
 hgs extension plan FILE --next-node N                preview a portable Teams phase draft
 hgs extension propose --describe                     preview a Teams decision against pinned evidence
 hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
@@ -40,7 +43,7 @@ hgs extension compose DRAFT                          derive a complete manifest 
 hgs extension draft FILE                             edit a validated manifest as a draft
 hgs extension review [OLD] NEW                       preview, compare and prepare a handoff
 hgs extension template                               write the Markdown submission form
-hgs extension init ID overview|background|inspector|teams   write a starter manifest
+hgs extension init ID overview|background|inspector|teams|board   write a starter manifest
 hgs extension schema [--draft]                       write a manifest or draft JSON Schema
 hgs extension preview FILE                           preview on synthetic sessions
 hgs extension diff OLD NEW                           review an update and its grants
@@ -97,6 +100,9 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
     if cmd == "fleet" {
         return fleet::run(rest);
     }
+    if cmd == "board" {
+        return board::run(rest);
+    }
     if cmd == "plan" {
         return plan::run(rest);
     }
@@ -133,6 +139,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         args.first().and_then(|cmd| cmd.to_str()),
         Some(
             "digest"
+                | "board"
                 | "plan"
                 | "propose"
                 | "run"

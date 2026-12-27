@@ -148,7 +148,8 @@ it("describes every schema permission in plain text and keeps raw tokens in the 
     "Count sessions needing attention", "Count active sessions", "Count all sessions",
     "Count sessions without current data", "Show background sessions", "Show plan progress",
     "Show subagent activity", "Show Activity breakdown", "Show Activity groups",
-    "Show progress for the selected team phase",
+    "Show progress for the selected team phase", "Show a local task board",
+    "Show board tasks linked to this conversation",
   ]);
   expect([...host.querySelectorAll(".pp-details code:not(.pp-digest)")].map(c => c.textContent)).toEqual(PROFILE_PACKAGE_PERMISSIONS);
   expect(host.querySelectorAll("details[open]")).toHaveLength(0);

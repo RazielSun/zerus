@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import phase from "../../../crates/extension-contract/examples/phase-progress.json";
+import board from "../../../crates/extension-contract/examples/board.json";
 import activity from "./examples/activity.json";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
@@ -19,6 +20,7 @@ const previews: PackagePreview[] = [
   { manifest: activity as PackageManifest, digest: "99c037eff0e482b4fd30b7a2530629c0c63417e713fa14ba079b9eefc63afd0c" },
   { manifest: groups as PackageManifest, digest: "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6" },
   { manifest: phase as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" },
+  { manifest: board as PackageManifest, digest: "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c" },
 ];
 const first = previews[0];
 const ref = packageReference(first);

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import outcomes from "../../../crates/extension-contract/examples/tool-outcomes.json";
+import board from "../../../crates/extension-contract/examples/board.json";
 import sample from "./examples/inspector.json";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
@@ -30,7 +31,17 @@ const phases: SlotContract = {
     { query: "teams.progress/1", since: 0, permission: "teams.progress.render/1" },
   ],
 };
-const contracts = [overview, views, inspector, phases];
+const page: SlotContract = {
+  slot: "workspace.page/1", minor: 0, queries: [
+    { query: "board.tasks/1", since: 0, permission: "board.tasks.render/1" },
+  ],
+};
+const tab: SlotContract = {
+  slot: "session.tab/1", minor: 0, queries: [
+    { query: "board.assigned/1", since: 0, permission: "board.assigned.render/1" },
+  ],
+};
+const contracts = [overview, views, inspector, phases, page, tab];
 function setup() {
   const invoke = vi.fn().mockResolvedValue(contracts);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
@@ -51,6 +62,9 @@ it("reads the host contracts only on demand without imposing the current host's 
 });
 
 it("uses the highest contributed query minimum and explicit floor independently per slot", () => {
+  const pinned = { ...board, requires: { ...board.requires, minimum: [{ slot: tab.slot, minor: 1 }] } } as PackageManifest;
+  expect(requiredMinor(pinned, page)).toBe(0);
+  expect(requiredMinor(pinned, tab)).toBe(1);
   expect(requiredMinor(sample as PackageManifest, inspector)).toBe(0);
   expect(requiredMinor(activity as PackageManifest, inspector)).toBe(1);
   expect(requiredMinor(grouped as PackageManifest, inspector)).toBe(2);
@@ -84,6 +98,8 @@ it("rejects malformed, ambiguous or unknown contracts as a whole without retry o
   const invoke = setup();
   const row = inspector.queries[0];
   for (const bad of [null, [], {}, Array(17).fill(overview), [overview, overview], [null], [[]],
+    [{ ...page, queries: tab.queries }], [{ ...tab, queries: page.queries }],
+    [{ ...tab, queries: [{ ...tab.queries[0], permission: page.queries[0].permission }] }],
     [overview, { ...views, url: "hidden" }], [{ ...views, slot: "sessions.view/2" }],
     [{ ...views, queries: [] }], [{ ...inspector, queries: [row, row] }], [{ ...views, queries: Array(33).fill(row) }],
     ...[-1, "1", null, 1.5, 65536].map(minor => [{ ...inspector, minor }]),

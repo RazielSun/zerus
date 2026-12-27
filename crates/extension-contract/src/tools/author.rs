@@ -17,7 +17,7 @@ const USAGE: &str = "describe\n\
                      compose DRAFT\n\
                      draft FILE\n\
                      review [OLD] NEW\n\
-                     init ID overview|background|inspector|teams\n\
+                     init ID overview|background|inspector|teams|board\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
@@ -259,6 +259,10 @@ fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
         Some("teams") => json!([
             {"id":"progress","slot":"teams.phase/1","query":"teams.progress/1","scope":"selection"}
         ]),
+        Some("board") => json!([
+            {"id":"tasks","slot":"workspace.page/1","query":"board.tasks/1","scope":"selection"},
+            {"id":"assigned","slot":"session.tab/1","query":"board.assigned/1","scope":"selection"}
+        ]),
         Some("inspector") => json!([
             {"id":"tools","slot":"session.inspector/1","query":"activity.groups/1","scope":"selection",
              "rules":{"display":"bars","groups":[
@@ -332,6 +336,8 @@ fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'sta
             "Phase progress",
             json!({"accepted":3,"remaining":2,"cancelled":1}),
         ),
+        "board.tasks/1" => ("Local task board", json!({"tasks":4})),
+        "board.assigned/1" => ("Linked board tasks", json!({"matching":2})),
         "session.progress/1" => (
             "Plan progress",
             json!({"done":3,"working":1,"pending":2,"total":6,"partial":false}),

@@ -14,6 +14,7 @@ SAMPLES = CRATE.parents[1] / "client/src/extensions/examples"
 FLEET = SAMPLES / "fleet-review.json"
 REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\private\share\qa.json")
 FINGERPRINTS = {
+    CRATE / "examples/board.json": "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c",
     CRATE / "examples/phase-progress.json": "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224",
     CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
@@ -99,13 +100,14 @@ class CheckPackage(unittest.TestCase):
 
     def test_contracts_match_the_author_table(self):
         contracts = self.report(check("--contracts", data=b"ignored"))
-        self.assertEqual(len(contracts), 4)
+        self.assertEqual(len(contracts), 6)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
             "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3, "teams.phase/1": 0,
+            "workspace.page/1": 0, "session.tab/1": 0,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 12)
         introduced = {"activity.breakdown/1": 1, "activity.groups/1": 2}
         for entry in contracts:
             self.assertEqual(set(entry), {"slot", "minor", "queries"})
@@ -258,9 +260,10 @@ class AuthorPackage(unittest.TestCase):
         return self.report(author("init", "example.qa", template))
 
     def test_templates_match_validator_and_render_synthetic_examples(self):
-        slots = {"overview": "overview.metric/1", "background": "sessions.view/1",
-                 "inspector": "session.inspector/1", "teams": "teams.phase/1"}
-        for template, slot in slots.items():
+        slots = {"overview": ["overview.metric/1"], "background": ["sessions.view/1"],
+                 "inspector": ["session.inspector/1"], "teams": ["teams.phase/1"],
+                 "board": ["workspace.page/1", "session.tab/1"]}
+        for template, expected in slots.items():
             with self.subTest(template=template):
                 manifest = self.init(template)
                 self.assertEqual((manifest["id"], manifest["version"]), ("example.qa", "1.0.0"))
@@ -274,7 +277,7 @@ class AuthorPackage(unittest.TestCase):
                 self.assertTrue(preview["compatible"])
                 self.assertEqual(preview["limits"]["manifestBytes"], 65536)
                 self.assertEqual(preview["limits"]["contributions"], 4)
-                self.assertEqual([row["slot"] for row in preview["requirements"]], [slot])
+                self.assertEqual([row["slot"] for row in preview["requirements"]], expected)
                 self.assertEqual([c["query"] for c in preview["contributions"]],
                                  [c["query"] for c in manifest["contributes"]])
                 for item in preview["contributions"]:

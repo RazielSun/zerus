@@ -7,6 +7,7 @@ import { activityKinds } from "./activityRules";
 import sample from "./examples/fleet-review.json";
 import background from "./examples/background.json";
 import inspector from "./examples/inspector.json";
+import board from "../../../crates/extension-contract/examples/board.json";
 import {
   createPackages, isSlotMismatch, MAX_PACKAGE_BYTES, validPublisherKey,
   type CatalogProof, type PackageManifest, type PackagePort, type PackageSnapshot,
@@ -41,6 +42,28 @@ function setup(view?: Window) {
   }
   return { port, store, mount, notify: () => notify(), off };
 }
+
+it("accepts host-rendered board surfaces and rejects crossed grants, bindings and commands", async () => {
+  const { port, store } = setup();
+  const inspect = (manifest: unknown) => {
+    port.preview.mockResolvedValueOnce({ ...preview, manifest: manifest as PackageManifest });
+    return store.preview(JSON.stringify(manifest));
+  };
+  await expect(inspect(board)).resolves.toEqual({ ...preview, manifest: board });
+  const [page, tab] = board.contributes;
+  for (const [index, part] of board.contributes.entries()) {
+    const single = { ...board, contributes: [part], permissions: [board.permissions[index]],
+      requires: { extensions: 1, features: [part.slot, part.query] } };
+    await expect(inspect(single)).resolves.toEqual({ ...preview, manifest: single });
+    await expect(inspect({ ...single, permissions: ["tasks.read/1"] })).rejects.toBe("storage");
+  }
+  for (const patch of [{ slot: page.slot }, { query: page.query }, { command: "accept" }, { machine: "here" },
+    { conversation: "elsewhere" }, { scope: "all" }, { rules: null }]) {
+    await expect(inspect({ ...board, contributes: [page, { ...tab, ...patch }] })).rejects.toBe("storage");
+  }
+  expect(port.list).not.toHaveBeenCalled();
+  expect(port.change).not.toHaveBeenCalled();
+});
 
 it("preserves absent requirements and validates ordered per-slot minimums without deciding compatibility", async () => {
   const { port, store } = setup();
@@ -108,6 +131,8 @@ it("keeps downgrade notices inert and validates each against its own current or 
     { rollbackIncompatible: null }, { rollbackIncompatible: mismatch }, { rollbackIncompatible: incompatible },
     { rollbackIncompatible: { ...rollbackIncompatible, wasEnabled: false } },
     { previous: { ...previous, incompatible } }, { previous: { ...previous, rollbackIncompatible } },
+    { boardAttached: "true" }, { board_key: "private" }, { boardKey: "private" },
+    { previous: { ...previous, boardAttached: true } },
     ...[0, 1.5, 65536, "3"].map(required => ({ incompatible: { ...incompatible, required } })),
     ...[-1, 1, 2, null].map(supported => ({ incompatible: { ...incompatible, supported } })),
   ]) {

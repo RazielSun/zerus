@@ -2,7 +2,8 @@ import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { sessionFileExternal } from "../../../bridge";
 import type { CatalogPackage } from "../../../extensions/extensionCatalog";
 import { matchesExample, reviewListing, type PackageOrigin, type packageImpact } from "../../../extensions/packageImpact";
-import { inspectorLabel, metricLabel, type PackageContribution, type PackagePreview } from "../../../extensions/packages";
+import type { PackagePreview } from "../../../extensions/packages";
+import { packageFeature, packageSlotName } from "./PackageCompatibility";
 import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import "../../styles/package-impact.css";
@@ -23,15 +24,6 @@ const origins: Record<PackageOrigin, () => string> = {
   installed: () => tr("Installed on this computer"),
   rollback: () => tr("Local rollback copy"),
 };
-
-function label(part: PackageContribution) {
-  switch (part.slot) {
-    case "overview.metric/1": return metricLabel(part.query);
-    case "session.inspector/1": return inspectorLabel(part.query);
-    case "sessions.view/1": return tr("Background sessions");
-    case "teams.phase/1": return tr("Phase progress");
-  }
-}
 
 // Listing fields are text. A publisher cannot add links or trigger an opener.
 export function ListingDetails(props: { metadata: NonNullable<CatalogPackage["official"]> }) {
@@ -89,8 +81,8 @@ export function PackagePreviewPanel(props: { item: PackagePreview }) {
     <For each={props.item.manifest.contributes}>{part =>
       <div>
         <span>{part.slot === "overview.metric/1" ? tr("Overview") :
-          part.slot === "sessions.view/1" ? tr("Sessions") : part.slot === "teams.phase/1" ? tr("Team phases") : tr("Session side panel")}</span>
-        <strong>{label(part)}</strong>
+          part.slot === "sessions.view/1" ? tr("Sessions") : packageSlotName(part.slot)}</span>
+        <strong>{packageFeature(part.slot, part.query)}</strong>
       </div>
     }</For>
   </section>;
@@ -123,7 +115,7 @@ export function ImpactDetails(props: { impact: Impact }) {
         <strong>{tr("Also supplied by enabled packages")}</strong>
         <ul><For each={props.impact.shared}>{row =>
           <li>
-            <span>{label(row.part)}</span>
+            <span>{packageFeature(row.part.slot, row.part.query)}</span>
             <bdi dir="ltr">{row.ids.join(", ")}</bdi>
           </li>
         }</For></ul>

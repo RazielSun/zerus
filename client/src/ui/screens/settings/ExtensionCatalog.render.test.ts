@@ -456,20 +456,25 @@ it("inspects supported extension APIs locally on demand and retries a failed rea
       { query: "activity.groups/1", since: 2, permission: "activity.groups.render/1" },
       { query: "activity.breakdown/1", since: 1, permission: "activity.breakdown.render/1" },
     ] },
+    { slot: "workspace.page/1", minor: 0,
+      queries: [{ query: "board.tasks/1", since: 0, permission: "board.tasks.render/1" }] },
+    { slot: "session.tab/1", minor: 0,
+      queries: [{ query: "board.assigned/1", since: 0, permission: "board.assigned.render/1" }] },
   ]);
   click(details, "Retry");
-  await vi.waitFor(() => expect(details.querySelectorAll(".pc-slot")).toHaveLength(3));
+  await vi.waitFor(() => expect(details.querySelectorAll(".pc-slot")).toHaveLength(5));
   expect(details.textContent).toContain("Count sessions across all computers in this window.");
   expect([...details.querySelectorAll(".pc-slot")].map(slot => slot.getAttribute("aria-label"))).toEqual([
-    "Overview metrics", "Session views", "Session side panel",
+    "Overview metrics", "Session views", "Session side panel", "Workspace pages", "Session tabs",
   ]);
   expect([...details.querySelectorAll(".pc-version")].map(badge => badge.getAttribute("title"))).toEqual([
-    "Available here 1.0", "Available here 1.0", "Available here 1.3",
+    "Available here 1.0", "Available here 1.0", "Available here 1.3", "Available here 1.0", "Available here 1.0",
   ]);
   expect(details.querySelector("[role=alert]")).toBeNull();
   expect([...details.querySelectorAll("li")].map(el => [...el.children].map(c => c.textContent))).toEqual([
     ["All sessions", "since 1.0"], ["Background sessions", "since 1.0"],
     ["Activity groups", "since 1.2"], ["Tool failure rate", "since 1.3"], ["Activity breakdown", "since 1.1"],
+    ["Local task board", "since 1.0"], ["Linked board tasks", "since 1.0"],
   ]);
   expect(details.textContent).not.toContain("/1");
   const technical = details.querySelector<HTMLDetailsElement>("details")!;

@@ -135,8 +135,17 @@ impl Snapshot {
             policy.validate()?;
         }
         let mut ids = BTreeSet::new();
+        let mut boards = BTreeSet::new();
         for package in &self.packages {
             package.check_advisories()?;
+            if package
+                .board_key
+                .as_deref()
+                .is_some_and(|id| !super::board::uuid(id) || !boards.insert(id))
+                || (super::board::contributed(&package.manifest) && package.board_key.is_none())
+            {
+                return Err(Error::Storage);
+            }
             if package
                 .publisher_sequence
                 .is_some_and(|n| n == 0 || package.publisher_key.is_none())
@@ -431,6 +440,23 @@ impl Packages {
         Ok((lock, snapshot, head))
     }
 
+    // Keep the installation locked through admission and the one SQLite
+    // transaction, including reads. A disable/remove cannot race the request.
+    pub(super) fn board(&self, text: &str) -> Result<serde_json::Value> {
+        let request =
+            zerus_extension_contract::board::Request::parse(text).map_err(|_| Error::Invalid)?;
+        if self.path.file_name() != Some(std::ffi::OsStr::new("extension-packages-v1.json")) {
+            return Err(Error::Permissions);
+        }
+        let _access = self.access.lock().map_err(|_| Error::Storage)?;
+        let (_lock, snapshot, _) = self.open()?;
+        super::board::execute(
+            &request,
+            self.path.parent().ok_or(Error::Storage)?,
+            &snapshot,
+        )
+    }
+
     pub(super) fn read(&self) -> Result<Snapshot> {
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         self.open().map(|(_, snapshot, _)| snapshot)
@@ -471,6 +497,11 @@ impl Packages {
     ) -> Result<Snapshot> {
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         let (lock, mut snapshot, before) = self.open()?;
+        let existing: BTreeSet<_> = snapshot
+            .packages
+            .iter()
+            .filter_map(|p| p.board_key.clone())
+            .collect();
         apply(&mut snapshot)?;
         let bytes = snapshot.encode()?;
         let after = Head::new(snapshot.revision, &bytes);
@@ -480,6 +511,14 @@ impl Packages {
             None => self.writer(true)?.ok_or(Error::Storage)?,
         };
         authorize(&snapshot)?;
+        for key in snapshot
+            .packages
+            .iter()
+            .filter_map(|p| p.board_key.as_ref())
+            .filter(|k| !existing.contains(*k))
+        {
+            super::board::provision(self.path.parent().ok_or(Error::Storage)?, key)?;
+        }
         self.save(Checkpoint::Prepared {
             before,
             after: after.clone(),
