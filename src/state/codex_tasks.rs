@@ -198,6 +198,37 @@ pub(super) fn main_changed(record: &mut Value, next: &str) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_start_accepts_an_aliased_parent_but_not_a_linked_journal() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("private");
+        let state = parent.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let alias = tmp.path().join("alias");
+        symlink(&parent, &alias).unwrap();
+        let db_path = state.join("events.sqlite3");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT, payload TEXT);
+               CREATE INDEX events_session ON events(name, conversation, seq);
+               INSERT INTO events VALUES(1, 'main', 'thread', '{"type":"SessionStart","run_id":"run"}');"#,
+        ).unwrap();
+        drop(db);
+        let record = json!({"name":"main","conversation_id":"thread","run_id":"run"});
+        with_test_state_root(&alias.join("state"), || {
+            assert!(bootstrap_start(&record));
+            let mut other = record.clone();
+            other["run_id"] = json!("other");
+            assert!(!bootstrap_start(&other));
+            let real = state.join("real.sqlite3");
+            std::fs::rename(&db_path, &real).unwrap();
+            symlink(&real, &db_path).unwrap();
+            assert!(!bootstrap_start(&record));
+        });
+    }
+
     #[test]
     fn creation_is_scoped_to_the_original_main_and_exact_native_result() {
         let child = uuid::Uuid::new_v4().to_string();
