@@ -223,7 +223,10 @@ impl Telegram {
         }
         match answer(status, &bytes) {
             Err(PostFailure::Rejected(UNSUPPORTED, delay))
-                if !matches!(method, "sendPhoto" | "sendAnimation" | "sendRichMessage") =>
+                if !matches!(
+                    method,
+                    "sendPhoto" | "sendMediaGroup" | "sendAnimation" | "sendRichMessage"
+                ) =>
             {
                 Err(PostFailure::Rejected(REJECTED, delay))
             }
@@ -432,6 +435,10 @@ fn post_with_fallback(
         Err(PostFailure::Rejected(UNSUPPORTED, _)) if preferred => request(false)?,
         result => result?,
     };
+    verify_message(chat, &sent)
+}
+
+fn verify_message(chat: Address, sent: &Value) -> std::result::Result<(), PostFailure> {
     if sent["chat"]["id"] != chat.group()
         || !sent["message_id"].is_i64()
         || chat
@@ -601,13 +608,23 @@ impl Adapter for Telegram {
         prefix(text, 1024)
     }
 
-    fn post_file(
+    fn album_limit(file: &Attachment) -> usize {
+        match file.mime.as_str() {
+            "image/png" | "image/jpeg" | "image/webp" | "image/bmp" => media::ALBUM_LIMIT,
+            _ => 1,
+        }
+    }
+
+    fn post_files(
         &self,
         chat: Address,
-        file: &Attachment,
+        files: &[Attachment],
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
-        self.upload(chat, file, caption)
+        match files {
+            [file] => self.upload(chat, file, caption),
+            _ => self.upload_album(chat, files, caption),
+        }
     }
 
     fn request_user(&self, owner: i64, request: i32) -> Result<()> {

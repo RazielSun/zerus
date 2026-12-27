@@ -92,13 +92,18 @@ impl Adapter for FakeAdapter {
         }
         Ok(sample_file(&file.name))
     }
-    fn post_file(
+    fn album_limit(file: &Attachment) -> usize {
+        Telegram::album_limit(file)
+    }
+    fn post_files(
         &self,
         chat: Address,
-        file: &Attachment,
+        files: &[Attachment],
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure> {
-        self.uploads.borrow_mut().push(file.name.clone());
+        self.uploads
+            .borrow_mut()
+            .extend(files.iter().map(|file| file.name.clone()));
         self.post(chat, caption).map(|_| ())
     }
     fn caption<'a>(&self, text: &'a str) -> &'a str {
@@ -165,6 +170,7 @@ struct FakeHost {
     deliveries: RefCell<Vec<String>>,
     attachments: RefCell<Vec<Attachment>>,
     reply_reads: RefCell<Vec<String>>,
+    photos: Cell<bool>,
     reply_version: Cell<u8>,
     changed: Cell<bool>,
     moved: Cell<bool>,
@@ -240,6 +246,11 @@ impl Sessions for FakeHost {
     ) -> Result<Attachment> {
         assert_eq!(run, "run");
         assert_eq!(request, "attachment-input");
+        if self.photos.get() {
+            let mut file = sample_file(&format!("item-{index}.png"));
+            file.mime = "image/png".into();
+            return Ok(file);
+        }
         Ok(sample_file(&format!("item-{index}.txt")))
     }
     fn reply_file(
@@ -255,6 +266,9 @@ impl Sessions for FakeHost {
         }
         let mut attachment = sample_file(file.path.rsplit('/').next().unwrap());
         attachment.bytes = vec![self.reply_version.get()].into();
+        if attachment.name.ends_with(".png") {
+            attachment.mime = "image/png".into();
+        }
         Ok(attachment)
     }
     fn deliver(
@@ -1295,6 +1309,82 @@ fn file_page(caption: &str) -> serde_json::Value {
             "message_id":"attachment-input","detail":format!("[File #1] [File #2] {caption}"),
             "attachments":[{"request_id":"attachment-input","index":0,"reference":"[File #1]"},
                 {"request_id":"attachment-input","index":1,"reference":"[File #2]"}]}]})
+}
+
+#[test]
+fn picture_batches_use_one_caption_and_resume_after_confirmed_albums() {
+    for count in [2, 10, 11, 21] {
+        let (_temp, mut w) = fixture();
+        let caption = if count == 2 {
+            "short".into()
+        } else {
+            "🚀".repeat(900)
+        };
+        let mut page = file_page(&caption);
+        page["attachment_messages"][0]["attachments"] = json!((0..count)
+            .map(|i| json!({
+                "request_id":"attachment-input","index":i,"reference":format!("[File #{}]",i+1)
+            }))
+            .collect::<Vec<_>>());
+        w.host.photos.set(true);
+        w.host.page.replace(Some(page));
+        w.tick().unwrap();
+        assert_eq!(
+            w.api.as_ref().unwrap().uploads.borrow().len(),
+            count.min(10)
+        );
+        w.store = load(&w.file);
+        w.store.recover();
+        for _ in 0..5 {
+            w.tick().unwrap();
+        }
+        let api = w.api.as_ref().unwrap();
+        assert_eq!(
+            *api.uploads.borrow(),
+            (0..count)
+                .map(|i| format!("item-{i}.png"))
+                .collect::<Vec<_>>()
+        );
+        let sent = api.sent.borrow();
+        assert_eq!(sent.len(), count.div_ceil(10) + usize::from(count > 2));
+        assert_eq!(
+            sent.iter().map(|(_, t)| t.as_str()).collect::<String>(),
+            format!("👤 You via Zerus\n{caption}")
+        );
+        assert!(w.store.links[0].progress.is_none());
+    }
+}
+
+#[test]
+fn refused_album_rechecks_each_reply_image_and_a_lost_receipt_freezes_the_whole_batch() {
+    for unknown in [false, true] {
+        let (_temp, mut w) = fixture();
+        w.host
+            .page
+            .replace(Some(reply_page("Photos\n![A](a.png)\n![B](b.png)")));
+        let api = w.api.as_ref().unwrap();
+        api.rate_limit.set(!unknown);
+        api.lost_ack.set(unknown);
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        let link = &mut w.store.links[0];
+        assert_eq!(link.uncertain, unknown);
+        if !unknown {
+            let progress = link.progress.as_mut().unwrap();
+            assert_eq!(progress.file_index, 0);
+            assert!(progress.retry_at > 0);
+            progress.retry_at = 0;
+        }
+        w.api.as_ref().unwrap().rate_limit.set(false);
+        w.host.reply_version.set(42);
+        for _ in 0..4 {
+            w.tick().unwrap();
+        }
+        let api = w.api.as_ref().unwrap();
+        assert_eq!(&*api.uploads.borrow(), &["a.png", "b.png"]);
+        assert_eq!(api.sent.borrow().len(), if unknown { 1 } else { 3 });
+    }
 }
 
 #[test]

@@ -183,10 +183,12 @@ trait Adapter {
     fn deferred_download(&self, file: RemoteFile) -> voice::Download;
     fn download(&self, file: &RemoteFile) -> Result<Attachment>;
     fn caption<'a>(&self, text: &'a str) -> &'a str;
-    fn post_file(
+    /// Maximum contiguous media of this type in one provider request.
+    fn album_limit(file: &Attachment) -> usize;
+    fn post_files(
         &self,
         chat: Address,
-        file: &Attachment,
+        files: &[Attachment],
         caption: Part<'_>,
     ) -> std::result::Result<(), PostFailure>;
     /// Number of source bytes confirmed, including a shorter plain-text fallback.
@@ -236,6 +238,7 @@ struct Progress {
     file_index: usize,
     // A provider refusal can be retried, but the path may now name different bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // A single hex digest on older clients, colon-delimited in album order.
     file_digest: Option<String>,
     retry_at: i64,
 }

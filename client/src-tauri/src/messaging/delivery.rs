@@ -441,6 +441,66 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         Ok(true)
     }
 
+    // Look ahead only inside one publication, keeping order and the
+    // provider's album limit. A missing file gets its own notice in turn.
+    fn media_batch(
+        host: &H,
+        link: &Binding,
+        run: &str,
+        files: &activity::Files,
+        index: usize,
+    ) -> Result<(Vec<Attachment>, Option<String>)> {
+        let expected = link
+            .progress
+            .as_ref()
+            .and_then(|p| p.file_digest.as_deref());
+        let mut hashes: Vec<_> = expected
+            .map(|s| s.split(':').map(str::to_owned).collect())
+            .unwrap_or_default();
+        let mut batch = Vec::new();
+        let mut size = 0;
+        for i in index..files.len() {
+            if batch
+                .first()
+                .is_some_and(|file| batch.len() >= A::album_limit(file))
+            {
+                break;
+            }
+            let file = match files {
+                activity::Files::Receipt { request, .. } => {
+                    host.attachment(&link.id, run, request, i)?
+                }
+                activity::Files::Reply(refs) => match host.reply_file(&link.id, run, &refs[i]) {
+                    Ok(file) => file,
+                    Err(FILE_READ) => {
+                        if batch.is_empty() && hashes.is_empty() {
+                            hashes.push(String::new());
+                        }
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            size += file.bytes.len();
+            if !batch.is_empty()
+                && (A::album_limit(&file) == 1
+                    || size > zerus_client_core::attachments::MAX_TOTAL_BYTES)
+            {
+                break;
+            }
+            if matches!(files, activity::Files::Reply(_)) {
+                let hash = reply_files::digest(&file);
+                match hashes.get(batch.len()) {
+                    Some(old) if *old != hash => break,
+                    Some(_) => (),
+                    None => hashes.push(hash),
+                }
+            }
+            batch.push(file);
+        }
+        Ok((batch, (!hashes.is_empty()).then(|| hashes.join(":"))))
+    }
+
     fn publish(&mut self, i: usize) -> Result<bool> {
         let now = chrono::Utc::now().timestamp();
         let link = &mut self.store.links[i];
@@ -519,47 +579,19 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             return Err(activity::GAP);
         }
         let mut file_digest = None;
-        let (first, file, start) = if let Some(files) = files.filter(|_| file_index < count) {
-            let read = match files {
-                activity::Files::Receipt { request, .. } => self
-                    .host
-                    .attachment(&link.id, &page.run, &request, file_index)
-                    .map(Some),
-                activity::Files::Reply(files) => {
-                    let expected = link
-                        .progress
-                        .as_ref()
-                        .and_then(|p| p.file_digest.as_deref());
-                    match self
-                        .host
-                        .reply_file(&link.id, &page.run, &files[file_index])
-                    {
-                        Ok(file) => {
-                            let hash = reply_files::digest(&file);
-                            let unchanged = expected.is_none_or(|old| old == hash);
-                            file_digest = Some(expected.map_or(hash, str::to_owned));
-                            Ok(unchanged.then_some(file))
-                        }
-                        Err(FILE_READ) => {
-                            // A removed or unsupported reply file must not block later messages.
-                            file_digest = Some(String::new());
-                            Ok(None)
-                        }
-                        Err(e) => Err(e),
-                    }
+        let (first, batch, start) = if let Some(files) = files.filter(|_| file_index < count) {
+            match Self::media_batch(&self.host, link, &page.run, &files, file_index) {
+                Ok((batch, hashes)) => {
+                    file_digest = hashes;
+                    let first = if batch.is_empty() {
+                        "Zerus could not send this attachment. Check the original file in Activity."
+                    } else if sent == 0 {
+                        api.caption(rest)
+                    } else {
+                        ""
+                    };
+                    (first, batch, sent)
                 }
-            };
-            match read {
-                Ok(Some(file)) => (
-                    if sent == 0 { api.caption(rest) } else { "" },
-                    Some(file),
-                    sent,
-                ),
-                Ok(None) => (
-                    "Zerus could not send this attachment. Check the original file in Activity.",
-                    None,
-                    sent,
-                ),
                 Err(error) => {
                     link.progress = Some(Progress {
                         update,
@@ -594,7 +626,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 self.persist()?;
                 return Ok(true);
             };
-            (first, None, consumed - first.len())
+            (first, Vec::new(), consumed - first.len())
         };
         // Last local check before reserving the send. Preflight failure
         // leaves both the cursor and the last confirmed part intact.
@@ -614,17 +646,29 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             heading: heading && start == 0 && file_index == 0,
             update,
         };
-        let result = match &file {
-            Some(file) => api.post_file(link.chat.id, file, part).map(|_| first.len()),
-            // An attachment failure notice advances just that file, not the caption.
-            None if file_index < count => api.post(link.chat.id, first.into()).map(|_| 0),
-            None => api.post(link.chat.id, part),
+        let result = if !batch.is_empty() {
+            api.post_files(link.chat.id, &batch, part)
+                .map(|_| first.len())
+        } else if file_index < count {
+            // A notice advances just that file, not the caption.
+            api.post(link.chat.id, first.into()).map(|_| 0)
+        } else {
+            api.post(link.chat.id, part)
         };
         link.posting = false;
         let outcome = match result {
             Ok(bytes) => {
                 let consumed = start + bytes;
-                let file_index = file_index + usize::from(file_index < count);
+                let advanced = batch.len().max(usize::from(file_index < count));
+                let file_index = file_index + advanced;
+                // Keep pins on later reply files if a refused album was
+                // shortened by a missing or changed file on retry.
+                let remaining = file_digest.and_then(|hashes| {
+                    hashes
+                        .splitn(advanced + 1, ':')
+                        .nth(advanced)
+                        .map(str::to_owned)
+                });
                 if file_index < count || !text[consumed..].trim().is_empty() {
                     // Progress has its own cursor. Once Telegram has accepted
                     // a part, losing the source must never restart it at zero.
@@ -636,7 +680,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                         digest,
                         sent: consumed,
                         file_index,
-                        file_digest: None,
+                        file_digest: remaining,
                         retry_at: 0,
                     });
                 }
