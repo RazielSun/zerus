@@ -92,12 +92,35 @@ pub(super) fn first_ready(ctx: &super::send::Context, composer: &super::Composer
 
 impl Composers {
     pub(crate) fn voice_target(&self, handle: u64) -> Option<Target> {
-        self.voice_target_in(&self.lock(), handle)
+        let hub = self.lock();
+        self.voice_target_in(&hub, &self.context(&hub)?, handle)
     }
 
-    fn voice_target_in(&self, hub: &super::Hub, handle: u64) -> Option<Target> {
-        let ctx = self.context(hub)?;
-        let (_, input_visible) = self.question_part(hub);
+    /// The original session is still selected under the hub lock. Capture
+    /// its handle, identity and draft revision before switching the view.
+    pub(crate) fn voice_departing(&self, handle: u64, next: &super::SessionRef) -> Option<Target> {
+        let mut hub = self.lock();
+        let old = hub.open.as_ref()?;
+        if super::same_session(old, next)
+            || (old.computer == next.computer && old.key == next.key)
+            || old.subagent.is_some()
+            || old.archived()
+        {
+            return None;
+        }
+        let ctx = self.context(&hub)?;
+        let target = self.voice_target_in(&hub, &ctx, handle)?;
+        hub.composers.get_mut(&ctx.key)?.voice_departure = Some((target.clone(), ctx.session));
+        Some(target)
+    }
+
+    fn voice_target_in(
+        &self,
+        hub: &super::Hub,
+        ctx: &super::send::Context,
+        handle: u64,
+    ) -> Option<Target> {
+        let input_visible = self.input_visible_for(hub, ctx);
         let composer = hub.composers.get(&ctx.key).filter(|c| c.handle == handle)?;
         let unsupported = cfg!(windows)
             && ctx.session.computer.is_empty()
@@ -119,20 +142,20 @@ impl Composers {
         let (run, conversation) = (ctx.run(), ctx.conversation());
         let archived = ctx.session.archived();
         let first_message = conversation.is_empty()
-            && first_ready(&ctx, composer)
+            && first_ready(ctx, composer)
             && matches!(
-                self.manual_send(hub, &ctx, composer),
+                self.manual_send(hub, ctx, composer),
                 super::outbox::ManualSend::Direct
             );
         Some(Target {
             legacy_key: super::legacy_draft_key(&ctx.session).unwrap_or_default(),
-            key: ctx.key,
-            host: ctx.session.computer,
-            session: ctx.session.name,
+            key: ctx.key.clone(),
+            host: ctx.session.computer.clone(),
+            session: ctx.session.name.clone(),
             run,
             conversation,
             first_message,
-            session_id: ctx.session.session_id.unwrap_or_default(),
+            session_id: ctx.session.session_id.clone().unwrap_or_default(),
             available: ctx.online
                 && !archived
                 && reason.is_empty()
@@ -153,16 +176,59 @@ impl Composers {
     /// Claim one normal send under the same lock as its last identity check.
     pub(crate) fn send_composed(&self, message: Composed) -> DeliveryResult {
         const CHANGED: &str = "The draft or session changed. Review the message and send again.";
+        // A departure is a one-shot native binding, not permission to send
+        // using another session's editor. Inspect outside the hub lock.
+        let target = &message.target;
         let mut hub = self.lock();
-        let ctx = self.context(&hub).ok_or(CHANGED)?;
+        let departed = hub
+            .composers
+            .get_mut(&target.key)
+            .ok_or(CHANGED)?
+            .voice_departure
+            .take();
+        let ctx = if hub.open_key.as_ref() == Some(&target.key) {
+            self.context(&hub).ok_or(CHANGED)?
+        } else {
+            let (saved, session) = departed.ok_or(CHANGED)?;
+            if !saved.permits_send_to(target) {
+                return Err(CHANGED.into());
+            }
+            drop(hub);
+            let expected = super::Target {
+                computer: target.host.clone(),
+                name: target.session.clone(),
+                run_id: target.run.clone(),
+                conversation_id: target.conversation.clone(),
+            };
+            let details = (self.0.deps.inspect)(&expected, None, None).map_err(|_| CHANGED)?;
+            if details["run_id"].as_str() != Some(&target.run)
+                || details["conversation_id"].as_str().unwrap_or_default() != target.conversation
+            {
+                return Err(CHANGED.into());
+            }
+            hub = self.lock();
+            let ctx = self
+                .context_for(
+                    &hub,
+                    session,
+                    target.key.clone(),
+                    Some(std::sync::Arc::new(details)),
+                )
+                .ok_or(CHANGED)?;
+            if ctx.row.run_id.as_deref() != Some(&target.run)
+                || ctx.row.conversation_id.as_deref().unwrap_or_default() != target.conversation
+                || ctx.row.name != target.session
+                || (!target.session_id.is_empty()
+                    && ctx.row.session_id.as_deref() != Some(&target.session_id))
+            {
+                return Err(CHANGED.into());
+            }
+            ctx
+        };
         let c = hub.composers.get(&ctx.key).ok_or(CHANGED)?;
-        let current = self.voice_target_in(&hub, c.handle).ok_or(CHANGED)?;
+        let current = self.voice_target_in(&hub, &ctx, c.handle).ok_or(CHANGED)?;
         if hub.closed
-            || !current.available
-            || !current.same_conversation(&message.target)
-            || current.draft_revision != message.target.draft_revision
-            || current.session_id != message.target.session_id
-            || (!current.warning.is_empty() && message.target.warning.is_empty())
+            || !current.permits_send_to(target)
             || c.busy()
             || c.uncertain
             || c.checkpoint.is_some()
@@ -173,13 +239,13 @@ impl Composers {
         {
             return Err(CHANGED.into());
         }
-        let session = super::send::session_view(self, &hub, c);
-        if !session.attachments_available {
-            return Err(session.attachments_reason);
+        let (supported, reason) = super::send::attachment_support(&ctx);
+        if !supported {
+            return Err(reason);
         }
         let draft = compose(c.draft.clone(), message)?;
         let (handle, rev, epoch, editor) = (c.handle, c.rev, c.text_epoch, c.draft.text.clone());
-        match self.offer_draft(&mut hub, handle, rev, epoch, &editor, Some(&draft)) {
+        match self.offer_draft(&mut hub, handle, rev, epoch, &editor, Some((&draft, &ctx))) {
             Ok(Some(receipt)) => {
                 drop(hub);
                 return match receipt.blocking_recv() {
@@ -192,7 +258,7 @@ impl Composers {
             Err(_) => return Err(CHANGED.into()),
             Ok(None) => {}
         }
-        if !session.available || ctx.ordinary_input_held(&hub) {
+        if ctx.ordinary_input_held(&hub) {
             return Err(CHANGED.into());
         }
         let mut delivery = self.delivery(

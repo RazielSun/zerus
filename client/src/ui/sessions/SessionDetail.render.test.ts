@@ -4164,11 +4164,30 @@ it("sends a composed draft only through the voice controller and cancels its cou
     emit({kind:"shown",shown:shown as import("../../store/voice").VoiceShown});
   };
   show();
-  expect(host.querySelectorAll(".cmp-recordings .vp-btn")).toHaveLength(2);
-  expect(host.querySelector(".cmp-combined-files")?.textContent).toContain(file.name);
+  const chip = () => host.querySelector<HTMLButtonElement>(".cmp-draft .cmp-clips")!;
+  const list = () => host.querySelector<HTMLElement>(".cmp-clip-pop");
+  const fieldBefore = host.querySelector(".cmp-editor");
+  expect(chip().getAttribute("aria-label")).toBe("2 recordings, 0:03");
+  expect(chip().getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelector(".cmp-recordings")).toBeNull();
+  expect(host.querySelector(".cmp-attachments")?.getAttribute("title")).toContain(file.name);
   expect(host.querySelectorAll(".cmp-send")).toHaveLength(1);
-  host.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
-  expect(host.querySelector(".cmp-recordings .vm-text")?.textContent).toBe("Note 1");
+  chip().click();
+  expect(chip().getAttribute("aria-expanded")).toBe("true");
+  expect(list()?.querySelectorAll(".vp-btn")).toHaveLength(2);
+  const buttons = list()!.querySelectorAll<HTMLButtonElement>(".vm-tbtn");
+  buttons[0].click();
+  expect(list()?.querySelector(".vm-text")?.textContent).toBe("Note 1");
+  buttons[1].click();
+  expect(list()?.querySelectorAll(".vm-text")).toHaveLength(1);
+  expect(list()?.querySelector(".vm-text")?.textContent).toBe("Note 2");
+  list()!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+  expect(list()).toBeNull();
+  expect(document.activeElement).toBe(chip());
+  chip().click();
+  fieldBefore!.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
+  expect(list()).toBeNull();
+  expect(host.querySelector(".cmp-editor")).toBe(fieldBefore);
   const field=host.querySelector<HTMLTextAreaElement>(".cmp-editor")!;
   commands.mockClear();
   field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
@@ -4185,6 +4204,7 @@ it("sends a composed draft only through the voice controller and cancels its cou
   expect(edit).toHaveBeenCalledWith("Review the trace!");
   transport.composer=undefined;
   show();
+  chip().click();
   host.querySelectorAll<HTMLButtonElement>(".cmp-recordings .vm-trash")[0].click();
   await flush();
   expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"discard_clip",id:clips[0].id});
@@ -4243,6 +4263,9 @@ it("keeps recording across app switches, previews by the editor and projects onl
     }
   }
   show({});
+  const chip = () => host.querySelector<HTMLButtonElement>(".cmp-clips")!;
+  expect(chip().getAttribute("aria-label")).toBe("1 recording, 0:04");
+  chip().click();
   const player = () => host.querySelector<HTMLButtonElement>(".cmp-recordings .vp-btn");
   const action = () => host.querySelector<HTMLButtonElement>(".vm-action");
   await vi.waitFor(() => expect(player()?.disabled).toBe(false));
@@ -4266,6 +4289,8 @@ it("keeps recording across app switches, previews by the editor and projects onl
   clock.click();
   await flush();
   expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  chip().click();
+  expect(player()).toBeNull();
   arm(2);
   commands.mockClear();
   window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape"}));
@@ -4273,11 +4298,15 @@ it("keeps recording across app switches, previews by the editor and projects onl
   await flush();
   expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
   arm(3);
-  host.querySelector<HTMLButtonElement>(".vm-trash")!.click();
+  commands.mockClear();
+  chip().click();
+  await flush();
+  expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
+  host.querySelector<HTMLButtonElement>(".cmp-recordings .vm-trash")!.click();
   await flush();
   expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"discard_clip", id});
   arm(4);
-  original.click();
+  player()!.click();
   await flush();
   expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"stop",forget_send:false});
   show({});
@@ -4290,6 +4319,15 @@ it("keeps recording across app switches, previews by the editor and projects onl
   expect(menu()?.items.some(item => "label" in item && item.label === "Local")).toBe(true);
   expect(host.querySelector(".cmp-recordings")!.textContent).not.toContain("Delete recording");
   setMenu(undefined);
+  show({ review_provider:true, notice_visible:true, notice_detail:"Review the transcription provider before sending." });
+  expect(action()?.textContent).toBe("Send");
+  expect(host.querySelector(".vm-warning")?.textContent).toContain("Local");
+  expect(host.querySelector(".vm-warning")?.closest(".vm-state")?.getAttribute("title"))
+    .toBe(host.querySelector(".vm-warning")?.textContent);
+  expect(host.querySelector(".cmp-clip-pop")).toBeNull();
+  show({ provider_tooltip:"Provider changed", send_enabled:false });
+  expect(action()?.textContent).toBe("Choose");
+  expect(host.querySelector(".vm-warning")?.textContent).toContain("changed or is unavailable");
   show({ provider:null, send_enabled:false, providers:[{ label:"Codex", profile:{ direct:uuid(4) } }] });
   expect(action()?.textContent).toBe("Choose");
   host.querySelector<HTMLButtonElement>(".vm-more")!.click();

@@ -1,9 +1,9 @@
 import { continueList } from "../lib/list-edit";
 import { replaceText, textComposing } from "../lib/text-edit";
 import { TextArea } from "../lib/TextField";
-import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
+import { Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { createVoice, voicePort, type VoiceClip } from "../../store/voice";
-import { RecordingStrip } from "./RecordingStrip";
+import { RecordingList } from "./RecordingList";
 import { voiceControls } from "./VoiceMessage";
 import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
@@ -143,12 +143,6 @@ export function Composer() {
     }] : []);
   });
   const hasAudio = () => clips().length > 0;
-  let recordings: HTMLDivElement | undefined;
-  createEffect(on(() => clips().at(-1)?.id, id => {
-    if (id) queueMicrotask(() => {
-      if (recordings?.isConnected && clips().at(-1)?.id === id) recordings.scrollTop = recordings.scrollHeight;
-    });
-  }));
   createEffect(() => {
     const current = voice.shown();
     // A keystroke can precede the IPC announcing an automatic countdown.
@@ -537,79 +531,66 @@ export function Composer() {
       <Show when={!child() && !subagentOpen()}><RetryBar session={s()} view={recovery()} /></Show>
       <VoicePreview voice={voice} />
       <Show when={input() && hasAudio()}>
-        <div ref={recordings} class="cmp-recordings" role="group" aria-label={tr("Voice message")}>
-          <Show when={v()?.attachments.length}>
-            <div class="cmp-combined-files">
-              <For each={v()?.attachments}>{(file, index) => <span>
-                <button type="button" class="ell" title={file.name} onClick={() => void composer.openAttachment(index())}>
-                  <Icon name={file.mime.startsWith("image/") ? "image" : "file-text"} size={14}/>{file.name}
-                </button>
-                <button type="button" class="icon-btn" disabled={composer.locked()} aria-label={tr("Remove %1",file.name)}
-                  onClick={() => void composer.remove(index())}><Icon name="x" size={14}/></button>
-              </span>}</For>
-            </div>
-          </Show>
-          <For each={clips().map(clip => clip.id)}>{id =>
-            <RecordingStrip clip={clips().find(clip => clip.id === id)!} voice={voice}/>
-          }</For>
-        </div>
         <div class="cmp-recording-options">{controls.head()}{controls.dialog()}</div>
       </Show>
-      {/* A draft handback replaces the textarea to reset native undo. Keep its
-          slot through the swap or WebKit can expand Activity and clamp its
-          scroll position before the new editor is attached. */}
-      <div hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }}>
-        <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: "100%" }} aria-label={tr("Message to selected agent")}
-          placeholder={suggestion() || tr("Message this agent…")} readOnly={composer.locked()} disabled={!v()} value={composer.text()} title={editorTip()}
-          onInput={editDraft}
-          onSelect={remember} onKeyUp={remember} onMouseUp={remember}
-          onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
-      </div>
-      <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
-      <Show when={reference()} keyed>{(bound) => (
-        <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
-      )}</Show>
-      <div class="cmp-toolbar">
-        <div class="cmp-toolbar-tools">
-          <AttachmentsChip canPick={input()} mention={mentionAttachment} beforePick={voice.stopCountdown} />
-          <span class="cmp-files" hidden={!input()}>
-            <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
-              title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
-          </span>
-          <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
-          <VoiceToolbar voice={voice} />
-          <Show when={hasAudio() && voice.shown()?.preview}>{controls.more()}</Show>
-          <Show when={!child() && v()?.cancel_send}>
-            <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
-              disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}
-              onClick={() => { void composer.cancelSend(); editor.focus(); }}>
-              <Show when={heldSend()} fallback={tr("Cancel send")}><Icon name="lock" size={13} /></Show>
-            </button>
-          </Show>
+      <div class="cmp-draft" classList={{ "has-audio": input() && hasAudio() }}>
+        {/* A draft handback replaces the textarea to reset native undo. Keep its
+            slot through the swap or WebKit can expand Activity and clamp its
+            scroll position before the new editor is attached. */}
+        <div hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }}>
+          <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: "100%" }} aria-label={tr("Message to selected agent")}
+            placeholder={suggestion() || tr("Message this agent…")} readOnly={composer.locked()} disabled={!v()} value={composer.text()} title={editorTip()}
+            onInput={editDraft}
+            onSelect={remember} onKeyUp={remember} onMouseUp={remember}
+            onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
         </div>
-        <div class="cmp-actions" hidden={!input()}>
-          <Show when={v()?.session_status && v()!.session_status_error}>
-            <button type="button" class="icon-btn cmp-attach" aria-label={tr("Refresh this session")} title={`${tr("Refresh this session")}\n${v()!.session_status}`}
-              disabled={composer.operationLocked()} onClick={() => { void composer.refresh(); }}><Icon name="refresh-cw" size={17} /></button>
-          </Show>
-          <Show when={!retired() && allowRetryShown(v(), composer.operationLocked())}>
-            <button type="button" class="btn ghost" title={tr("Check the terminal before sending again to avoid a duplicate message")}
-              onClick={() => { void composer.allowRetry(); editor.focus(); }}><Icon name="refresh-cw" size={13} />{tr("Allow retry")}</button>
-          </Show>
-          <Show when={!child() && !retired()}><ModelSettingsButton /></Show>
-          <Show when={!child() && act().stop.shown}>
-            <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
-              onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
-          </Show>
-          <Show when={hasAudio()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
-            aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
-            title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
-              : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
-            onClick={send}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>}>
-            <Show when={controls.action()} fallback={<button class="btn cmp-send" disabled aria-busy={voice.shown()?.state === "submitting"}>
-              <span class="ell">{clips().some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
-            </button>}>{controls.primary()}</Show>
-          </Show>
+        <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
+        <Show when={reference()} keyed>{(bound) => (
+          <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
+        )}</Show>
+        <div class="cmp-toolbar">
+          <div class="cmp-toolbar-tools">
+            <AttachmentsChip canPick={input()} mention={mentionAttachment} beforePick={voice.stopCountdown} />
+            <span class="cmp-files" hidden={!input()}>
+              <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
+                title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
+            </span>
+            <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
+            <Show when={input() && hasAudio()}><RecordingList clips={clips()} voice={voice} issue={controls.issue()}/></Show>
+            <VoiceToolbar voice={voice} />
+            <Show when={hasAudio() && voice.shown()?.preview}>{controls.more()}</Show>
+            <Show when={!child() && v()?.cancel_send}>
+              <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
+                disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}
+                onClick={() => { void composer.cancelSend(); editor.focus(); }}>
+                <Show when={heldSend()} fallback={tr("Cancel send")}><Icon name="lock" size={13} /></Show>
+              </button>
+            </Show>
+          </div>
+          <div class="cmp-actions" hidden={!input()}>
+            <Show when={v()?.session_status && v()!.session_status_error}>
+              <button type="button" class="icon-btn cmp-attach" aria-label={tr("Refresh this session")} title={`${tr("Refresh this session")}\n${v()!.session_status}`}
+                disabled={composer.operationLocked()} onClick={() => { void composer.refresh(); }}><Icon name="refresh-cw" size={17} /></button>
+            </Show>
+            <Show when={!retired() && allowRetryShown(v(), composer.operationLocked())}>
+              <button type="button" class="btn ghost" title={tr("Check the terminal before sending again to avoid a duplicate message")}
+                onClick={() => { void composer.allowRetry(); editor.focus(); }}><Icon name="refresh-cw" size={13} />{tr("Allow retry")}</button>
+            </Show>
+            <Show when={!child() && !retired()}><ModelSettingsButton /></Show>
+            <Show when={!child() && act().stop.shown}>
+              <button type="button" class="btn cmp-stop" aria-label={tr("Stop current turn")} title={act().stop.hint ?? USUAL_STOP()} disabled={act().stop.disabled}
+                onClick={() => { stopTurn(); }}><Icon name="square" size={12} /><span>{tr("Stop")}</span></button>
+            </Show>
+            <Show when={hasAudio()} fallback={<button type="button" class="btn primary cmp-send" aria-label={tr("Send")} disabled={!composer.sendEnabled()}
+              aria-busy={outboxReserved() || undefined} classList={{ "outbox-reserved": outboxReserved() }}
+              title={v()?.waiting || (outboxReserved() ? tr("Sending…") : checking() ? checkingCaption()
+                : v()?.ordinary_send_block || status().multiline ? status().text : sendLabel())}
+              onClick={send}><span class="ell">{sendLabel()}</span><Icon name="arrow-up" size={17} stroke={2.4} /></button>}>
+              <Show when={controls.action()} fallback={<button class="btn cmp-send" disabled aria-busy={voice.shown()?.state === "submitting"}>
+                <span class="ell">{clips().some(clip => clip.checking) ? tr("Transcribing…") : voice.shown()?.state === "submitting" ? tr("Sending…") : tr("Send")}</span>
+              </button>}>{controls.primary()}</Show>
+            </Show>
+          </div>
         </div>
       </div>
     </div>

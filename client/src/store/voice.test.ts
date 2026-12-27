@@ -17,6 +17,16 @@ function setup() {
 }
 
 describe("the main session's voice driver", () => {
+  it("identifies a failed background send without changing the open editor", async () => {
+    const a = setup();
+    a.store.follow(context); await tick();
+    a.out({kind:"shown", shown:shown()});
+    a.out({kind:"background_failure", session:"original", detail:"could not transcribe"});
+    expect(a.port.notice).toHaveBeenCalledWith("original\ncould not transcribe");
+    expect(a.store.shown()?.key).toBe(context.key);
+    await a.store.close();
+  });
+
   it("prioritizes the latest composer when the old selection fails during a switch", async () => {
     const a = setup();
     let reject!: (reason: string) => void;

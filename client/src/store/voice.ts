@@ -5,6 +5,22 @@ import { toast } from "./notices";
 import { pauseMessagePlayback } from "./mediaPlayback";
 import { tr } from "../i18n";
 
+export function voiceNotice(detail: string) {
+  switch (detail) {
+    case "Choose a transcription provider for a combined message.": return tr("Choose a transcription provider for a combined message.");
+    case "Could not transcribe the recording. The whole draft is still here.": return tr("Could not transcribe the recording. The whole draft is still here.");
+    case "Transcription is unconfirmed. Check the recording again before sending.": return tr("Transcription is unconfirmed. Check the recording again before sending.");
+    case "The draft or session changed. Review the message and send again.": return tr("The draft or session changed. Review the message and send again.");
+    case "Other recordings are still sending. Try again when they finish.": return tr("Other recordings are still sending. Try again when they finish.");
+    case "The conversation changed or cannot receive input. The recording is kept without sending.": return tr("The conversation changed or cannot receive input. The recording is kept without sending.");
+    case "Could not save this recording. Keep Zerus open and try Send again.": return tr("Could not save this recording. Keep Zerus open and try Send again.");
+    case "Could not save the voice request. No audio was sent.": return tr("Could not save the voice request. No audio was sent.");
+    case "Voice submission is not confirmed. Check this message before trying another recording.": return tr("Voice submission is not confirmed. Check this message before trying another recording.");
+    case "The computer did not accept this recording. Send voice retries the same recording and provider.": return tr("The computer did not accept this recording. Send voice retries the same recording and provider.");
+    default: return detail;
+  }
+}
+
 export function directOption(profile: unknown) {
   return !!profile && typeof profile === "object" && "direct" in profile && typeof profile.direct === "string";
 }
@@ -40,7 +56,8 @@ export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "p
   | { kind: "save_again" | "discard_clip" | "transcribe"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
   | { kind: "inserted"; token: number; inserted: "refused" };
-export type VoiceOut = { kind: "shown"; shown: VoiceShown } | { kind: "level"; rms: number; peak: number }
+export type VoiceOut = { kind: "background_failure"; session: string; detail: string }
+  | { kind: "shown"; shown: VoiceShown } | { kind: "level"; rms: number; peak: number }
   | { kind: "preview"; mirrored: boolean } | { kind: "ask"; ask: VoiceAsk }
   | { kind: "message"; key: string; message: unknown } | { kind: "insert"; token: number; text: string; id: string; revision: number }
   | { kind: "permission_recovery" | "pause_messages" | "stop_playback" }
@@ -136,6 +153,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   const receive = (event: VoiceOut) => {
     if (closed) return;
     switch (event.kind) {
+      case "background_failure": port.notice(tr("%1\n%2", event.session, voiceNotice(event.detail))); break;
       case "shown":
         if (event.shown.key === context?.key) {
           if (event.shown.id && event.shown.id !== receipt()?.id) setReceipt(undefined);

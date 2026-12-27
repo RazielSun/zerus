@@ -61,6 +61,28 @@ impl Voices {
         }
     }
 
+    /// Serialize navigation with Stop and timer expiry. Only the native
+    /// selection path may finish an armed countdown early. Merely hiding a
+    /// window, clearing the selection or refreshing a row never does this.
+    pub(crate) fn select(
+        &self,
+        composers: &crate::composer::Composers,
+        next: Option<crate::composer::SessionRef>,
+    ) -> Option<crate::composer::ComposerView> {
+        let drivers = self.drivers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = &next {
+            for open in drivers.values() {
+                if let Some(target) = open
+                    .handle
+                    .and_then(|h| composers.voice_departing(h, session))
+                {
+                    open.driver.input(Input::LeavingSession(Box::new(target)));
+                }
+            }
+        }
+        composers.open(next)
+    }
+
     /// At exit: closes every driver, cancelling recordings under way and
     /// waiting until their draft saves are queued. Blocks, bounded.
     pub fn close_all(&self) {
@@ -266,7 +288,6 @@ pub async fn voice_input(
         }
         return Ok(());
     }
-    open.handle = Some(handle);
     apply_input(open, handle, &composers, &settings, input)
 }
 
@@ -278,9 +299,12 @@ fn apply_input(
     input: VoiceInput,
 ) -> Result<(), String> {
     let Some(target) = composers.voice_target(handle) else {
-        open.driver.input(Input::Stop { forget_send: true });
+        if open.handle == Some(handle) {
+            open.driver.input(Input::Stop { forget_send: true });
+        }
         return Err("The voice composer is not current.".into());
     };
+    open.handle = Some(handle);
     if let VoiceInput::Update { input_visible } = &input {
         open.visible = *input_visible;
     }

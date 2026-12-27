@@ -19,6 +19,7 @@
 //!
 //! Reference: `tray/src/speech/SpeechComposer.cpp`, `SpeechClient.cpp`.
 mod composition;
+mod departure;
 use crate::actions::Exit;
 use crate::attachments::{Attachment, Draft};
 use crate::drafts::StoredDraft;
@@ -264,6 +265,10 @@ pub enum Ask {
 /// What the caller does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    BackgroundFailure {
+        session: String,
+        detail: String,
+    },
     /// Open the recorder (round video with `video`); report started,
     /// elapsed seconds, the recording or a failure.
     Record {
@@ -433,6 +438,7 @@ struct Countdown {
 
 /// One composer's voice recording.
 pub struct VoiceComposer {
+    sending: Vec<VoiceComposer>,
     mix: Composition,
     state: State,
     notice: String,
@@ -569,6 +575,7 @@ impl VoiceComposer {
     /// A composer; `ids` gives fresh lower-case UUIDs.
     pub fn new(ids: impl FnMut() -> String + Send + 'static) -> VoiceComposer {
         VoiceComposer {
+            sending: Vec::new(),
             mix: Composition::default(),
             state: State::Idle,
             notice: String::new(),
@@ -702,6 +709,7 @@ impl VoiceComposer {
         input_visible: bool,
         preferences: Preferences,
     ) -> Vec<Effect> {
+        self.select_session(&current.key);
         if self
             .countdown
             .as_ref()
@@ -1579,15 +1587,23 @@ impl VoiceComposer {
         let Some(send) = self.countdown.take_if(|send| send.ticket == ticket) else {
             return Vec::new();
         };
-        if now >= send.ready
-            && self.state == State::Preview
+        if now < send.ready {
+            return Vec::new();
+        }
+        self.finish_countdown(send)
+    }
+
+    fn finish_countdown(&mut self, send: Countdown) -> Vec<Effect> {
+        if self.state == State::Preview
             && self.id == send.id
             && self.target.same_conversation(&send.target)
-            && self.current.same_conversation(&send.target)
-            && self.current.available
+            && self.current.permits_send_to(&send.target)
             && self.selected_profile() == send.chosen
         {
-            if self.combined() {
+            if !self.has_send_capacity() {
+                self.notice =
+                    "Other recordings are still sending. Try again when they finish.".into();
+            } else if self.combined() {
                 self.begin_clips(None);
             } else {
                 self.submit(send.chosen);
@@ -1788,6 +1804,10 @@ impl VoiceComposer {
 
     /// A draft save's answer.
     pub fn saved(&mut self, token: u64, ok: bool) -> Vec<Effect> {
+        self.reply(token, |c| c.saved_here(token, ok))
+    }
+
+    fn saved_here(&mut self, token: u64, ok: bool) -> Vec<Effect> {
         let Some(Pending::Save {
             generation,
             any_generation,
@@ -1912,6 +1932,14 @@ impl VoiceComposer {
 
     /// A call's answer.
     pub fn answered(
+        &mut self,
+        token: u64,
+        reply: Result<Map<String, Value>, String>,
+    ) -> Vec<Effect> {
+        self.reply(token, |c| c.answered_here(token, reply))
+    }
+
+    fn answered_here(
         &mut self,
         token: u64,
         reply: Result<Map<String, Value>, String>,
@@ -2236,6 +2264,10 @@ impl VoiceComposer {
 
     /// The poll timer fired.
     pub fn poll(&mut self, token: u64) -> Vec<Effect> {
+        self.reply(token, |c| c.poll_here(token))
+    }
+
+    fn poll_here(&mut self, token: u64) -> Vec<Effect> {
         if let Some(Pending::Poll { generation }) = self.pending.remove(&token) {
             if generation == self.generation && self.state == State::Submitting {
                 if self.mix.active.is_some() {

@@ -30,7 +30,7 @@ pub(super) struct Composition {
     // Recording id -> speech job id. Never synthesize a fresh job on reload.
     pub jobs: HashMap<String, String>,
     pub active: Option<String>,
-    send: Option<Target>,
+    pub(super) send: Option<Target>,
     pub handed: bool,
 }
 

@@ -2073,27 +2073,31 @@ immediately to its right switches voice/video mode without starting capture;
 it is unavailable during capture or review. Under **Settings > Voice input >
 Sending recordings**, choose **Automatically** to send three seconds after
 finishing or **After review** to keep a preview until you click **Send**.
-Every voice send includes a three-second countdown. Opening a transcript can
-send audio to the selected speech provider before you send the message.
-**Stop**, Escape or playing the draft during that countdown keeps it for review.
+Selecting another session during the countdown finishes it immediately and
+sends the message to the original session. **Stop**, Escape or opening the
+recording list first keeps a draft for review. Switching sessions leaves
+previews and stopped countdowns unsent. The button next to the microphone
+shows the attached recordings. Open it to listen, review a transcript or
+remove a recording. Requesting a transcript can send audio to the selected
+speech service before you send the message.
 During recording, Space follows the selected mode and Escape keeps a preview.
 The trash button asks before deleting. Keeping the draft cancels the send.
 This device's setting applies from the next recording. A single recording
-can send automatically. Type, attach a file or choose **Record another**
+can send automatically. Type, attach a file or record another clip
 to keep the recordings in the editor and stop the countdown. Combine up to
 five recordings of two minutes each with text and files. **Send** or Enter
 sends the whole draft together once all transcripts are ready. The original
 WAV files count towards the message attachment limit. Capture
 opens the local microphone without waiting for speech computers or providers.
-Provider discovery runs in the background. If it fails, the recording remains
-available for playback; refresh providers in the preview before sending.
+Provider discovery runs in the background. If the selected service becomes
+ready after you finish recording, click **Send** to use it. If discovery
+fails, you can still play the recording and refresh the list of services.
 An unavailable selected provider stays selected until you explicitly change it.
 A retained recording also pins a versioned provider's configuration revision;
 editing that profile requires explicit reselection before sending the recording.
 During capture, the typed draft is preserved and read-only, and ordinary message
 submission and attachment changes are blocked. History remains readable.
-**Space** or **Escape** stops recording into the retained preview; neither sends
-nor discards it. Recording takes priority over Escape's agent-interruption
+Recording takes priority over Escape's agent-interruption
 action. Holding either key stops capture only once, and editing resumes after
 capture ends unless another delivery lock applies. Android supports the same
 controls with a hardware keyboard; its touch Stop control remains available.

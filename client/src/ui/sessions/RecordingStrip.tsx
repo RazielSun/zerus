@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { attachmentMedia, voicePreview } from "../../bridge";
 import { tr } from "../../i18n";
 import { mediaPlayback } from "../../store/mediaPlayback";
@@ -39,8 +39,13 @@ export function Waveform(props: { values: number[] }) {
 
 /** One player for both the editable recording and the attachment in history.
  * Only the selected recording is fetched, on demand, from its original owner. */
-export function RecordingStrip(props: { clip: VoiceClip; voice?: SessionVoice; target?: ReturnType<typeof cardTarget> }) {
-  const [expanded, setExpanded] = createSignal(false);
+export function RecordingStrip(props: {
+  clip: VoiceClip; voice?: SessionVoice; target?: ReturnType<typeof cardTarget>;
+  number?: number; expanded?: boolean; onExpand?: (show: boolean) => void;
+}) {
+  const [localExpanded, setLocalExpanded] = createSignal(false);
+  const expanded = () => props.expanded ?? localExpanded();
+  const setExpanded = (show: boolean) => props.onExpand ? props.onExpand(show) : setLocalExpanded(show);
   const [playing, setPlaying] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [position, setPosition] = createSignal(0);
@@ -58,7 +63,7 @@ export function RecordingStrip(props: { clip: VoiceClip; voice?: SessionVoice; t
     setPlaying(false); setLoading(false); setPosition(0);
   };
   onCleanup(clear);
-  createEffect(on(() => JSON.stringify([props.clip.id, props.target, props.voice?.stopPlayback()]), clear, { defer:true }));
+  createEffect(on(createMemo(() => JSON.stringify([props.clip.id, props.target, props.voice?.stopPlayback()])), clear, { defer:true }));
   createEffect(() => { if (pageHidden()) clear(); });
   const play = async (seek?: number) => {
     if (loading() || !canPlay()) return;
@@ -90,8 +95,20 @@ export function RecordingStrip(props: { clip: VoiceClip; voice?: SessionVoice; t
       void props.voice.input({kind:"transcribe", id:props.clip.id});
     } else setExpanded(!expanded());
   };
-  return <div class="recording-strip">
+  const reveal = (text: HTMLElement) => {
+    if (!props.voice) return;
+    // Scroll the list, never the session or Activity.
+    queueMicrotask(() => {
+      const list = text.closest(".cmp-recordings");
+      if (!text.isConnected || !list) return;
+      const bounds = list.getBoundingClientRect(), row = text.parentElement!.getBoundingClientRect();
+      list.scrollTop += Math.min(row.top - bounds.top, Math.max(0, row.bottom - bounds.bottom));
+    });
+  };
+  return <div class="recording-strip" role={props.number ? "group" : undefined}
+    aria-label={props.number ? tr("Recording %1", props.number) : undefined}>
     <div class="recording-line" style={{"--p":String(position()/Math.max(1,props.clip.duration_ms))}}>
+      <Show when={props.number}><span class="clip-index tabular">{props.number}</span></Show>
       <button type="button" class="vp-btn" aria-label={tr("Play or pause voice message (%1)", mediaTime(props.clip.duration_ms))}
         aria-pressed={playing()} disabled={!canPlay() || loading()} aria-busy={loading()} onClick={() => void play()}>
         <svg width="32" height="32" viewBox="0 0 44 44" aria-hidden="true">
@@ -118,7 +135,7 @@ export function RecordingStrip(props: { clip: VoiceClip; voice?: SessionVoice; t
     </div>
     <audio ref={audio} preload="none" onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)}
       onTimeUpdate={() => setPosition(audio.currentTime*1000)} onEnded={() => {setPlaying(false);setPosition(0);}} />
-    <Show when={expanded() && props.clip.transcript}><p class="vm-text">{props.clip.transcript}</p></Show>
+    <Show when={expanded() && props.clip.transcript}><p class="vm-text" ref={reveal} tabindex={props.voice ? 0 : undefined}>{props.clip.transcript}</p></Show>
     <Show when={error()}><p class="vm-error" role="alert">{error()}</p></Show>
   </div>;
 }

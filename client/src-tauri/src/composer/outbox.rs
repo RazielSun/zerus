@@ -665,17 +665,24 @@ impl Composers {
         rev: u64,
         epoch: u64,
         editor: &str,
-        combined: Option<&Draft>,
+        combined: Option<(&Draft, &Context)>,
     ) -> Result<Option<oneshot::Receiver<SendReply>>, SendReply> {
-        let Some(ctx) = self.context(hub) else {
-            return Ok(None);
+        let selected;
+        let ctx = if let Some((_, ctx)) = combined {
+            ctx
+        } else {
+            selected = self.context(hub);
+            let Some(ctx) = selected.as_ref() else {
+                return Ok(None);
+            };
+            ctx
         };
         let Some(c) = hub.composers.get(&ctx.key).filter(|c| c.handle == handle) else {
             return Err(SendReply::Busy);
         };
-        let draft = combined.unwrap_or(&c.draft);
+        let draft = combined.map_or(&c.draft, |(draft, _)| draft);
         let text = draft.text.as_str();
-        let ready = match self.manual_send(hub, &ctx, c) {
+        let ready = match self.manual_send(hub, ctx, c) {
             ManualSend::Direct => return Ok(None),
             ManualSend::Wait => None,
             ManualSend::TryNow | ManualSend::TryNativeQueue => ctx.details.clone(),
@@ -700,7 +707,7 @@ impl Composers {
             || c.draft.text != editor
             || (combined.is_none() && !c.has_content())
             || text.len() > MAX_TEXT_BYTES
-            || !self.question_part(hub).1
+            || !self.input_visible_for(hub, ctx)
             || (!draft.attachments.is_empty()
                 && ctx
                     .details
@@ -739,10 +746,10 @@ impl Composers {
         let delivery_in_composer = ctx.row.agent == "codex" && !native_codex_fifo;
         let entry = Entry {
             delivery_in_composer,
-            target: target(&ctx),
+            target: target(ctx),
             request_id: uuid::Uuid::new_v4().to_string(),
             queued_at: outbox::enqueue_time(self.now()),
-            catalog_key: ctx.session.key,
+            catalog_key: ctx.session.key.clone(),
             draft_key: ctx.key.clone(),
             text: text.to_owned(),
             attachments: draft.attachments.clone(),
@@ -756,7 +763,7 @@ impl Composers {
         stored.draft = Draft::default();
         stored.position = 0;
         stored.anchor = 0;
-        let key = ctx.key;
+        let key = ctx.key.clone();
         hub.composers
             .get_mut(&key)
             .expect("checked above")
