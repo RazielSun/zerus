@@ -7,6 +7,7 @@ import questionCards from "../../../fixtures/question-card-v1.json";
 import { composer } from "../../store/composer";
 import type { ActivitySource } from "../../store/activitySource";
 import { restoreSettings, setSetting } from "../../store/settings";
+import * as bridge from "../../bridge";
 import * as catalog from "../../store/catalog";
 import * as mediaStore from "../../store/media";
 import { setExtensionEnabled } from "../../extensions/registry";
@@ -71,7 +72,7 @@ afterEach(() => {
 });
 
 const events = (from: number, count = 20): ActivityEvent[] => Array.from({ length: count }, (_, i) => ({ seq: from + i, type: "AgentMessage", source: "codex_transcript", detail: `Reply ${from + i}`, at: 1_793_000_000 + from + i }));
-function mount(readOnly = false) {
+function mount(readOnly = false, attachmentScope?: ActivitySource["attachmentScope"]) {
   const [target, setTarget] = createSignal("first-" + serial);
   const [rows, setRows] = createSignal(events(1));
   const [loaded, setLoaded] = createSignal(true);
@@ -81,7 +82,7 @@ function mount(readOnly = false) {
   const [error, setError] = createSignal<string>();
   const loadOlder = vi.fn();
   const source: ActivitySource = {
-    target: () => ({ id: target() }), events: rows, loaded, loadOlder, readOnly,
+    target: () => ({ id: target() }), events: rows, loaded, loadOlder, readOnly, attachmentScope,
     summary, loadingOlder, olderDone, ended: () => false, error,
   };
   const host = document.createElement("div"); document.body.append(host);
@@ -623,4 +624,42 @@ it("replays only the active group's finished results and retires old previews wi
   view.setRows([]); await settle();
   expect(cancel).toHaveBeenCalledTimes(3);
   expect(view.loadOlder).not.toHaveBeenCalled();
+});
+
+it("keeps the playable voice card while recognition finishes and the terminal reports the prompt", async () => {
+  const id = "00000000-0000-4000-8000-000000000022";
+  const scope = { conversation_id: "conversation", run_id: "run" };
+  const view = mount(false, () => ({ ...scope, archive_id: null, computer: "", name: "codex/example/test" }));
+  const audio = { request_id: id, index: 0, duration_ms: 4224 };
+  const voice = { id, ...scope, created_at: 1_793_000_021, revision: 2, state: "transcribing", audio };
+  const row = { source: "hgs_voice", type: "UserMessage", message_id: id, request_id: id, at: voice.created_at, voice };
+  view.setSummary({ ...scope, voice_messages: [row] });
+  await settle();
+  const player = () => view.host.querySelector<HTMLButtonElement>(".media .vp-btn");
+  const state = () => view.host.querySelector(".vm-state")?.getAttribute("data-state");
+  expect(player()?.disabled).toBe(false);
+  expect(state()).toBe("transcribing");
+  const original = player()!;
+  const fetch = vi.spyOn(bridge, "attachmentMedia").mockResolvedValue(new ArrayBuffer(128));
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  original.click();
+  await settle();
+  expect(fetch).toHaveBeenCalledWith("", expect.objectContaining({ request_id: id, index: 0, conversation_id: "conversation" }), false);
+  expect(play).toHaveBeenCalledOnce();
+  await read(view.scroller, 595);
+  const sent = { ...row, voice: { ...voice, revision: 6, state: "submitted", transcript: "Go ahead", native_binding: { journal_seq: 22 } } };
+  view.setSummary({ ...scope, voice_messages: [sent] });
+  await settle();
+  expect(state()).toBe("submitted");
+  expect(player()).toBe(original);
+  view.setRows([...events(1), { ...scope, type: "UserPromptSubmit", detail: "Go ahead", at: voice.created_at + 5, seq: 22,
+    codex_terminal_request_id: id }]);
+  await settle();
+  expect(view.scroller.scrollTop).toBe(595);
+  expect(view.host.querySelectorAll(".act-msg.k-user")).toHaveLength(1);
+  expect(player()?.disabled).toBe(false);
+  expect(view.host.querySelector(".vm-text")).toBeNull();
+  view.host.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
+  await settle();
+  expect(view.host.querySelector(".vm-text")?.textContent).toBe("Go ahead");
 });

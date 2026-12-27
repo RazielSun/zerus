@@ -9,6 +9,7 @@ import { messageTimeOf } from "../lib/dates";
 import { tr, trNoop } from "../../i18n";
 import { ownMessageText, ownMessageTruncated, restoreOwnMessages } from "./full-own-text";
 import { CODEX_QUEUE_RECEIPT, CODEX_QUEUE_SOURCE, mergeCodexQueueReceipts, taskQueueState, type QueueReceiptEvent } from "./codex-queue-receipts";
+import { mergeVoiceHistory, voiceWindow } from "./voice-history";
 import { earlierInputRefusal } from "./send-error";
 import { advisorOutcomeLabel } from "./advisor-view";
 
@@ -916,7 +917,8 @@ export function buildTranscript(given: readonly ActivityEvent[], summary?: Recor
   if (detached) return detached;
   // Keep the original file owner until the native task turn is verified.
   const tasks = new Set(local.filter(row => row.codex_task_queue_id).map(row => row.id));
-  const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary, undefined, tasks));
+  const history = mergeVoiceHistory(mergeProvider(mergeMessages(given, summary), summary), summary, local);
+  const provider = agyDelivery(mergeAttachmentMessages(history, summary, undefined, tasks));
   const directClaude = directClaudeAttachmentReceipts(summary);
   const withLocal = local.length ? mergeLocal(provider, local, [], false, new Set(directClaude.map(receipt => receipt.message_id))) : provider;
   const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(withLocal, summary, undefined, tasks), directClaude, summary);
@@ -1716,6 +1718,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
  * journal/display-key bindings; never retain another session's transcript.
  * Rust may drop its local row before the corresponding activity batch arrives. */
 export function createTranscriptProjection() {
+  const recordings = voiceWindow();
   const recent = new Map<string, LocalMessage>(), bindings = new Map<string, string>(), outboxRequests = new Map<string, OutboxIdentity>();
   const positions = new Map<string, OriginalRow>();
   const directProofs = new Map<string, DirectProof>();
@@ -1729,7 +1732,7 @@ export function createTranscriptProjection() {
     while (bindings.size > 1000) { const key = bindings.keys().next().value!; bindings.delete(key); directProofs.delete(key); }
   };
   return {
-    reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); directProofs.clear(); },
+    reset() { recordings.clear(); recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); directProofs.clear(); },
     build(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [],
       routes: readonly RouteActivity[] = [], outbox: readonly OutboxItem[] = [], changes: OriginalChanges = {}): TranscriptItem[] {
       const detailed = changes.detailed ?? true;
@@ -1781,8 +1784,8 @@ export function createTranscriptProjection() {
       const waiting = missing.filter(row => !bound.has(`local-${row.id}`));
       const bindingOnly = missing.filter(row => bound.has(`local-${row.id}`));
       const exact = new Set([...outboxRequests.keys(), ...recent.keys()]);
-      const history = mergeMessages(given, summary);
-      let provider = agyDelivery(mergeAttachmentMessages(mergeProvider(history, summary), summary, undefined, exact));
+      const history = mergeVoiceHistory(mergeProvider(mergeMessages(given, summary), summary), summary, local, recordings);
+      let provider = agyDelivery(mergeAttachmentMessages(history, summary, undefined, exact));
       // The direct terminal row can retire against an exact attachment receipt
       // before any matching prompt event appears in the journal window.
       const attachmentPage = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];

@@ -315,6 +315,14 @@ is pending, with exact conversation/archive authorization. Processing revisions
 update the same history card. Text equality alone cannot identify a voice
 message or associate it with a native user prompt.
 
+Desktop Activity merges the inspection window (up to 100 recordings and
+256 KiB) with the composer's pending recordings by voice UUID. It keeps the
+latest revision at the original recording time while the two sources update
+independently. A matching native transcript folds into the player only with
+a unique journal sequence, provider source and message ID, or an exact Codex
+terminal request receipt in the same run and conversation. Ambiguous matches
+remain visible. Switching conversations clears the display's recording cache.
+
 `submitted` confirms that the native application admitted the recognized text;
 it does not prove delivery to the model, reading or completion. The recording's
 status says **Accepted by native app**. If OpenCode still reports the exact
