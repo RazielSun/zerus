@@ -339,7 +339,23 @@ pub(super) fn run_git(
     );
     #[cfg(unix)]
     let result = crate::platform::run_bounded(&mut cmd, [65536, 65536], deadline, cancelled);
-    let (status, out, err) = result.map_err(|e| match e {
+    let (status, out, err) = result.map_err(|e| git_run_error(e, deadline))?;
+    if !status.success() {
+        return Err(format!(
+            "Git failed: {}",
+            String::from_utf8_lossy(&err).trim()
+        ));
+    }
+    Ok(out)
+}
+
+fn git_run_error(error: crate::platform::RunError, deadline: Instant) -> String {
+    const INTERRUPTED: &str = "Git was interrupted. Inspect the destination before continuing.";
+    match error {
+        // Windows admission may observe cancellation before the wait loop.
+        crate::platform::RunError::Spawn(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+            INTERRUPTED.into()
+        }
         crate::platform::RunError::Spawn(e) => format!("Cannot start Git: {e}"),
         crate::platform::RunError::Io(e) => format!("Cannot read Git result: {e}"),
         crate::platform::RunError::TooLarge => {
@@ -348,18 +364,9 @@ pub(super) fn run_git(
         crate::platform::RunError::Stopped if Instant::now() >= deadline => {
             "Git timed out; inspect the destination before continuing".into()
         }
-        crate::platform::RunError::Stopped => {
-            "Git was interrupted. Inspect the destination before continuing.".into()
-        }
+        crate::platform::RunError::Stopped => INTERRUPTED.into(),
         _ => "Git did not return a result. Inspect the destination before continuing.".into(),
-    })?;
-    if !status.success() {
-        return Err(format!(
-            "Git failed: {}",
-            String::from_utf8_lossy(&err).trim()
-        ));
     }
-    Ok(out)
 }
 
 fn token(id: &str) -> Result<()> {
@@ -624,21 +631,13 @@ mod tests {
 
     #[test]
     fn stopping_git_before_its_deadline_does_not_report_a_timeout() {
-        let run = |seconds, stop| {
-            run_git(
-                None,
-                &[],
-                Bind::default(),
-                &["--version"],
-                seconds,
-                &|| stop,
-                #[cfg(windows)]
-                None,
-            )
-            .unwrap_err()
-        };
-        assert!(run(300, true).starts_with("Git was interrupted"));
-        assert!(run(0, false).starts_with("Git timed out"));
+        use crate::platform::RunError;
+        let later = Instant::now() + Duration::from_secs(300);
+        let early = git_run_error(RunError::Stopped, later);
+        assert!(early.starts_with("Git was interrupted"));
+        let refused = RunError::Spawn(std::io::ErrorKind::Interrupted.into());
+        assert_eq!(git_run_error(refused, later), early);
+        assert!(git_run_error(RunError::Stopped, Instant::now()).starts_with("Git timed out"));
     }
 
     fn owned_fixture() -> (
