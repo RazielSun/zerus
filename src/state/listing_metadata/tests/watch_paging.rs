@@ -545,9 +545,7 @@ fn watch_refuses_an_unresolved_gap_or_intent_after_the_admission_wait() {
         let slept = WatchWalk::admission_sleep(&error);
         assert_eq!(slept > Duration::ZERO, initial);
         assert!(slept <= elapsed);
-        if initial {
-            assert!(retries <= 6, "too many cold retries: {retries}");
-        }
+        assert!(retries <= 6, "too many admission retries: {retries}, initial={initial}");
         eprintln!("Watch admission timed out after {elapsed:?}");
         assert!(elapsed >= Duration::from_millis(350), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");

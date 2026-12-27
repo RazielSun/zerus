@@ -5,9 +5,9 @@
 //! git-status --json` returns for subscribed checkout folders. Change detection
 //! is a 250 ms pulse over cheap stamps, the journal's data version and, where
 //! qualified, bounded metadata revisions, on `std::thread` only. A changed
-//! binding or journal row derives only its
-//! session's row again; a 5 s probe watches what no file shows and the whole
-//! live listing runs every 5 s. See "Event stream" in docs/reference.md.
+//! binding or journal row can refresh just the affected session. A 5 s
+//! probe checks the terminals. Covered indexed catalogs have a separate
+//! 300 s safety check. See "Event stream" in docs/reference.md.
 mod activity;
 mod catalog;
 mod dashboard;
@@ -2450,8 +2450,16 @@ impl<'a> Watch<'a> {
         // Certified saved bindings have no live chooser or terminal. Keep
         // probing the terminal structure every five seconds in both modes.
         let covered = matches!(self.live_subset, Some(catalog::LiveSubset::Complete(_) | catalog::LiveSubset::Checked(..)));
-        let interval = if covered && self.indexed { Duration::from_secs(300) } else { FULL };
-        if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + interval) {
+        let periodic = covered && self.indexed;
+        let interval = if periodic { Duration::from_secs(300) } else { FULL };
+        let deadline = self.full_observed_at.or(self.listed_at).map(|at| at + interval);
+        // The first attempt after the safety deadline already covers this
+        // request. If publication failed, its mandatory retry owns the
+        // deadline. Reissuing the same request every pulse would cancel
+        // the quiet period indefinitely. Never mark a failed walk observed.
+        let retrying = periodic && self.publication_retry_until.is_some() && self.listing_due.is_some()
+            && deadline.zip(self.listed_at).is_some_and(|(due, started)| started >= due);
+        if !self.full_emit_pending && !retrying && deadline.is_none_or(|due| now >= due) {
             self.schedule(now, "safety_interval");
         }
         // Individually verified prompts can also bridge the first wait
@@ -3662,6 +3670,57 @@ mod tests {
         assert!(retry.first_live_probe(due));
         retry.last = due;
         assert!(!retry.first_live_probe(due + PULSE));
+    }
+
+    #[test]
+    fn an_overdue_indexed_safety_check_does_not_break_its_own_publication_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, _received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        let observed = Instant::now();
+        let deadline = observed + Duration::from_secs(300);
+        watch.listed = true;
+        watch.indexed = true;
+        watch.snapshot_sent = true;
+        watch.pending = false;
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..32).collect(), Arc::default()));
+        watch.probed_at = Some(deadline);
+        watch.full_observed_at = Some(observed);
+
+        // A retry of a walk started before the deadline cannot hide the
+        // first safety check, even if it is already waiting for quiet.
+        watch.listed_at = Some(deadline - FULL / 2);
+        watch.listing_due = Some(deadline + PULSE);
+        watch.publication_retry_until = Some(deadline + FULL / 2);
+        watch.finish_catalog_pulse(deadline, None, BTreeSet::new());
+        assert_eq!(watch.listing_due, Some(deadline));
+        assert_eq!(watch.publication_retry_until, None);
+
+        // Simulate the resulting walk losing publication. New activity
+        // must still get one quiet period, capped by the original ceiling.
+        watch.listed_at = Some(deadline);
+        watch.listing_due = Some(deadline + LISTING_GAP);
+        watch.publication_retry_until = Some(deadline + FULL);
+        for i in 1..20 {
+            let now = deadline + i * PULSE;
+            watch.finish_catalog_pulse(now, Some("revision_gap"), BTreeSet::new());
+            watch.defer_live_retry(now);
+            assert_eq!(watch.listing_due, Some((now + 3 * PULSE).min(deadline + FULL)));
+            assert_eq!(watch.full_observed_at, Some(observed));
+        }
+        // Neither the periodic terminal probe nor a competing invalidation
+        // is absorbed by the retry.
+        watch.finish_catalog_pulse(deadline + FULL, None, BTreeSet::new());
+        assert_eq!(watch.probed_at, Some(deadline + FULL));
+        assert_eq!(watch.listing_due, Some(deadline + FULL));
+        watch.listing_due = Some(deadline + 2 * FULL);
+        watch.publication_retry_until = Some(deadline + 2 * FULL);
+        watch.listed_at = Some(deadline + FULL);
+        watch.finish_catalog_pulse(deadline + FULL + PULSE, Some("global_inputs"), BTreeSet::new());
+        assert_eq!(watch.publication_retry_until, None);
+        assert!(watch.listing_due.unwrap() < deadline + 2 * FULL);
     }
 
     #[test]

@@ -13030,6 +13030,12 @@ identifies saved rows and all remaining terminals are uniquely tracked (up to
 128), only those terminals need this refresh. A change in terminal structure,
 ambiguous identity or an incomplete derivation requires a full listing. The
 periodic full check for such indexed catalogs runs every five minutes.
+Once a listing has started after that deadline, a failed publication
+keeps its required retry. Further pulses do not reissue the same timer
+request while that retry is pending. A new invalidation still schedules
+its own check. Within a listing attempt, opening the index starts with
+a 20 ms retry and doubles the wait up to 100 ms within the original
+400 ms budget. See the [sustained load measurements](benchmarks/2026-12-28-watch-replacements.md).
 
 While the first local catalog is loading, the unfiltered desktop Sessions
 view can show up to eight local names as noninteractive placeholders.
