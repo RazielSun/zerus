@@ -12833,6 +12833,12 @@ to the Activity journal. A changed binding, or new journal rows of its session,
 derives only that session's row again, through the steps and under the lock of
 the listing. Watch finds the first and last retained Activity sequence numbers
 with two primary-key seeks in the same SQLite snapshot, including on resume.
+Version and range polls each have a 10 ms SQLite busy timeout. A busy
+poll keeps its connection and cursor for one retry on the next pulse.
+Pending Activity pages wait for that retry. After another busy poll the
+reader reopens once it can observe both version and bounds, rechecks
+the catalog and Git subscriptions and resumes Activity at each cursor.
+Reading Activity pages still uses the 250 ms timeout.
 See the [journal and refresh measurements](benchmarks/2026-12-20-watch-journal.md).
 On macOS, after a second without journal activity or a publication
 retry, an indexed Watch can check a fixed set of publication files
