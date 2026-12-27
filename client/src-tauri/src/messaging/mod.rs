@@ -201,6 +201,17 @@ trait Adapter {
         chat: Address,
         files: &[Attachment],
         caption: Part<'_>,
+    ) -> std::result::Result<Option<Prompt>, PostFailure>;
+    /// Retain the exact delivered prompt only in memory, on this binding.
+    fn post_prompt(
+        &self,
+        chat: Address,
+        part: Part<'_>,
+    ) -> std::result::Result<(usize, Option<Prompt>), PostFailure>;
+    fn edit_prompt(
+        &self,
+        prompt: &Prompt,
+        preview: Option<&str>,
     ) -> std::result::Result<(), PostFailure>;
     /// A preview can expire or fail without touching durable sends.
     fn draft(&self, chat: Address, id: u32, text: &str) -> std::result::Result<(), PostFailure>;
@@ -256,8 +267,19 @@ struct Progress {
     retry_at: i64,
 }
 
+/// Adapter-owned edit receipt. Never serialize message content or accept
+/// an edit target from incoming chat events or the renderer.
+#[derive(Clone)]
+struct Prompt {
+    chat: Address,
+    message: i64,
+    original: serde_json::Value,
+}
+
 #[derive(Clone, Default)]
 struct Draft {
+    prompt: Option<Prompt>,
+    edited: bool,
     id: Option<u32>,
     visible_until: Option<Instant>,
     limited_until: Option<Instant>,
@@ -302,6 +324,8 @@ struct Binding {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct UpdateDefaults {
+    #[serde(default)]
+    separate_messages: bool,
     enabled: bool,
     projects: std::collections::BTreeMap<String, bool>,
 }
@@ -364,6 +388,7 @@ impl Binding {
 
     fn pause(&mut self) {
         self.paused = true;
+        self.draft = Draft::default();
         self.inbox.clear();
         self.progress = None;
     }
@@ -400,13 +425,21 @@ impl Store {
                 forum.automatic_since = Some(since);
             }
         }
+        let separate = self
+            .update_defaults
+            .as_ref()
+            .is_some_and(|d| d.separate_messages);
         for i in 0..self.links.len() {
             let (prior, rest) = self.links.split_at_mut(i);
             let link = &mut rest[0];
             // The first live snapshot after restart is a new preview baseline.
             // Retain every ordinary receipt, including pending multipart finals.
             if link.chat.id.private() {
-                link.cursor.stop_updates();
+                link.stop_updates();
+            } else if !separate && link.progress.as_ref().is_some_and(|p| p.update) {
+                // Older builds may have reserved part of a separate progress
+                // message. Never resume it in inline mode.
+                link.progress = None;
             }
             link.uncertain |= std::mem::take(&mut link.sending);
             link.uncertain |= std::mem::take(&mut link.posting);
@@ -535,6 +568,10 @@ pub enum Command {
     InheritAutomatic {
         key: String,
         project: String,
+    },
+    GroupProgress {
+        key: String,
+        separate_messages: bool,
     },
     UpdateDefaults {
         key: String,
@@ -1394,6 +1431,24 @@ impl<A: Messenger> Worker<A> {
                 self.set_automatic(&key, Some(&project), None)?;
             }
             Command::Automatic { .. } | Command::InheritAutomatic { .. } => return Err(STALE),
+            Command::GroupProgress {
+                key,
+                separate_messages,
+            } => {
+                if s.is_some() || account.is_none_or(|a| a.key != key) {
+                    return Err(STALE);
+                }
+                let defaults = self.store.update_defaults.get_or_insert_default();
+                if defaults.separate_messages != separate_messages {
+                    defaults.separate_messages = separate_messages;
+                    for link in &mut self.store.links {
+                        if !link.chat.id.private() {
+                            link.stop_updates();
+                        }
+                    }
+                    self.persist()?;
+                }
+            }
             Command::UpdateDefaults {
                 key,
                 project,

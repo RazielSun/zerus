@@ -90,7 +90,7 @@ pub(super) fn fit(source: &str, limit: usize) -> &str {
 pub(super) struct Entity {
     #[serde(rename = "type")]
     kind: &'static str,
-    offset: usize,
+    pub(super) offset: usize,
     length: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,

@@ -378,6 +378,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let draft = collection.map(|j| link.batches.remove(j));
         let card = draft.as_ref().and_then(|b| b.card);
         let chat = link.chat.id;
+        if link.id.selection.run != run {
+            link.draft = Draft::default();
+        }
         link.id.selection.run = run.clone();
         link.cursor.remember(request.clone());
         // Remove the input and reserve its exact request together. If the
@@ -413,6 +416,11 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let previous_notice = link.missed_notice.clone();
         link.problem = match result {
             Ok(native) => {
+                // Telegram input is never mirrored. An earlier Zerus prompt
+                // cannot serve as the edit target for the new request.
+                if !chat.private() {
+                    link.draft = Draft::default();
+                }
                 if let Some(native) = native {
                     link.cursor.remember(native);
                 }
@@ -537,6 +545,13 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         }
         let link = &self.store.links[i];
         let enabled = self.resolve_updates(&link.id, link.update_override);
+        let private = link.chat.id.private();
+        let inline = !private
+            && !self
+                .store
+                .update_defaults
+                .as_ref()
+                .is_some_and(|d| d.separate_messages);
         let link = &mut self.store.links[i];
         if enabled != link.cursor.updates_enabled() {
             if enabled {
@@ -565,12 +580,15 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         let page = self
             .host
             .read(&link.id, link.cursor.seq, link.cursor.updates_enabled())?;
-        let (next, message) = if link.chat.id.private() {
+        let (next, message) = if private || inline {
             page.preview_delivery(&link.cursor, link.progress.as_ref())?
         } else {
             page.delivery(&link.cursor, link.progress.as_ref())?
         };
-        if link.chat.id.private() {
+        if private || inline {
+            if page.run != link.id.selection.run {
+                link.draft = Draft::default();
+            }
             if !working
                 || page.run != link.id.selection.run
                 || message.as_ref().is_some_and(|m| !m.update)
@@ -602,19 +620,32 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     )
                 {
                     self.activation.check()?;
-                    let id = *link.draft.id.get_or_insert_with(|| {
-                        ((Uuid::new_v4().as_u128() as u32) & 0x7fff_ffff).max(1)
-                    });
-                    match self
-                        .api
+                    let api = self.api.as_ref().ok_or(LOCKED)?;
+                    let result = if private {
+                        let id = *link.draft.id.get_or_insert_with(|| {
+                            ((Uuid::new_v4().as_u128() as u32) & 0x7fff_ffff).max(1)
+                        });
+                        api.draft(link.chat.id, id, &preview.text)
+                    } else if let Some(prompt) = link
+                        .draft
+                        .prompt
                         .as_ref()
-                        .ok_or(LOCKED)?
-                        .draft(link.chat.id, id, &preview.text)
+                        .filter(|p| p.chat == link.chat.id)
                     {
-                        Ok(()) => {
+                        let edit = api.edit_prompt(prompt, Some(&preview.text));
+                        // Do not issue a restore for a definitively refused first edit.
+                        link.draft.edited |= !matches!(edit, Err(PostFailure::Rejected(..)));
+                        edit
+                    } else {
+                        // No bot-owned prompt (e.g. Telegram input). Typing only.
+                        return Ok(true);
+                    };
+                    match result {
+                        Ok(()) if private => {
                             link.draft.visible_until =
                                 Some(Instant::now() + Duration::from_secs(30))
                         }
+                        Ok(()) => {}
                         Err(PostFailure::Rejected(_, delay)) => {
                             link.draft.limited_until = Instant::now()
                                 .checked_add(Duration::from_secs(delay.max(1) as u64));
@@ -740,18 +771,31 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             heading: heading && start == 0 && file_index == 0,
             update,
         };
+        let capture = inline && enabled && part.heading && !update;
         let result = if !batch.is_empty() {
             api.post_files(link.chat.id, &batch, part)
-                .map(|_| first.len())
+                .map(|target| (first.len(), target))
         } else if file_index < count {
             // A notice advances just that file, not the caption.
-            api.post(link.chat.id, first.into()).map(|_| 0)
+            api.post(link.chat.id, first.into()).map(|_| (0, None))
+        } else if capture {
+            api.post_prompt(link.chat.id, part)
         } else {
-            api.post(link.chat.id, part)
+            api.post(link.chat.id, part).map(|bytes| (bytes, None))
         };
         link.posting = false;
+        let mut restore = None;
         let outcome = match result {
-            Ok(bytes) => {
+            Ok((bytes, target)) => {
+                if inline && !update && sent == 0 && file_index == 0 {
+                    let old = std::mem::take(&mut link.draft);
+                    if old.edited && old.limited_until.is_none_or(|t| t <= Instant::now()) {
+                        restore = old.prompt.filter(|p| p.chat == link.chat.id);
+                    }
+                    if capture {
+                        link.draft.prompt = target;
+                    }
+                }
                 let consumed = start + bytes;
                 let advanced = batch.len().max(usize::from(file_index < count));
                 let file_index = file_index + advanced;
@@ -801,6 +845,12 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
         };
         self.persist()?;
+        // Never delay or retry a final because a best-effort edit failed.
+        if let Some(prompt) = restore {
+            if self.activation.check().is_ok() {
+                let _ = self.api.as_ref().ok_or(LOCKED)?.edit_prompt(&prompt, None);
+            }
+        }
         outcome
     }
 }

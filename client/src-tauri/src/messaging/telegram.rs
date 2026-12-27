@@ -4,6 +4,7 @@ mod access;
 mod cards;
 mod format;
 mod media;
+mod preview;
 mod profile;
 #[cfg(test)]
 pub(super) use profile::menu_body;
@@ -12,7 +13,7 @@ mod transport_tests;
 
 use super::{
     Adapter, Address, Attachment, Chat, Event, Incoming, Messenger, Pairing, Part, Person,
-    PostFailure, RemoteFile, Result, Scope, TopicEdit,
+    PostFailure, Prompt, RemoteFile, Result, Scope, TopicEdit,
 };
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -740,6 +741,28 @@ impl Adapter for Telegram {
         }
     }
 
+    fn post_prompt(
+        &self,
+        chat: Address,
+        part: Part<'_>,
+    ) -> std::result::Result<(usize, Option<Prompt>), PostFailure> {
+        let mut prompt = None;
+        let bytes = send_text(chat, part, |method, body| {
+            let sent = self.send_json(method, body.clone())?;
+            prompt = preview::prompt(chat, &sent, body);
+            Ok(sent)
+        })?;
+        Ok((bytes, prompt))
+    }
+
+    fn edit_prompt(
+        &self,
+        prompt: &Prompt,
+        preview: Option<&str>,
+    ) -> std::result::Result<(), PostFailure> {
+        self.edit_preview(prompt, preview)
+    }
+
     fn post(&self, chat: Address, part: Part<'_>) -> std::result::Result<usize, PostFailure> {
         send_text(chat, part, |method, body| self.send_json(method, body))
     }
@@ -791,11 +814,19 @@ impl Adapter for Telegram {
         chat: Address,
         files: &[Attachment],
         caption: Part<'_>,
-    ) -> std::result::Result<(), PostFailure> {
-        match files {
+    ) -> std::result::Result<Option<Prompt>, PostFailure> {
+        let first = match files {
             [file] => self.upload(chat, file, caption),
             _ => self.upload_album(chat, files, caption),
+        }?;
+        if !caption.heading || chat.private() {
+            return Ok(None);
         }
+        let mut body = json!({"caption":first["caption"]});
+        if first["caption_entities"].is_array() {
+            body["caption_entities"] = first["caption_entities"].clone();
+        }
+        Ok(preview::prompt(chat, &first, body))
     }
 
     fn request_user(&self, owner: i64, request: i32) -> Result<()> {

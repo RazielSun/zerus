@@ -3023,13 +3023,27 @@ New links, including automatic topics, inherit by default. Existing links
 start at their next successful sync after a default is enabled. Earlier
 updates are skipped and final replies are unaffected.
 
-Group progress messages use silent delivery. Telegram can still show a
-notification without sound. In private topics, a new public Activity step
-updates a temporary draft. Multiple steps in one snapshot produce only the
-latest preview. Telegram removes an idle draft after 30 seconds. Zerus
-sends no periodic draft refreshes and never replays missed previews.
-The typing indicator can return while the agent is working. Final replies
-use normal Telegram delivery and follow the recipient’s notification settings.
+**Progress in groups** defaults to **No new messages**. When you send
+a prompt from Zerus, the bot appends the latest progress to its copy of
+that prompt or to the first attachment caption. Each change edits the same
+message. After sending the final answer the bot tries to restore the
+original prompt. The edit target and original content stay in memory on
+the connected desktop. A restart, disconnect or failed edit can leave the
+last preview visible. If there is no editable prompt, including when you
+write directly in Telegram, the bot uses only the typing indicator.
+It never falls back to sending a new progress message in this mode.
+
+Choose **Separate messages** to keep each step in group history. Telegram
+delivers those messages without sound but can still show a banner.
+The group display choice applies to all groups on this computer and leaves
+the project and session rules for enabling progress intact.
+
+In private topics, a new public Activity step updates a temporary draft.
+Multiple steps in one snapshot produce only the latest preview. Telegram
+removes an idle draft after 30 seconds. Zerus sends no periodic draft
+refreshes and never replays missed previews. The typing indicator can
+return while the agent is working. Final replies use normal Telegram
+delivery and follow the recipient’s notification settings.
 
 Only new text updates visible in Activity with **Detailed output**
 off are eligible. Telegram shows a localized **💭 Progress** heading

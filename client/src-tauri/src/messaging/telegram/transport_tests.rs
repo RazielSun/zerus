@@ -1069,3 +1069,102 @@ fn private_topic_link_is_owner_scoped_and_disabled_mode_is_read_only() {
     };
     assert_eq!(open(&chat), "https://t.me/fixture_bot/52");
 }
+
+#[test]
+fn inline_progress_only_edits_verified_text_rich_and_media_prompts_then_sends_a_normal_final() {
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let request = |method: &str, id: i64, media: bool| -> Value {
+            let mut receipt = json!({"chat":{"id":-5},"message_thread_id":19,"message_id":id});
+            if media {
+                receipt["caption"] = json!("👤 You\n📷");
+                receipt["caption_entities"] = json!([{"type":"bold","offset":3,"length":3}]);
+            }
+            let bytes = exchange(
+                &listener,
+                &format!("POST /bot1:fixture/{method}"),
+                200,
+                json!({"ok":true,"result":receipt}).to_string().as_bytes(),
+            );
+            if method == "sendDocument" {
+                assert!(String::from_utf8_lossy(&bytes).contains("👤 You\n📷"));
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            }
+        };
+        for (send, id, field) in [
+            ("sendMessage", 81, "text"),
+            ("sendRichMessage", 82, "rich_message"),
+            ("sendDocument", 83, "caption"),
+        ] {
+            let media = field == "caption";
+            let original = request(send, id, media);
+            let edit = if media {
+                "editMessageCaption"
+            } else {
+                "editMessageText"
+            };
+            let first = request(edit, id, media);
+            let second = request(edit, id, media);
+            let restored = request(edit, id, media);
+            for body in [&first, &second, &restored] {
+                assert_eq!(body["message_id"], id);
+                assert_eq!(body["chat_id"], -5);
+                assert!(body.get("message_thread_id").is_none());
+            }
+            assert!(first[field].to_string().contains("First step"));
+            assert!(second[field].to_string().contains("Second step"));
+            assert!(!second[field].to_string().contains("First step"));
+            if media {
+                assert_eq!(restored[field], "👤 You\n📷");
+                assert_eq!(
+                    first["caption_entities"][1]["offset"],
+                    "👤 You\n📷\n\n".encode_utf16().count()
+                );
+                assert_eq!(restored["caption_entities"].as_array().unwrap().len(), 1);
+            } else {
+                assert_eq!(restored[field], original[field]);
+                assert_eq!(restored["entities"], original["entities"]);
+            }
+        }
+        let final_reply = request("sendMessage", 84, false);
+        assert_eq!(final_reply["text"], "All done");
+        assert!(final_reply.get("disable_notification").is_none());
+    });
+    let group = Address::Topic {
+        group: -5,
+        thread: 19,
+    };
+    for (text, media) in [
+        ("👤 You\nCheck it", false),
+        ("👤 You\n**Check**", false),
+        ("👤 You\n📷", true),
+    ] {
+        let part = Part {
+            text,
+            heading: true,
+            update: false,
+        };
+        let target = if media {
+            let file = Attachment {
+                name: "report.txt".into(),
+                mime: "text/plain".into(),
+                bytes: vec![1, 2].into(),
+                reference: String::new(),
+            };
+            api.post_files(group, &[file], part).ok().flatten().unwrap()
+        } else {
+            api.post_prompt(group, part).ok().unwrap().1.unwrap()
+        };
+        for preview in [
+            Some("💭 Progress\nFirst step"),
+            Some("💭 Progress\nSecond step"),
+            None,
+        ] {
+            assert!(api.edit_prompt(&target, preview).is_ok());
+        }
+    }
+    assert!(api.post(group, "All done".into()).is_ok());
+    server.join().unwrap();
+}

@@ -138,7 +138,7 @@ impl Telegram {
         chat: Address,
         files: &[Attachment],
         caption: Part<'_>,
-    ) -> std::result::Result<(), PostFailure> {
+    ) -> std::result::Result<Value, PostFailure> {
         use super::{REJECTED, UNAVAILABLE};
         if !(2..=ALBUM_LIMIT).contains(&files.len()) {
             return Err(PostFailure::Rejected(REJECTED, 60));
@@ -209,7 +209,7 @@ impl Telegram {
                 return Err(PostFailure::Unknown(UNAVAILABLE));
             }
         }
-        Ok(())
+        Ok(items[0].clone())
     }
 
     pub(super) fn upload(
@@ -217,7 +217,7 @@ impl Telegram {
         chat: Address,
         file: &Attachment,
         caption: Part<'_>,
-    ) -> std::result::Result<(), PostFailure> {
+    ) -> std::result::Result<Value, PostFailure> {
         let converted = photo_copy(file);
         let media = converted.as_ref().unwrap_or(file);
         let inline = matches!(
@@ -239,7 +239,8 @@ impl Telegram {
                 TIMEOUT,
             )
         })?;
-        verify_message(chat, &sent)
+        verify_message(chat, &sent)?;
+        Ok(sent)
     }
 }
 

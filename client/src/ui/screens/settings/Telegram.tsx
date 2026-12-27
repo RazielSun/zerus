@@ -283,7 +283,19 @@ function ProgressRules(props: { chat: Chat }) {
     </div>;
   }
   return <Group class="tg-progress" title={trNoop("Progress updates")}
-    hint={trNoop("Progress appears as a temporary preview in private topics and as silent messages in groups. Final replies use normal notifications.")}>
+    hint={trNoop("Private topics show temporary previews. Final replies use normal notifications.")}>
+    <Row label={trNoop("Progress in groups")} for="telegram-group-progress"
+      hint={defaults()?.separate_messages
+        ? tr("Each update arrives without sound. Telegram may still show a banner.")
+        : tr("Zerus updates the bot’s copy of your prompt. When there’s no editable copy, you’ll only see the typing indicator.")}>
+      <Dropdown id="telegram-group-progress" aria-label={tr("Progress in groups")}
+        value={defaults()?.separate_messages ? "separate" : "inline"} disabled={busy()}
+        options={[
+          { value: "inline", label: tr("No new messages") },
+          { value: "separate", label: tr("Separate messages") },
+        ]}
+        onChange={value => run({ op: "group_progress", key: view()!.account!, separate_messages: value === "separate" })} />
+    </Row>
     <Rule project={null} />
     <For each={ids()}>{id => <Rule project={id} />}</For>
     <Show when={available().length}>
