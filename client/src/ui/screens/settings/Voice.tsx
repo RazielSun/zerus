@@ -94,6 +94,21 @@ function RecordingShortcut() {
   const [chord,setChord] = createSignal("");
   const [error,setError] = createSignal("");
   const enabled = () => flag("speech/global_stop");
+  const mapping = () => text("speech/global_recording_keys");
+  const [changing,setChanging] = createSignal(false);
+  const choose = async (choice: string) => {
+    if (changing()) return;
+    setChanging(true);
+    try {
+      if (choice === "off") {
+        await setSetting("speech/global_stop",false);
+        return;
+      }
+      // Persist the mapping first. A failed edit cannot enable a different action.
+      if (mapping() !== choice && !(await setSetting("speech/global_recording_keys",choice))) return;
+      if (!enabled()) await setSetting("speech/global_stop",true);
+    } finally { setChanging(false); }
+  };
   onMount(() => {
     if (!inTauri()) return;
     let version = 0, gone = false, stop: (() => void) | undefined;
@@ -112,9 +127,22 @@ function RecordingShortcut() {
     onCleanup(() => { gone = true; stop?.(); });
   });
   return <>
-    <Check label={trNoop("Global shortcut to stop and preview")} checked={enabled()}
-      onChange={on => { setError(""); setChord(""); void setSetting("speech/global_stop",on); }}/>
-    <p class="set-group-hint">{tr("Recording continues in other apps. The shortcut stops recording and keeps the draft for review.")}</p>
+    <div class="set-row">
+      <div class="set-row-text"><label class="set-label" for="voice-shortcuts">{tr("Global recording shortcuts")}</label></div>
+      <div class="set-row-control">
+        <Select id="voice-shortcuts" disabled={changing()} value={enabled() ? mapping() : "off"}
+          options={[{ value:"off", label:trNoop("Off") },
+            { value:"review", label:trNoop("Ctrl+Space to preview") },
+            { value:"legacy", label:trNoop("Ctrl+Alt+Shift+Space to preview") },
+            { value:"pair", label:trNoop("Send or preview") }]}
+          onChange={choice => void choose(choice)}/>
+      </div>
+    </div>
+    <p class="set-group-hint">{!enabled()
+      ? tr("Recording continues in other apps. Return to Zerus to stop it.")
+      : mapping() === "pair"
+        ? tr("Ctrl+Space follows the main button and may send the recording. Ctrl+Esc always keeps a preview.")
+        : tr("Recording continues in other apps. The shortcut stops recording and keeps the draft for review.")}</p>
     <Show when={enabled()}>
       <div role="status" classList={{ "dlg-error": !!error() }}>
         {error() ? tr("Shortcut unavailable: %1",error()) : chord() || tr("Waiting for shortcut…")}
@@ -175,7 +203,7 @@ export function VoiceSection() {
       <SectionHead title={trNoop("Voice input")} />
       <Group>
         <Check label={trNoop("Preview before sending")} checked={flag("speech/preview_before_send")} onChange={(on) => void setSetting("speech/preview_before_send", on)} />
-        <p class="set-group-hint">{tr("Show Stop instead of Send while recording audio or video. Stop retains a preview for review and a separate Send. This preference applies on this device.")}</p>
+        <p class="set-group-hint">{tr("During recording, Space follows the main button. With preview enabled it stops for review, otherwise it sends. Esc always keeps a preview.")}</p>
       </Group>
       <Show when={direct() !== null || directError()}>
         <Group>

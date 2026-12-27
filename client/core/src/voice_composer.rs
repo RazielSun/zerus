@@ -1116,10 +1116,16 @@ impl VoiceComposer {
     /// it (or stops to preview).
     pub fn press(&mut self) -> Vec<Effect> {
         if self.state == State::Recording {
-            self.request_send_recording();
-        } else {
-            self.start();
+            return self.finish_recording();
         }
+        self.start();
+        self.take()
+    }
+
+    /// Space follows the primary action captured at recording start. A late
+    /// keystroke must never start another capture or submit an existing preview.
+    pub fn finish_recording(&mut self) -> Vec<Effect> {
+        self.request_send_recording();
         self.take()
     }
 
@@ -2162,9 +2168,9 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             || (c.target.draft_only && c.state == State::Saving),
         hint: recording.then(|| {
             if c.preview_before_send {
-                "Recording. Stop to preview. Space / Esc to stop"
+                "Recording. Space or Esc to preview."
             } else {
-                "Recording. Send, or Stop to preview. Space / Esc to stop"
+                "Recording. Space to send, Esc to preview."
             }
             .to_owned()
         }),
@@ -2207,9 +2213,9 @@ pub fn shown(composer: &VoiceComposer, playing: bool) -> Shown {
             current.reason.clone()
         } else if recording {
             if c.preview_before_send {
-                "Stop recording and preview before sending."
+                "Stop recording and preview before sending. Space or Esc to preview."
             } else {
-                "Send recording. Stop and preview or Space / Esc keeps it for review."
+                "Send recording. Space to send, Esc to preview."
             }
             .into()
         } else if c.preferences.video_mode {

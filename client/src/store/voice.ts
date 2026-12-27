@@ -30,7 +30,7 @@ export interface VoiceShown {
   notice_permission?: boolean;
 }
 export type VoiceAsk = { kind: "direct_audio"; host: string; account: string; model: string; warning: string; ticket: number } | { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
-export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "send" | "discard" | "refresh" }
+export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "finish_recording" | "send" | "discard" | "refresh" }
   | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
   | { kind: "inserted"; token: number; inserted: "refused" };

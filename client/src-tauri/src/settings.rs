@@ -211,7 +211,10 @@ pub async fn settings_set(
     }
     let saved = save_setting(&store.0, &key, value).await?;
     #[cfg(feature = "media")]
-    if key == crate::voice::shortcut::SETTING {
+    if matches!(
+        key.as_str(),
+        crate::voice::shortcut::SETTING | crate::voice::shortcut::MAPPING
+    ) {
         crate::voice::shortcut::changed(&app);
     }
     Ok(saved)

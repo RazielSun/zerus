@@ -4065,15 +4065,34 @@ it("keeps recording across app switches and hands one Activity preview over to t
       provider_enabled:true, refresh_enabled:true, play_enabled:true, discard_enabled:true, send_enabled:true,
       ...fields } as import("../../store/voice").VoiceShown,
   });
-  show({ state:"recording", recording:true, preview:null, voice_icon:"stop", voice_label:"Stop", voice_enabled:true });
+  const recording = { state:"recording" as const, recording:true, preview:null, voice_icon:"send", voice_label:"Send", voice_enabled:true };
+  show(recording);
   commands.mockClear();
   window.dispatchEvent(new Event("blur"));
-  window.dispatchEvent(new KeyboardEvent("keydown", { code:"Space", ctrlKey:true }));
+  const space = (init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key:" ", code:"Space", cancelable:true, bubbles:true, ...init });
+  window.dispatchEvent(space({ ctrlKey:true }));
+  window.dispatchEvent(space({ isComposing:true }));
+  const input = document.createElement("input");
+  host.append(input);
+  expect(input.dispatchEvent(space())).toBe(true);
+  input.remove();
   await flush();
   expect(commands).not.toHaveBeenCalled();
-  window.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape" }));
-  await flush();
-  expect(commands).toHaveBeenCalledWith(expect.any(String), view.handle, { kind:"stop", forget_send:false });
+  for (const voice_icon of ["send","stop"]) {
+    show({ ...recording, voice_icon });
+    expect(host.querySelector(".rec-slot")?.getAttribute("title")).toBe(voice_icon === "send"
+      ? "Recording. Space to send, Esc to preview." : "Recording. Space or Esc to preview.");
+    for (const escape of [true,false]) {
+      commands.mockClear();
+      const key = escape ? { key:"Escape", code:"Escape" } : { key:" ", code:"Space" };
+      expect(window.dispatchEvent(space(key))).toBe(false);
+      expect(window.dispatchEvent(space({ ...key, repeat:true }))).toBe(false);
+      await flush();
+      expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String), view.handle,
+        escape ? { kind:"stop", forget_send:false } : { kind:"finish_recording" });
+      window.dispatchEvent(new KeyboardEvent("keyup",key));
+    }
+  }
   show({});
   const player = () => host.querySelector<HTMLButtonElement>(".act-scroll .media .vp-btn");
   const action = () => host.querySelector<HTMLButtonElement>(".vm-action");

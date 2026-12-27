@@ -5,7 +5,7 @@ import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import { recordingLauncher } from "../../extensions/recording";
 import { toast } from "../../store/notices";
-import { voiceProviderLabel, type SessionVoice } from "../../store/voice";
+import { voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../store/voice";
 import { recordingBlob } from "./voice-playback";
 import { mediaPlayback } from "../../store/mediaPlayback";
 import { tr, trc } from "../../i18n";
@@ -13,7 +13,11 @@ import { ChipPopover } from "./ChipPopover";
 
 const icon = (name: string) => ({ microphone: "mic", stop: "square", send: "arrow-up" }[name] ?? name);
 
-/** Mockup Composer.tsx:90-98; Qt decides Send versus Stop from the recording preference. */
+/** Use the action latched at recording start, even after a settings edit. */
+export const recordingHint = (shown: VoiceShown) => shown.voice_icon === "send"
+  ? tr("Recording. Space to send, Esc to preview.")
+  : tr("Recording. Space or Esc to preview.");
+
 export function VoiceToolbar(props: { voice: SessionVoice }) {
   const shown = () => props.voice.shown();
   const recording = () => shown()?.state === "recording";
@@ -28,7 +32,7 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
   const [keyboard, setKeyboard] = createSignal(false);
   let mode!: HTMLButtonElement;
   createEffect(() => { if (!captureControls()) setControlsOpen(false); });
-  const title = () => recording() ? shown()?.voice_detail
+  const title = () => recording() ? recordingHint(shown()!)
     : props.voice.error() || (video() && support()?.available === false ? support()?.reason : undefined)
     || (shown()?.voice_enabled === false ? shown()?.voice_detail : undefined)
     || (video() ? tr("Click to start a video recording.") : tr("Click to start a voice recording."));
@@ -55,7 +59,7 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
     <ChipPopover open={controlsOpen()} anchor={mode} label={tr("Recording controls")} keyboard={keyboard()} width={268} onClose={closeControls}>
       <div class="cache-actions">
         <Show when={stopPreview()}>
-          <button type="button" class="btn small" title={tr("Stop and keep the recording for review. Space or Esc does the same.")}
+          <button type="button" class="btn small" title={tr("Stop and keep the recording for review. Esc does the same.")}
             onClick={() => { closeControls(true); void props.voice.input({ kind: "stop", forget_send: false }); }}>{tr("Stop and preview")}</button>
         </Show>
         <Show when={shown()?.cancel_visible}>
@@ -144,7 +148,7 @@ export function VoicePreview(props: { voice: SessionVoice }) {
         </Show>
       </div>
     </Show>
-    <Show when={shown()?.hint}><span class="sr-only" role="status">{shown()?.state === "recording" && shown()?.voice_icon === "send" ? tr("Recording. Send, or press Space / Esc to stop and preview.") : shown()?.hint}</span></Show>
+    <Show when={shown()?.hint}><span class="sr-only" role="status">{recordingHint(shown()!)}</span></Show>
     <VoiceDialogs voice={voice} />
   </>;
 }

@@ -3,7 +3,7 @@ import { replaceText, textComposing } from "../lib/text-edit";
 import { TextArea } from "../lib/TextField";
 import { Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { createVoice, voicePort } from "../../store/voice";
-import { VoiceToolbar, VoicePreview } from "./VoiceControls";
+import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
 import { flag } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
@@ -317,16 +317,34 @@ export function Composer() {
   };
 
   onMount(() => {
-    const stopVoice = (event: KeyboardEvent) => {
-      if (!voice.shown()?.recording || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || document.querySelector("dialog[open]")) return;
-      if (event.code !== "Space" && event.key !== "Escape") return;
-      event.preventDefault(); event.stopImmediatePropagation();
-      void voice.input({ kind: "stop", forget_send: false });
+    // Consume a held key through keyup even if capture finishes meanwhile.
+    // Otherwise an auto-repeat can edit the typed draft or stop the agent.
+    const held = new Set<string>();
+    const voiceKey = (event: KeyboardEvent) => {
+      const key = event.key === "Escape" ? "Escape" : event.code === "Space" || event.key === " " ? "Space" : "";
+      if (!key) return;
+      if (event.type === "keyup") {
+        if (!held.delete(key)) return;
+      } else if (!(event.repeat && held.has(key))) {
+        if (voice.shown()?.state !== "recording" || event.defaultPrevented || event.isComposing
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+            || document.querySelector("dialog[open]")) return;
+        // Never send when Space is typing into another editor or activating a menu.
+        const target = event.target;
+        if (key === "Space" && target instanceof HTMLElement && target !== editor
+            && (target.isContentEditable || target.closest("input,textarea,select,[role=menu],[role=dialog]"))) return;
+        held.add(key);
+        if (!event.repeat) void voice.input(key === "Escape" ? { kind:"stop", forget_send:false } : { kind:"finish_recording" });
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
     };
-    // Changing windows, including minimizing the WebView, leaves capture
-    // running. Only the focused window handles these unmodified keys.
-    addEventListener("keydown", stopVoice, true);
-    onCleanup(() => removeEventListener("keydown", stopVoice, true));
+    addEventListener("keydown", voiceKey, true);
+    addEventListener("keyup", voiceKey, true);
+    onCleanup(() => {
+      removeEventListener("keydown", voiceKey, true);
+      removeEventListener("keyup", voiceKey, true);
+    });
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
     if (root.clientWidth) setWidth(root.clientWidth);
@@ -360,6 +378,8 @@ export function Composer() {
   const retired = () => isRetiredAgy(s(), details());
   const status = () => {
     const current = composer.status();
+    const recording = voice.shown();
+    if (recording?.state === "recording" && !current.error) return { ...current, text:recordingHint(recording) };
     return retired() && !current.text
       ? { ...current, text: tr("Legacy Antigravity sessions are read-only.") } : current;
   };
