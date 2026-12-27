@@ -122,6 +122,7 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
     let update = |input_visible| Input::Update {
         target: target.clone(),
         input_visible,
+        publish_view: true,
         preferences: Preferences {
             preview_before_send: true,
             microphone: "mic-1".into(),
@@ -134,6 +135,15 @@ fn a_recording_is_saved_previewed_sent_once_and_cleared() {
         &outs,
         |out| matches!(out, Out::Shown { shown } if shown.voice_enabled),
     );
+    let before_rebind = calls.lock().unwrap().clone();
+    // The view went away and came back before its intermediate binding
+    // reached this driver. It needs the unchanged ready state again.
+    driver.input(update(true));
+    wait(
+        &outs,
+        |out| matches!(out, Out::Shown { shown } if shown.voice_enabled && shown.key == target.key),
+    );
+    assert_eq!(*calls.lock().unwrap(), before_rebind);
     driver.input(Input::Press);
     wait(&outs, state(State::Starting));
     // Opening the session cancels any recorder first, as Qt's syncTarget does.
@@ -282,6 +292,7 @@ fn preview_frames_are_never_queued_and_mirroring_is_announced_once() {
             ..Target::default()
         },
         input_visible: true,
+        publish_view: true,
         preferences: Preferences {
             video_mode: true,
             ..Preferences::default()
@@ -392,6 +403,7 @@ fn a_voice_draft_under_the_name_key_moves_to_the_session_id_key() {
             ..Target::default()
         },
         input_visible: true,
+        publish_view: true,
         preferences: Preferences::default(),
     });
     wait(
@@ -458,6 +470,7 @@ fn a_voice_driver_never_adopts_a_legacy_draft_for_a_different_current_id() {
             ..Target::default()
         },
         input_visible: true,
+        publish_view: true,
         preferences: Preferences::default(),
     });
     wait(

@@ -50,6 +50,12 @@ export interface VoicePort {
   notice(text: string): void;
 }
 
+// Only the native target lookup can report this during a selection change.
+// Refresh the binding, never replay the user's command or choose another target.
+const notCurrent = (failure: unknown) =>
+  (failure instanceof Error ? failure.message : String(failure)) === "The voice composer is not current.";
+const rebindDelays = [80, 250, 600, 1500, 3000];
+
 /** One mounted main composer, one driver, latest context only, and no retry of an action. */
 export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()) {
   const [shown, setShown] = createSignal<VoiceShown>();
@@ -66,6 +72,15 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   const [stopPlayback, setStopPlayback] = createSignal(0);
   let context: VoiceContext | undefined, scope = "", closed = false;
   let opened: Promise<void> | undefined, changing = false, pending = false;
+  let rebind: ReturnType<typeof setTimeout> | undefined;
+  let attempts = 0;
+  let nextSnapshotRetry = Infinity;
+  const resetRebind = () => {
+    clearTimeout(rebind);
+    rebind = undefined;
+    attempts = 0;
+    nextSnapshotRetry = Infinity;
+  };
   // One clock per composer. Activity can virtualize or remount the card.
   // Never run this timer from restored metadata or from a card component.
   const [sendDeadline, setSendDeadline] = createSignal(0);
@@ -84,7 +99,15 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       await opened;
       if (!closed && context?.key === target.key && context.handle === target.handle)
         await port.input(owner, target.handle, command.kind === "update" ? { ...command, input_visible: context.visible } : command);
-    } catch (failure) { port.notice(String(failure)); }
+    } catch (failure) {
+      if (!notCurrent(failure)) { port.notice(String(failure)); return; }
+      if (!closed && context === target) {
+        resetRebind();
+        pending = true;
+        void update();
+      }
+      port.notice(tr("The session changed before Zerus could apply the voice action."));
+    }
   };
   const stopCountdown = () => {
     if (shown()?.countdown != null) void input({ kind:"stop", forget_send:false });
@@ -145,16 +168,51 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       while (pending && !closed && context) {
         pending = false;
         const next = context;
-        await port.input(owner, next.handle, { kind: "update", input_visible: next.visible });
+        try {
+          await port.input(owner, next.handle, { kind: "update", input_visible: next.visible });
+          if (!closed && context === next) {
+            resetRebind();
+            setError("");
+          }
+        } catch (failure) {
+          // A newer selection may already be queued while the old IPC fails.
+          // Let the loop take it immediately instead of dropping its update.
+          if (closed || context !== next || pending) continue;
+          if (!notCurrent(failure)) { setError(String(failure)); continue; }
+          setError(tr("Waiting for the session…"));
+          if (!next.visible) continue;
+          if (attempts >= rebindDelays.length) {
+            // After a slow catalog reconnect, accept a fresh native snapshot
+            // with identical fields. Do not keep polling a detached view.
+            nextSnapshotRetry = performance.now() + 5000;
+            continue;
+          }
+          rebind = setTimeout(() => {
+            rebind = undefined;
+            if (closed || context !== next) return;
+            pending = true;
+            void update();
+          }, rebindDelays[attempts++]);
+        }
       }
-    } catch (failure) { setError(String(failure)); pending = false; }
+    } catch (failure) { if (!closed) setError(String(failure)); pending = false; }
     finally { changing = false; }
   };
   return {
     shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner, sendDeadline, stopCountdown,
     follow(next: VoiceContext | undefined) {
       const identity = JSON.stringify(next);
-      if (identity === scope || closed) return;
+      if (closed) return;
+      if (identity === scope) {
+        if (next?.visible && performance.now() >= nextSnapshotRetry) {
+          nextSnapshotRetry = Infinity;
+          pending = true;
+          void update();
+        }
+        return;
+      }
+      resetRebind();
+      setError("");
       const moved = next?.key !== context?.key;
       const previous = context;
       scope = identity; context = next;
@@ -165,7 +223,6 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       if (!next) return;
       if (!opened) {
         opened = port.open(owner, receive, (bytes) => { if (!closed && shown()?.key === context?.key && shown()?.video_preview) setFrame(bytes); });
-        void opened.catch((failure) => setError(String(failure)));
       }
       pending = true; void update();
     },
@@ -181,6 +238,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     },
     closeNotice() { setNotice(undefined); },
     async close() {
+      resetRebind();
       clearTimer();
       closed = true; context = undefined; setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setNotice(undefined);
       try { await opened; if (opened) await port.close(owner); } catch { /* Opening failed; no action to retry. */ }

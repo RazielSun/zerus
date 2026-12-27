@@ -110,6 +110,9 @@ pub enum Input {
         target: Target,
         input_visible: bool,
         preferences: Preferences,
+        /// A view following a session may have cleared its previous snapshot,
+        /// even if the driver never saw the intervening selection.
+        publish_view: bool,
     },
     Press,
     FinishRecording,
@@ -370,7 +373,13 @@ impl Loop {
                     target,
                     input_visible,
                     preferences,
-                } => composer.update(target, input_visible, preferences),
+                    publish_view,
+                } => {
+                    if publish_view {
+                        self.last = None;
+                    }
+                    composer.update(target, input_visible, preferences)
+                }
                 Input::Press => composer.press(),
                 Input::FinishRecording => composer.finish_recording(),
                 Input::CountdownElapsed(ticket) => {

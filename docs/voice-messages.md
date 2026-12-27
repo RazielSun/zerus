@@ -52,6 +52,12 @@ and repeated submission of the same ID cannot issue a second offer.
 Owner direction (2026-10-16, zerus-eo7j): video messages retain the recording
 in conversation history and deliver its recognized speech to the agent.
 
+When switching sessions the newest composer takes priority. If the selection
+changes while the desktop checks it, Zerus refreshes the binding automatically.
+Each successful binding returns the current controls even when reopening the
+same conversation. Automatic retries only refresh the selected session. They
+cannot start capture, change the speech provider or resend audio.
+
 Desktop controls (owner revision 2026-10-17, zerus-0dwp) start recording with a
 normal click on **Voice** or **Video**. The adjacent icon immediately to its right
 switches microphone/camera mode without opening a device and remembers the mode
