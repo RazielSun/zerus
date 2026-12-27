@@ -105,11 +105,13 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   // One clock per composer. Activity can virtualize or remount the card.
   // Never run this timer from restored metadata or from a card component.
   const [sendDeadline, setSendDeadline] = createSignal(0);
+  const [sendSeconds, setSendSeconds] = createSignal(0);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clearTimer = () => {
     clearTimeout(timer);
     timer = undefined;
     setSendDeadline(0);
+    setSendSeconds(0);
   };
   const input = async (command: VoiceInput) => {
     if (closed || !context || !opened) return;
@@ -139,16 +141,25 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     const ticket = next.countdown;
     if (ticket == null || !next.id || next.state !== "preview") return;
     const deadline = performance.now() + 3000;
+    setSendSeconds(3);
     setSendDeadline(deadline);
-    const finish = () => {
+    // Both the status line and Stop read this clock. A delayed tick skips
+    // expired seconds and never extends the original deadline.
+    const tick = () => {
       if (closed || shown()?.countdown !== ticket || shown()?.id !== next.id || context?.key !== next.key) return;
       const left = deadline - performance.now();
-      if (left > 0) { timer = setTimeout(finish, Math.ceil(left)); return; }
+      if (left > 0) {
+        const seconds = Math.ceil(left / 1000);
+        setSendSeconds(seconds);
+        timer = setTimeout(tick, Math.ceil(left - (seconds - 1) * 1000));
+        return;
+      }
       timer = undefined;
+      setSendSeconds(0);
       // The host checks the time, the ticket and the current conversation again.
       void input({kind:"countdown_elapsed", ticket});
     };
-    timer = setTimeout(finish, 3000);
+    timer = setTimeout(tick, 1000);
   };
   const receive = (event: VoiceOut) => {
     if (closed) return;
@@ -222,7 +233,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     finally { changing = false; }
   };
   return {
-    shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner, sendDeadline, stopCountdown,
+    shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner, sendDeadline, sendSeconds, stopCountdown,
     follow(next: VoiceContext | undefined) {
       const identity = JSON.stringify(next);
       if (closed) return;

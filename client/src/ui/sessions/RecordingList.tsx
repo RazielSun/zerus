@@ -34,21 +34,20 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
   });
 
   return <>
-    <button ref={anchor} type="button" class="tchip accent cmp-clips" aria-haspopup="dialog"
+    <button ref={anchor} type="button" class="tchip cmp-clips accent" classList={{ on:open() }}
+      disabled={props.voice.shown()?.recording} aria-haspopup="dialog"
       aria-expanded={open()} aria-label={summary()} title={summary()} onClick={toggle}>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         stroke-width="2" stroke-linecap="round" aria-hidden="true">
         <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
       </svg>
-      <span class="clip-count">{label()}</span><span class="clip-number tabular">{count()}</span>
-      <span class="clip-time tabular">{duration()}</span>
-      <Icon name="chevron-down" class="clip-chevron" size={12}/>
+      <span class="tabular">{count()}</span>
     </button>
     <ChipPopover open={open()} anchor={anchor} fitComposer width={456} keyboard
       label={tr("Voice recordings")} class="cmp-clip-pop" onClose={close}>
       <div class="att-head">
         <b>{tr("Voice recordings")}</b>
-        <span class="dim tabular">{count()}</span>
+        <span class="dim tabular">{summary()}</span>
         <button type="button" class="icon-btn" aria-label={tr("Close")} onClick={() => close(true)}>
           <Icon name="x" size={15}/>
         </button>

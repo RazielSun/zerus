@@ -253,6 +253,7 @@ export function Composer() {
   const stacked = () => width() < STACKED_WIDTH * contentScale();
   const narrowStatus = () => width() < 370;
   const [inlineActivity, setInlineActivity] = createSignal(false);
+  const [statusRoom, setStatusRoom] = createSignal(Infinity);
   let root!: HTMLDivElement;
   let sessionStatus!: HTMLDivElement;
   let navigationRow!: HTMLDivElement;
@@ -397,13 +398,22 @@ export function Composer() {
     // independent of the chosen row, unlike the composer's height.
     let resizeFrame: number | undefined;
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      // Changing toolbar breakpoints can resize the groups themselves.
-      if (resizeFrame === undefined && root.clientWidth !== width()) {
-        resizeFrame = requestAnimationFrame(() => { resizeFrame = undefined; setWidth(root.clientWidth); });
-      }
       const available = navigationRow.getBoundingClientRect().width;
-      const side = Math.max(sessionStatus.getBoundingClientRect().width, metrics.getBoundingClientRect().width);
-      setInlineActivity(2 * side + navigation.getBoundingClientRect().width <= available);
+      const half = (available - navigation.getBoundingClientRect().width) / 2;
+      const right = metrics.getBoundingClientRect().width;
+      setInlineActivity(Math.max(sessionStatus.getBoundingClientRect().width, right) <= half);
+      // The caption and toolbar breakpoints resize the observed groups.
+      // Apply only their latest measurements outside ResizeObserver delivery.
+      const room = Math.max(0, Math.floor((right > half ? available - right : half) - 6));
+      const nextWidth = root.clientWidth;
+      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
+      if (nextWidth !== width() || room !== statusRoom()) {
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = undefined;
+          setWidth(nextWidth);
+          setStatusRoom(room);
+        });
+      }
     });
     for (const element of [navigationRow, sessionStatus, navigation, metrics]) observer?.observe(element, { box: "border-box" });
     onCleanup(() => {
@@ -421,10 +431,34 @@ export function Composer() {
   });
 
   const retired = () => isRetiredAgy(s(), details());
+  const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
+  // Use the existing status slot for voice feedback. The clip count remains
+  // visible while another delivery or an editor error needs that slot.
+  const voiceStatus = createMemo(() => {
+    const recording = voice.shown(), current = composer.status();
+    if (!recording || current.error || current.text || historyHint()) return;
+    if (recording.state === "recording") return { icon:"mic", text:recordingHint(recording) };
+    if (!hasAudio()) return;
+    const issue = controls.issue();
+    if (issue) return { icon:"circle-alert", text:issue, warning:true };
+    if (recording.countdown != null && voice.sendSeconds()) {
+      const remaining = tr("Sending in %1 s", voice.sendSeconds());
+      return { icon:"clock", text:clips().length === 1 ? tr("Recording attached. %1", remaining) : tr("Recordings attached. %1", remaining),
+        compact:remaining, short:tr("In %1 s", voice.sendSeconds()) };
+    }
+    if (recording.state === "preview" && recording.send_enabled && controls.action() === "send") {
+      const ready = tr("Ready to send");
+      return { icon:"check", text:clips().length === 1 ? tr("Recording attached. %1", ready) : tr("Recordings attached. %1", ready),
+        compact:ready, short:tr("Attached") };
+    }
+    if (recording.state === "submitting") return { icon:"arrow-up", text:clips().some(c => c.checking) ? tr("Transcribing…") : tr("Sending…") };
+    if (recording.state === "saving") return { icon:"clock", text:tr("Saving recording…") };
+    if (recording.checking_providers) return { icon:"clock", text:tr("Checking speech services…") };
+  });
   const status = () => {
     const current = composer.status();
-    const recording = voice.shown();
-    if (recording?.state === "recording" && !current.error) return { ...current, text:recordingHint(recording) };
+    const recording = voiceStatus();
+    if (recording) return { ...current, text: recording.text };
     return retired() && !current.text
       ? { ...current, text: tr("Legacy Antigravity sessions are read-only.") } : current;
   };
@@ -442,17 +476,19 @@ export function Composer() {
   const outboxReserved = () => composer.sendAvailability() === "outbox-reserved";
   const checkingCaption = () => tr("Checking the session…");
   const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
-  const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
   const draftStatus = () => input() && !checking() && (status().text || (historyHint() ? tr("This text may already have been delivered") : ""));
   // Only abbreviate the ordinary service notice under the held preview.
   // Its popover still has the full status, including any session information.
   const heldSend = () => !!composer.held() && !!v()?.cancel_locked && !child() && !subagentOpen();
   const noticeLabel = (text: string) => {
+    const feedback = voiceStatus();
+    if (feedback && statusRoom() < 145 * contentScale() && feedback.short) return feedback.short;
+    if (feedback && statusRoom() < 290 * contentScale() && feedback.compact) return feedback.compact;
     if (!heldSend() || status().error || v()?.status !== STILL_SENDING) return text;
     if (narrowStatus()) return tr("Waiting");
     return compacting() ? tr("Compacting context…") : tr("Waiting to send…");
   };
-  const warning = () => !!v()?.waiting || !!v()?.ordinary_send_block || historyHint();
+  const warning = () => !!voiceStatus()?.warning || !!v()?.waiting || !!v()?.ordinary_send_block || historyHint();
   const [noticeOpen, setNoticeOpen] = createSignal(false);
   const [noticeKeyboard, setNoticeKeyboard] = createSignal(false);
   let noticeButton!: HTMLButtonElement;
@@ -462,14 +498,19 @@ export function Composer() {
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
       <ResizeHandle hidden={!input()} />
       <div class="cmp-status-row" classList={{ "inline-activity": inlineActivity() }}>
-        <div class="cmp-session-status" ref={sessionStatus} classList={{
-          attention: draftStatus() ? warning() && !status().error : kind() === "attention",
-          error: draftStatus() ? status().error : kind() === "error",
-        }}>
+        <div class="cmp-session-status" ref={sessionStatus}
+          style={{ "max-width":voiceStatus() && Number.isFinite(statusRoom()) ? `min(100%, ${statusRoom()}px)` : undefined }}
+          classList={{
+            "voice-feedback":!!voiceStatus(),
+            attention: draftStatus() ? warning() && !status().error : kind() === "attention",
+            error: draftStatus() ? status().error : kind() === "error",
+          }}>
           <span class="cmp-work-indicator" aria-hidden="true">
-            <Show when={active() && !draftStatus()} fallback={<i class="cmp-status-dot" />}>
-              <span class="cmp-working-flower">✻</span>
-            </Show>
+            <Show when={voiceStatus()} fallback={
+              <Show when={active() && !draftStatus()} fallback={<i class="cmp-status-dot" />}>
+                <span class="cmp-working-flower">✻</span>
+              </Show>
+            }>{feedback => <Icon name={feedback().icon} size={14}/>}</Show>
           </span>
           <Show when={draftStatus()} fallback={
             <>
@@ -531,9 +572,10 @@ export function Composer() {
       <Show when={!child() && !subagentOpen()}><RetryBar session={s()} view={recovery()} /></Show>
       <VoicePreview voice={voice} />
       <Show when={input() && hasAudio()}>
-        <div class="cmp-recording-options">{controls.head()}{controls.dialog()}</div>
+        <Show when={controls.issue() && !voiceStatus()}><div class="cmp-recording-options">{controls.head()}</div></Show>
+        {controls.dialog()}
       </Show>
-      <div class="cmp-draft" classList={{ "has-audio": input() && hasAudio() }}>
+      <div class="cmp-draft">
         {/* A draft handback replaces the textarea to reset native undo. Keep its
             slot through the swap or WebKit can expand Activity and clamp its
             scroll position before the new editor is attached. */}
@@ -556,8 +598,9 @@ export function Composer() {
                 title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
             </span>
             <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
-            <Show when={input() && hasAudio()}><RecordingList clips={clips()} voice={voice} issue={controls.issue()}/></Show>
-            <VoiceToolbar voice={voice} />
+            <VoiceToolbar voice={voice} hasAudio={hasAudio()}>
+              <Show when={input() && hasAudio()}><RecordingList clips={clips()} voice={voice} issue={controls.issue()}/></Show>
+            </VoiceToolbar>
             <Show when={hasAudio() && voice.shown()?.preview}>{controls.more()}</Show>
             <Show when={!child() && v()?.cancel_send}>
               <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}

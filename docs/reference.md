@@ -2076,8 +2076,10 @@ finishing or **After review** to keep a preview until you click **Send**.
 Selecting another session during the countdown finishes it immediately and
 sends the message to the original session. **Stop**, Escape or opening the
 recording list first keeps a draft for review. Switching sessions leaves
-previews and stopped countdowns unsent. The button next to the microphone
-shows the attached recordings. Open it to listen, review a transcript or
+previews and stopped countdowns unsent. A check above the editor means the
+recording is ready for **Send**. A clock and remaining seconds indicate a
+scheduled send. The button next to the microphone shows the recording
+count. Open it to listen, review a transcript or
 remove a recording. Requesting a transcript can send audio to the selected
 speech service before you send the message.
 During recording, Space follows the selected mode and Escape keeps a preview.

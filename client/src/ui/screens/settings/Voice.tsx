@@ -211,7 +211,7 @@ export function VoiceSection() {
                 <span class="set-label">{review ? tr("After review") : tr("Automatically")}</span>
                 <span class="set-hint">{review
                   ? tr("Keep a preview until you press Send. You then have 3 seconds to stop it.")
-                  : tr("Send 3 seconds after you finish recording. Stop or Esc keeps a preview.")}</span>
+                  : tr("A single recording sends after 3 seconds. With text, files or more recordings, press Send. Stop or Esc keeps a preview.")}</span>
               </span>
             </label>
           }</For>
