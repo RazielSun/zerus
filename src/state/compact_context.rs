@@ -21,7 +21,7 @@ pub(super) fn check_continuation(record: &Value, id: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn observe(record: &mut Value, event: &Value) {
-    if !string(event, "agent_id").is_empty() { return; }
+    if !hooks::main_hook(string(record, "agent"), event) { return; }
     let mut request = record["compact_context_request"].clone();
     if !request.is_object() || request["run_id"] != record["run_id"]
         || request["conversation_id"] != record["conversation_id"] { return; }
@@ -141,6 +141,18 @@ pub(super) fn submit(name: &str, request: Request, prepared: Option<&Value>) -> 
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn only_kimis_main_marker_can_confirm_its_manual_compaction() {
+        let mut state = json!({"agent":"kimi","run_id":"r","conversation_id":"c","activity":"idle","phase":"idle",
+            "compact_context_request":{"request_id":"q","run_id":"r","conversation_id":"c","status":"submitted"}});
+        let pre = json!({"hook_event_name":"PreCompact","trigger":"manual","turn_id":7,"agent_id":"main"});
+        let mut post = json!({"hook_event_name":"PostCompact","trigger":"manual","turn_id":7,"agent_id":"child"});
+        observe(&mut state, &pre);
+        observe(&mut state, &post);
+        assert!(check_continuation(&state, "q").is_err());
+        post["agent_id"] = json!("main");
+        observe(&mut state, &post);
+        assert!(check_continuation(&state, "q").is_ok());
+    }
     #[test] fn only_matching_success_allows_continuation() {
         let r = json!({"run_id":"r","conversation_id":"c","activity":"idle","phase":"idle",
             "compact_context_request":{"request_id":"q","run_id":"r","conversation_id":"c","status":"submitted"}});

@@ -2207,11 +2207,16 @@ fn codex_proof(record: &Value, event: &Value) -> CodexProof {
     }
 }
 
+/// Kimi labels the main turn explicitly. Subagent lifecycle events
+/// describe the child even when emitted by the parent.
+pub(super) fn main_hook(agent: &str, event: &Value) -> bool {
+    let id = string(event, "agent_id");
+    id.is_empty() || (agent == "kimi" && id == "main"
+        && !matches!(string(event, "hook_event_name"), "SubagentStart" | "SubagentStop"))
+}
+
 fn advisor_context_event(agent: &str, event: &Value, accepts_input: bool) -> Option<&'static str> {
-    let child = string(event, "agent_id");
-    if !(child.is_empty() || agent == "kimi" && child == "main")
-        || !event["keep_warm"].is_null()
-    {
+    if !main_hook(agent, event) || !event["keep_warm"].is_null() {
         return None;
     }
     match (agent, string(event, "hook_event_name")) {
@@ -2456,10 +2461,17 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     let sid = session.as_str();
     let mut kind_value = string(&event, "hook_event_name").to_owned();
     let kind = kind_value.as_str();
-    let (guard, mut timing) = if matches!(kind, "PostToolUse" | "Stop")
-        && std::env::var_os("ZERUS_HOOK_LOCK_PROFILE").is_some_and(|mode| mode == "1")
-    {
-        storage::timed_hook_lock()?
+    let profile = matches!(kind, "PostToolUse" | "Stop")
+        && std::env::var_os("ZERUS_HOOK_LOCK_PROFILE").is_some_and(|mode| mode == "1");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut pending = None;
+    let prepare = cfg!(any(target_os = "linux", target_os = "macos"))
+        && matches!(kind, "PreToolUse" | "PostToolUse" | "Stop");
+    let (guard, mut timing) = if profile || prepare {
+        storage::hook_lock(profile, || {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            { pending = backend::HookPanes::start(); }
+        })?
     } else {
         (lock(None)?, None)
     };
@@ -2469,8 +2481,21 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         sample.terminal_start_us = sample.elapsed();
     }
     let panes = match &own {
-        Some(record) if !background => storage::live_for(record)?,
-        _ => live()?,
+        Some(record) if !background => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let rows = pending.and_then(|client| client.query(&guard, record));
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let rows = None;
+            match rows {
+                Some(rows) => storage::pane_snapshot(rows).0,
+                None => storage::live_for(record)?,
+            }
+        }
+        _ => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            drop(pending);
+            live()?
+        }
     };
     if let Some(sample) = &mut timing {
         sample.terminal_us = sample.elapsed();
@@ -2782,11 +2807,10 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     };
     let advisor_event = if cfg!(any(target_os = "linux", target_os = "macos"))
         && !background && !advisor_agent.is_empty() && record["conversation_id"] == sid {
-        let child = string(&event, "agent_id");
         let reset_context = kind == "PostCompact"
             || kind == "SessionStart" && matches!(string(&event, "source"), "compact" | "clear");
         if reset_context && proof != CodexProof::AdvisorOnly
-            && (child.is_empty() || advisor_agent == "kimi" && child == "main")
+            && main_hook(advisor_agent, &event)
             && event["keep_warm"].is_null() {
             record.as_object_mut().unwrap().remove("advisor_context");
         }

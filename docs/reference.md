@@ -305,9 +305,12 @@ peers inject nothing.
 
 The hint points to `hgs guide` with fixed English text, independent of session
 name, computer and hgs version. Claude Code and Codex use the existing
-SessionStart hook context. Kimi uses one UserPromptSubmit JSON `message` per
-conversation, verified on interactive Kimi 2.5.3 launches, not the separate
-`--prompt` mode. DeepSeek hosts started by hgs register the same sentence for
+SessionStart hook context. Interactive Kimi uses one UserPromptSubmit JSON
+`message` per conversation. Kimi 2.11.1 sends `agent_id=main` on the main
+prompt and compaction hooks. The hint, hook counters and manual compaction
+recognize that marker only for Kimi. Child events cannot complete the
+parent's compaction. The separate `--prompt` mode is outside this contract.
+DeepSeek hosts started by hgs register the same sentence for
 hgs-owned main agents; native subagents and sessions opened in the host's own
 UI receive no hint. An already-running host keeps its bridge until its next
 start and is never hot-reloaded. On a host that tracks named prompt sections,
@@ -12785,7 +12788,12 @@ and failed reads retain their full cost. See the
 and [macOS timings](benchmarks/2026-12-20-mac-frames.md).
 
 Concurrent hooks still serialize session changes under the state writer
-lock. On macOS, reopening the existing private `process-index`
+lock. On Linux and macOS, a queued PreToolUse, PostToolUse or Stop hook
+can start a tmux client while waiting. The hook queries the current pane
+only after acquisition, recovery and binding lookup. An unverified reply
+requires the ordinary locked read. See the
+[terminal check measurements](benchmarks/2026-12-27-hook-panes.md).
+On macOS, reopening the existing private `process-index`
 directory verifies the original parent and child without syncing the
 unchanged parent. Creation still requires an exclusive publish and a
 parent sync. Session file and directory syncs remain mandatory. See the
