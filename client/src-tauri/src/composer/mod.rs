@@ -36,7 +36,7 @@ pub mod saved;
 pub mod send;
 pub use handed::{CompactRoute, DeferredRoute, ResumeRoute};
 pub use questions::AnswerRoute;
-#[cfg(feature = "media")]
+#[cfg(any(feature = "media", test))]
 mod voice;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -478,6 +478,22 @@ struct EditorEdit {
     anchor: i64,
 }
 
+// Both direct and handed-off deliveries settle through the ordinary send path.
+// Only the media host or a composer test starts a composed send.
+struct DeliveryWatch {
+    draft: Draft,
+    done: std::sync::mpsc::Sender<DeliveryResult>,
+}
+
+type DeliveryResult = Result<Map<String, Value>, String>;
+
+fn delivery_result(ok: bool, uncertain: bool, detail: &str) -> DeliveryResult {
+    if !ok && !uncertain {
+        return Err(detail.into());
+    }
+    Ok(Map::from_iter([("accepted".to_string(), Value::Bool(ok))]))
+}
+
 /// One composer's draft and state (`MessageComposer::Draft` plus its sets).
 pub(crate) struct Composer {
     pub(crate) handle: u64,
@@ -498,7 +514,8 @@ pub(crate) struct Composer {
     confirmed_send_epoch: Option<u64>,
     pub(crate) sending: bool,
     pub(crate) recording_owner: Option<String>,
-    composed_done: Option<voice::DeliveryWatch>,
+    composed_done: Option<DeliveryWatch>,
+    #[cfg(any(feature = "media", test))]
     voice_departure: Option<(zerus_client_core::voice_composer::Target, SessionRef)>,
     pub(crate) waiting: Option<String>,
     pub(crate) uncertain: bool,
@@ -589,6 +606,7 @@ impl Composer {
             sending: false,
             recording_owner: None,
             composed_done: None,
+            #[cfg(any(feature = "media", test))]
             voice_departure: None,
             waiting: None,
             uncertain: false,
@@ -2309,6 +2327,16 @@ impl Composers {
 use tauri::ipc::{InvokeBody, Request};
 use tauri::State;
 
+#[cfg(not(feature = "media"))]
+#[tauri::command]
+pub fn composer_open(
+    state: State<'_, Composers>,
+    session: Option<SessionRef>,
+) -> Option<ComposerView> {
+    state.open(session)
+}
+
+#[cfg(feature = "media")]
 #[tauri::command]
 pub fn composer_open(
     state: State<'_, Composers>,

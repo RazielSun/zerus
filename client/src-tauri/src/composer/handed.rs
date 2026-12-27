@@ -612,7 +612,7 @@ impl Composers {
             let mut original_editor = false;
             if let Some(watch) = composer.composed_done.take() {
                 original_editor = watch.draft == composer.draft;
-                let _ = watch.done.send(super::voice::delivery_result(
+                let _ = watch.done.send(super::delivery_result(
                     matches!(outcome, Outcome::Done { .. }),
                     matches!(outcome, Outcome::Uncertain { .. }),
                     &detail,

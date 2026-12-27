@@ -1,24 +1,9 @@
 //! Voice uses this composer's current authoritative target and local-row owner.
 //! Recording locks edits and text sends, without persisting any recording flag.
 use super::send::SendReply;
-use super::Composers;
-use serde_json::{Map, Value};
+use super::{delivery_result, Composers, DeliveryResult, DeliveryWatch};
 use zerus_client_core::attachments::{self, Draft};
 use zerus_client_core::voice_composer::{Composed, Target};
-
-pub(super) struct DeliveryWatch {
-    pub draft: Draft,
-    pub done: std::sync::mpsc::Sender<DeliveryResult>,
-}
-
-pub(super) type DeliveryResult = Result<Map<String, Value>, String>;
-
-pub(super) fn delivery_result(ok: bool, uncertain: bool, detail: &str) -> DeliveryResult {
-    if !ok && !uncertain {
-        return Err(detail.into());
-    }
-    Ok(Map::from_iter([("accepted".to_string(), Value::Bool(ok))]))
-}
 
 // An empty editor preserves the standalone voice route. Moving the caret
 // never invalidates a countdown, changing the text or files does.
@@ -289,6 +274,7 @@ impl Composers {
             .unwrap_or_else(|_| delivery_result(false, true, ""))
     }
 
+    #[cfg(feature = "media")]
     pub(crate) fn voice_recording(&self, owner: &str, key: Option<&str>) {
         let mut hub = self.lock();
         let mut changed = false;
@@ -311,6 +297,7 @@ impl Composers {
         }
     }
 
+    #[cfg(feature = "media")]
     pub(crate) fn voice_message(&self, key: &str, message: &serde_json::Value) {
         self.lock().local.voice_message(key, message);
         self.changed();
