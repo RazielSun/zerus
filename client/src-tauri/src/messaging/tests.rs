@@ -2246,10 +2246,14 @@ fn only_new_launches_with_the_exact_catalog_project_are_eligible_and_unlink_neve
     worker.advance_launch();
     assert!(worker.launches.is_empty());
     let reason = "Session setup timed out. Add the session to export manually.";
-    assert_eq!(worker.view(Some(&s)).problem, Some(reason));
+    assert_eq!(worker.view(None).problem, Some(reason));
+    let view = worker.view(Some(&s));
+    assert_eq!(view.export_notice, Some(reason));
+    assert_eq!(view.problem, None);
+    assert!(view.suggested.is_some());
     let mut other = s.clone();
     other.session = "elsewhere".into();
-    assert_ne!(worker.view(Some(&other)).problem, Some(reason));
+    assert_eq!(worker.view(Some(&other)).export_notice, None);
     worker.enqueue(delayed);
     worker.set_automatic("-21", Some("p"), Some(false)).unwrap();
     assert!(worker.launches.is_empty());

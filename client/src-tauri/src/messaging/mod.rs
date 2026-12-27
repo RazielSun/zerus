@@ -609,6 +609,8 @@ pub struct View {
     cleanup: bool,
     paused: bool,
     missed_notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    export_notice: Option<&'static str>,
     problem: Option<&'static str>,
     pending: Option<String>,
     expires_in_ms: Option<u64>,
@@ -978,12 +980,21 @@ impl<A: Messenger> Worker<A> {
             cleanup: self.store.cleanup.is_some(),
             paused: link.is_some_and(|l| l.paused),
             missed_notice: link.and_then(|l| l.missed_notice.clone()),
+            // A previous launch failure must not block a fresh manual connection.
+            export_notice: match (s, link, &self.auto_error) {
+                (Some(selection), None, Some((Some(failed), reason))) if selection == failed => {
+                    Some(*reason)
+                }
+                _ => None,
+            },
             problem: self
                 .fault
                 .or(self.poll_error)
                 .or_else(|| {
-                    let (failed, reason) = self.auto_error.as_ref()?;
-                    (s.is_none() || (link.is_none() && failed.as_ref() == s)).then_some(*reason)
+                    self.auto_error
+                        .as_ref()
+                        .filter(|_| s.is_none())
+                        .map(|(_, reason)| *reason)
                 })
                 .or_else(|| {
                     if link.is_none() && account.is_some() {

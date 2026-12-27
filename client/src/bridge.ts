@@ -1383,6 +1383,7 @@ export interface ChatView {
   chat: string | null;
   binding: string | null;
   missed_notice?: string | null;
+  export_notice?: string | null;
   expires_in_ms?: number | null;
   cleanup?: boolean;
   paused: boolean;

@@ -332,6 +332,21 @@ it("pairs and confirms an all-project forum before enabling automatic exports", 
   expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "remove_forum", key: "all" }, undefined);
 });
 
+it("keeps manual connection available after auto-export without replaying topic creation", async () => {
+  const suggested = { key: "project-key", project: "design", title: "Design forum" };
+  const notice = "Topic creation is uncertain. Check Telegram before trying again.";
+  mock.mockResolvedValueOnce({ ...connected, suggested, export_notice: notice })
+    .mockResolvedValue({ ...linked, chat: suggested.title, scope: "project" });
+  mount(true);
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toBe(notice));
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(button("Retry")).toBeUndefined();
+  button("Connect to “Design forum”").click();
+  await vi.waitFor(() => expect(button("Disconnect…")).toBeTruthy());
+  expect(mock).toHaveBeenLastCalledWith("messaging.telegram", { op: "export", key: "project-key" }, target.selection);
+  expect(document.body.textContent).not.toContain(notice);
+});
+
 it("adds and disables a project topic without asking the bot to leave the group", async () => {
   const suggested = { key: "project-key", project: "design", title: "Design forum" };
   const ready = { ...connected, suggested };
