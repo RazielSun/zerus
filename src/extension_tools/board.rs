@@ -29,6 +29,7 @@ fn describe() -> Value {
             "invalid":"Correct path and check again. Unknown and duplicate fields are rejected.",
             "input":"Supply one bounded UTF-8 request.",
             "stale":"Read installed and list. Re-evaluate the intended change against both revisions.",
+            "busy":"The store is in use. No write started. Refresh and review the current revisions.",
             "conflict":"Check the current task, binding, transition and request receipt.",
             "permissions":"Check the enabled package, its board grants and safety status.",
             "unknown":"Never replay. Look up receipt by requestId and compare task history.",

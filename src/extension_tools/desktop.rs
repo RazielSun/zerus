@@ -280,6 +280,7 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
         (0, None) if confirms(&value, &reply) => Ok(reply),
         (1, Some(error)) => {
             let hint = match error {
+                "busy" if value["action"] == "board" => "The package store is busy. This request did not reach the board. Read list again and review both revisions before a new decision.",
                 "stale" if value["action"] == "board" => "Re-read installed and board list. Review both revisions and the active digest.",
                 "conflict" if value["action"] == "board" => "Check request receipt, task ID, current status and exact session binding.",
                 "permissions" if value["action"] == "board" => "Check the enabled package and its current board and tab grants.",

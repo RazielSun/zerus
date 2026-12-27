@@ -538,3 +538,22 @@ fn replacing_a_board_with_a_different_providers_database_fails_closed() {
     );
     assert_eq!(home.list(&b)["revision"], 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn contention_is_a_known_refusal_before_any_board_operation() {
+    let home = Home::new();
+    let pin = home.enabled();
+    let file = std::fs::File::open(home.0.path().join("extension-packages-v1.lock")).unwrap();
+    file.try_lock().unwrap();
+    for req in [
+        json!({"action":"watch","revision":0}),
+        write(0, "job", "create"),
+    ] {
+        assert_eq!(home.board(&pin, req), Err(Error::Busy));
+    }
+    assert_eq!(home.store().read().unwrap_err(), Error::Storage);
+    drop(file);
+    assert_eq!(home.list(&pin)["revision"], 0);
+    assert_eq!(home.list(&pin)["tasks"], json!([]));
+}

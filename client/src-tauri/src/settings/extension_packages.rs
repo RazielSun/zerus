@@ -36,6 +36,7 @@ static WORK: Semaphore = Semaphore::const_new(4);
 pub enum Error {
     Invalid,
     Conflict,
+    Busy,
     Incompatible,
     Permissions,
     Publisher,
