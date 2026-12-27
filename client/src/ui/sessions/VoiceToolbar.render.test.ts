@@ -29,7 +29,7 @@ function mount(initial: Partial<VoiceShown>) {
   const openNotice = vi.fn();
   const voice = { shown, input, openNotice, error: () => undefined } as unknown as SessionVoice;
   const host = document.createElement("div"); document.body.append(host);
-  dispose = render(() => createComponent(VoiceToolbar, { voice }), host);
+  dispose = render(() => createComponent(VoiceToolbar, { voice, hasAudio: false, children: null }), host);
   const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(label));
   const control = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   return { input, openNotice, setShown, button, control };

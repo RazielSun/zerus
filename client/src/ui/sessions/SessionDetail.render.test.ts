@@ -4190,8 +4190,18 @@ it("sends a composed draft only through the voice controller and cancels its cou
     };
     emit({kind:"shown",shown:shown as import("../../store/voice").VoiceShown});
   };
+  const mic = host.querySelector<HTMLButtonElement>(".rec-slot")!;
+  const label = mic.textContent;
+  const draft = host.querySelector(".cmp-draft")!;
+  const classes = draft.className;
   show();
   const chip = () => host.querySelector<HTMLButtonElement>(".cmp-draft .cmp-clips")!;
+  expect(draft.className).toBe(classes);
+  expect(mic.textContent).toBe(label);
+  expect(mic.nextElementSibling).toBe(chip());
+  expect(chip().textContent).toBe("2");
+  expect(host.querySelector(".cmp-send")?.classList.contains("small")).toBe(false);
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recordings attached. Ready to send");
   const list = () => host.querySelector<HTMLElement>(".cmp-clip-pop");
   const fieldBefore = host.querySelector(".cmp-editor");
   expect(chip().getAttribute("aria-label")).toBe("2 recordings, 0:03");
@@ -4220,6 +4230,7 @@ it("sends a composed draft only through the voice controller and cancels its cou
   field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
   await vi.waitFor(()=>expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"send"}));
   show(33);
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recordings attached. Sending in 3 s");
   const edit = vi.fn();
   transport.composer = (name, args) => { if (name === "composer_edit") edit(args?.text); };
   field.value+="!";
@@ -4292,6 +4303,7 @@ it("keeps recording across app switches, previews by the editor and projects onl
   show({});
   const chip = () => host.querySelector<HTMLButtonElement>(".cmp-clips")!;
   expect(chip().getAttribute("aria-label")).toBe("1 recording, 0:04");
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recording attached. Ready to send");
   chip().click();
   const player = () => host.querySelector<HTMLButtonElement>(".cmp-recordings .vp-btn");
   const action = () => host.querySelector<HTMLButtonElement>(".vm-action");
@@ -4309,6 +4321,7 @@ it("keeps recording across app switches, previews by the editor and projects onl
   expect(host.querySelector(".cmp-send .vm-clock")).not.toBeNull();
   const clock = send.querySelector<HTMLElement>(".vm-clock")!;
   expect(clock.textContent).toBe("3");
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recording attached. Sending in 3 s");
   expect(send.textContent).toContain("Stop");
   expect(document.getElementById(send.getAttribute("aria-describedby")!)?.textContent).toBe("Sending in 3 s");
   expect(player()).toBe(original);
@@ -4348,13 +4361,13 @@ it("keeps recording across app switches, previews by the editor and projects onl
   setMenu(undefined);
   show({ review_provider:true, notice_visible:true, notice_detail:"Review the transcription provider before sending." });
   expect(action()?.textContent).toBe("Send");
-  expect(host.querySelector(".vm-warning")?.textContent).toContain("Local");
-  expect(host.querySelector(".vm-warning")?.closest(".vm-state")?.getAttribute("title"))
-    .toBe(host.querySelector(".vm-warning")?.textContent);
+  const issue = () => host.querySelector(".voice-feedback.attention .cmp-draft-notice");
+  expect(issue()?.textContent).toContain("Local");
+  expect(issue()?.getAttribute("title")).toBe(issue()?.textContent);
   expect(host.querySelector(".cmp-clip-pop")).toBeNull();
   show({ provider_tooltip:"Provider changed", send_enabled:false });
   expect(action()?.textContent).toBe("Choose");
-  expect(host.querySelector(".vm-warning")?.textContent).toContain("changed or is unavailable");
+  expect(issue()?.textContent).toContain("changed or is unavailable");
   show({ provider:null, send_enabled:false, providers:[{ label:"Codex", profile:{ direct:uuid(4) } }] });
   expect(action()?.textContent).toBe("Choose");
   host.querySelector<HTMLButtonElement>(".vm-more")!.click();
@@ -4371,10 +4384,11 @@ it("keeps recording across app switches, previews by the editor and projects onl
   setNow(before + 3600);
   expect(action()).toBeNull();
   setNow(before);
-  expect(host.querySelector(".vm-warning")).toBeNull();
+  expect(issue()).toBeNull();
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Sending…");
   show({ state:"uncertain" });
   expect(action()?.textContent).toBe("Check");
-  expect(host.querySelector(".vm-warning")?.textContent).toContain("unconfirmed");
+  expect(issue()?.textContent).toContain("unconfirmed");
   show({ retry_authorized:true });
   expect(action()?.textContent).toBe("Retry");
   show({ needs_save:true });

@@ -1,24 +1,13 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createMemo } from "solid-js";
 import { tr, trc } from "../../i18n";
 import type { SessionVoice } from "../../store/voice";
 
 /** Contents of the Stop button. The clock reads the original send deadline. */
 export function VoiceCountdown(props: { voice: SessionVoice; descriptionId: string }) {
-  const [seconds, setSeconds] = createSignal(3);
-  const [offset, setOffset] = createSignal(0);
-  createEffect(() => {
+  const seconds = () => Math.max(1, props.voice.sendSeconds());
+  const offset = createMemo(() => {
     const end = props.voice.sendDeadline();
-    if (!end) return;
-    setOffset(Math.min(0, end - performance.now() - 3000));
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = () => {
-      const ms = end - performance.now();
-      const left = Math.max(1, Math.ceil(ms / 1000));
-      setSeconds(left);
-      if (left > 1) timer = setTimeout(refresh, Math.ceil(ms - (left - 1) * 1000));
-    };
-    refresh();
-    onCleanup(() => clearTimeout(timer));
+    return end ? Math.min(0, end - performance.now() - 3000) : 0;
   });
   return <>
     <span class="vm-clock tabular" aria-hidden="true" style={{"--vm-offset":offset()+"ms"}}>

@@ -378,7 +378,7 @@
   .act-msg.media header .vm-state { max-height: 32px; }
   .act-msg.media .confirm-body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .act-msg.media .vm-row:not(.video) { margin-top: 3px; }
-  .btn.vm-action { flex: none; min-height: 38px; width: 116px; }
+  .btn.vm-action:not(.cmp-send) { flex: none; min-height: 38px; width: 116px; }
   .vm-row .vm-action { margin-inline-start: auto; }
   .vm-row .vm-action span { min-width: 0; white-space: normal; line-height: 1.15; }
   .act-msg.media .vm-tbtn { margin-inline-start: auto; }
@@ -680,7 +680,7 @@
      thumbnail, "[Image #1] name" over its size, and a separate remove button;
      the 320 px preview sits beside the list. */
   .att-anchor { display: contents; }
-  .tchip.cmp-attachments { width: 36px; justify-content: center; gap: 3px; padding: 0; }
+  .tchip.cmp-attachments, .tchip.cmp-clips { width: 36px; justify-content: center; gap: 3px; padding: 0; }
   .att-pop { position: fixed; z-index: 60; width: 360px; padding: 8px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); display: flex; flex-direction: column; gap: 2px; animation: rise var(--z-motion-base) var(--ease) both; }
   .att-pop.att-drafts { max-width: calc(100vw - 16px); }
   .att-drafts .att-rows { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -713,37 +713,6 @@
   .att-pop .att-preview .att-image { width: 100%; height: min(240px, 30vh); border-radius: 6px; }
   .att-preview pre { margin: 0; max-height: 200px; overflow: hidden; padding: 8px 10px; border-radius: 6px; background: var(--z-color-code-bg); font-size: 11px; line-height: 1.45; white-space: pre-wrap; color: var(--z-color-text-2); }
   .att-preview-cap { display: flex; gap: 8px; justify-content: space-between; padding: 6px 2px 0; font-size: var(--fs-xs); }
-  /* The draft keeps its saved writing height. Only the floating list scrolls. */
-  .cmp-draft.has-audio { background: var(--z-color-field); border-radius: var(--z-radius-xl);
-    outline: 1px solid var(--z-color-accent-muted); outline-offset: -1px; }
-  .cmp-draft.has-audio:focus-within { outline-width: 2px; outline-offset: -2px; }
-  .session-composer .cmp-draft.has-audio .cmp-editor { background: transparent; outline: none; }
-  .session-composer .has-audio .cmp-toolbar { padding: 1px 7px 4px; }
-  .session-composer:not(.stacked) .has-audio .cmp-toolbar { grid-template-columns: minmax(min(55%, 282px), 1fr) minmax(0, max-content); }
-  .has-audio .cmp-model { min-width: 0; overflow: hidden; }
-  .has-audio .cmp-model-suffix { overflow: hidden; text-overflow: ellipsis; }
-  .has-audio .cmp-actions .cmp-send { height: var(--control-h); min-height: 30px; }
-  .has-audio .tchip.rec-slot.append { width: 28px; justify-content: center; padding: 0; }
-  .has-audio .rec-slot.append .rec-label { display: none; }
-  .cmp-toolbar-tools:has(.cmp-clips) { container: recording-tools / inline-size; }
-  .cmp-toolbar-tools .cmp-clips { height: 28px; gap: 5px; border-radius: var(--z-radius-md); }
-  .cmp-clips[aria-expanded=false] .clip-chevron { transform: rotate(180deg); }
-  @container composer (min-width: 520px) and (max-width: 624px) {
-    .has-audio .cmp-model .cmp-model-suffix { display: none; }
-  }
-  .cmp-clips[aria-expanded=true] { box-shadow: inset 0 0 0 1px var(--z-color-accent-muted); }
-  .cmp-clips .clip-time { color: var(--z-color-muted); }
-  .cmp-clips .clip-number { display: none; }
-  @container recording-tools (max-width: 372px) {
-    .cmp-clips .clip-count { display: none; }
-    .cmp-clips .clip-number { display: inline; }
-  }
-  @container recording-tools (max-width: 291px) {
-    .cmp-clips .clip-time { display: none; }
-    .cmp-toolbar-tools .cmp-clips { padding-inline: 5px; gap: 3px; }
-    .cmp-toolbar-tools .cmp-attachments { padding-inline: 5px; }
-    .cmp-toolbar-tools .cmp-files .cmp-attach { width: 26px; }
-  }
   .cmp-clip-pop .att-head { flex: none; align-items: center; justify-content: start; font-size: var(--fs-sm); padding: 0 0 5px 5px; }
   .cmp-clip-pop .att-head .icon-btn { margin-inline-start: auto; }
   .cmp-recordings { min-height: 0; overflow: auto; overscroll-behavior: contain; display: grid; grid-auto-rows: max-content; gap: 5px; }
@@ -767,15 +736,18 @@
   .cmp-recording-options:empty { display: none; }
   .cmp-recording-options .vm-state { display: flex; align-items: center; gap: 6px; color: var(--z-color-warn); font-size: var(--fs-sm); }
   .cmp-recording-options .vm-warning { overflow-wrap: anywhere; }
-  .cmp-toolbar .vm-more { margin-inline-start: 0; }
+  .cmp-toolbar .vm-more { margin-inline-start: 0; width: 24px; height: 24px; }
   /* Reserve the same width when a capture changes between Voice, Video and Stop. */
   .tchip.rec-slot { width: 96px; justify-content: flex-start; }
-  .session-composer .cmp-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 4px 8px; padding-top: 5px; }
+  /* Reserve the same tool area for the microphone, clip count and actions
+     before, during and after capture. Let only long model labels shorten. */
+  .session-composer .cmp-toolbar { display: grid; grid-template-columns: minmax(326px, 1fr) minmax(0, max-content); align-items: center; gap: 4px 8px; padding-top: 5px; }
   .tv-composer .cmp-toolbar { display: flex; align-items: center; gap: 6px; height: 32px; padding: 4px 8px 0; overflow: hidden; }
   .cmp-toolbar-tools { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 32px; overflow-x: auto; scrollbar-width: none; }
   .cmp-toolbar-tools::-webkit-scrollbar { display: none; }
   /* The scrollport clips both axes, including the first and last button's outline. */
   .cmp-toolbar-tools :is(.tchip, .cmp-attach):focus-visible { outline-offset: -2px; }
+  .composer.compact .cmp-toolbar { grid-template-columns: minmax(254px, 1fr) minmax(0, max-content); }
   .composer.stacked .cmp-toolbar { grid-template-columns: minmax(0, 1fr); }
   .composer.stacked .cmp-actions { justify-content: safe flex-end; }
   .composer.compact .cmp-toolbar-tools { gap: 3px; }
@@ -852,6 +824,8 @@
   .recovery-history { width: 100%; height: 240px; resize: none; padding: 10px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); color: var(--z-color-text-2); font: 12px/1.45 var(--z-font-mono); white-space: pre-wrap; }
   /* The notice shares the status row. Its full text opens above it in a popover. */
   .cmp-draft-status { min-width: 0; display: flex; align-items: center; gap: 4px; color: var(--z-color-muted); }
+  .cmp-session-status.voice-feedback :is(.cmp-work-indicator, .cmp-draft-status) { color: var(--z-color-accent); }
+  .cmp-session-status.voice-feedback.attention :is(.cmp-work-indicator, .cmp-draft-status) { color: var(--z-color-warn); }
   .cmp-draft-status.error { color: var(--z-color-danger); }
   .cmp-draft-status.waiting { color: var(--z-color-warn); }
   .cmp-draft-notice { display: flex; min-width: 0; padding: 0; border-radius: 3px; text-align: start; color: inherit; line-height: inherit; }
@@ -1132,6 +1106,9 @@ dialog.session-file { width: min(520px, calc(100vw - 32px)); max-width: calc(100
   .cmp-model { min-width: 0; flex: 0 1 auto; }
   .cmp-model-name { min-width: 0; }
   .cmp-model-suffix, .cmp-model > svg { flex: none; white-space: pre; }
+  @container composer (min-width: 520px) and (max-width: 580px) {
+    .session-composer .cmp-model-suffix { display: none; }
+  }
   .cmp-model > .cmp-model-warn { color: var(--z-color-warn); }
   dialog.cmp-settings-dialog { width: min(420px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
   .cmp-settings-dialog .field { width: 100%; }

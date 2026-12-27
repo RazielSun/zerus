@@ -108,9 +108,12 @@ Linux negotiates them through the desktop portal. A recording starts only
 in Zerus. Global commands require exactly one active recording or countdown.
 The preview shortcut also stops a countdown.
 
-The button beside the microphone shows the number of recordings attached to
-this draft and their total duration when space permits. Open it to stop the
-countdown and review up to five clips in a list above the editor. Each has
+The button beside the microphone shows how many recordings are attached to
+this draft. Its tooltip and the list header include their total duration.
+The editor and toolbar keep the same layout. A check in the status line
+means the recording is attached and waiting for **Send**. A clock shows the
+same time left as **Stop**. Open the list to stop the countdown and review
+up to five clips above the editor. Each has
 playback, transcript and deletion controls. Only one transcript expands at
 a time. Opening a transcript requests recognition from the selected service
 without contacting the agent. Closing the list stops playback. The recording

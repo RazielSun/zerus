@@ -1,6 +1,6 @@
 import { VoiceFeed } from "./voice-draft";
 import { Dropdown } from "../lib/Dropdown";
-import { Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, useContext } from "solid-js";
+import { type JSX, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, useContext } from "solid-js";
 import { Icon } from "../lib/icons";
 import * as bridge from "../../bridge";
 import { recordingLauncher } from "../../extensions/recording";
@@ -18,11 +18,11 @@ export const recordingHint = (shown: VoiceShown) => shown.voice_icon === "send"
   ? tr("Recording. Space starts a 3-second countdown. Esc keeps a preview.")
   : tr("Recording. Space or Esc to preview.");
 
-export function VoiceToolbar(props: { voice: SessionVoice }) {
+export function VoiceToolbar(props: { voice: SessionVoice; hasAudio: boolean; children: JSX.Element }) {
   const shown = () => props.voice.shown();
   const recording = () => shown()?.state === "recording";
   const append = () => shown()?.state === "preview" && !shown()?.video_preview;
-  const isVideo = () => !append() && video();
+  const isVideo = () => !props.hasAudio && video();
   const notice = () => !!shown()?.notice_visible && !shown()?.recording && (!shown()?.preview || shown()?.video_preview);
   const stopPreview = () => !!shown()?.stop_preview && shown()?.voice_icon !== "stop";
   const captureControls = () => stopPreview() || !!shown()?.cancel_visible;
@@ -43,20 +43,21 @@ export function VoiceToolbar(props: { voice: SessionVoice }) {
       return current.voice_icon === "send" ? tr("Finish %1",time) : tr("Stop %1",time);
     }
     return recording() || current?.state === "starting" || current?.state === "saving"
-      ? current?.voice_label : append() ? tr("Record another") : video() ? tr("Video") : tr("Voice");
+      ? current?.voice_label : isVideo() ? tr("Video") : tr("Voice");
   };
   const modeLabel = () => video() ? tr("Switch to voice recording") : tr("Switch to video recording");
-  return <Show when={enabled() || retained()}>
-    <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice(), append:append() }}
-      title={notice() ? shown()?.notice_detail : title()} aria-label={notice() ? shown()?.notice_label : label()}
+  return <Show when={enabled() || retained()} fallback={props.children}>
+    <button type="button" class="tchip rec-slot" classList={{ rec: recording(), warn: notice() }}
+      title={notice() ? shown()?.notice_detail : title()} aria-label={notice() ? shown()?.notice_label : append() ? tr("Record another") : label()}
       aria-haspopup={notice() ? "dialog" : undefined}
       disabled={!notice() && (changingMode() || !shown()?.voice_enabled || (!recording() && isVideo() && support()?.available === false))}
       onClick={() => { if (notice()) props.voice.openNotice(); else if (recording()) void props.voice.input({kind:"finish_recording"}); else if (enabled()) { if (append()) props.voice.stopCountdown(); void props.voice.input({kind:"press"}); } }}>
       <Icon name={notice() ? "circle-alert" : recording() ? icon(shown()?.voice_icon ?? "stop") : isVideo() ? "video" : "mic"} size={13} />
       <span class="rec-label ell">{notice() ? shown()?.notice_label : label()}</span>
     </button>
+    {props.children}
     <Show when={captureControls()} fallback={
-      <button type="button" hidden={append()} class="tchip icon" disabled={changingMode() || !shown()?.mode_enabled || recording()}
+      <button type="button" hidden={props.hasAudio} class="tchip icon" disabled={changingMode() || !shown()?.mode_enabled || recording()}
         aria-label={modeLabel()} title={modeLabel()}
         onClick={() => void switchMode(() => props.voice.input({ kind:"update", input_visible:true }))}>
         <Icon name={video() ? "mic" : "video"} size={13}/>

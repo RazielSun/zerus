@@ -199,7 +199,7 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
   </>;
   const countdownId = createUniqueId();
   const primary = () => <Show when={act()}>{action=>
-    <button type="button" class="btn small vm-action" classList={{"cmp-send":!!editor,primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
+    <button type="button" class="btn vm-action" classList={{small:!editor,"cmp-send":!!editor,primary:action()==="send" || action()==="choose", "vm-countdown":action()==="stop"}}
       aria-describedby={action()==="stop" ? countdownId : undefined}
       disabled={busy() || (action()==="refresh" ? !shown()?.refresh_enabled : ["check","send","retry"].includes(action()) && !shown()?.send_enabled)}
       title={action()==="stop" ? tr("Stop sending and keep the recording") : undefined}
