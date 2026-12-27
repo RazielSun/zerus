@@ -1261,7 +1261,7 @@ const outgoing = (item: TranscriptItem): item is ActivityItem =>
   item.kind === "user" || (item.kind === "receipt" && !item.route);
 
 const TERMINAL_RECEIPT = Symbol("transport-only Activity receipt");
-type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: true };
+type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: TerminalOutboxReceipt };
 
 const TERMINAL_ECHO_SECONDS = 2;
 
@@ -1272,8 +1272,20 @@ function groupCodexActivity(items: TranscriptItem[], events: readonly ActivityEv
   const matches = Array.isArray(summary?.codex_busy_activity_matches) ? summary.codex_busy_activity_matches.slice(0, 64) : [];
   const run = summary?.run_id, conversation = summary?.conversation_id;
   const hasFiles = Array.isArray(summary?.attachment_messages) && summary.attachment_messages.some(row => row?.codex_terminal === true);
-  if (!run || !conversation || (!matches.length && !hasFiles)
-    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  if (!run || !conversation || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  // Direct Codex can journal the native turn without echoing our request ID.
+  // Never guess between two prompts or two receipts for the same turn.
+  const turns = new Map<string, TerminalOutboxReceipt | undefined>();
+  if (scope && (!summary?.agent || summary.agent === "codex")) {
+    for (const item of items) {
+      if (item.kind !== "user") continue;
+      const receipt = (item as TerminalReceiptItem)[TERMINAL_RECEIPT];
+      const turn = receipt?.codex_terminal_turn_id;
+      if (!receipt || !turn || receipt.run_id !== run || receipt.conversation_id !== conversation) continue;
+      turns.set(turn, turns.has(turn) ? undefined : receipt);
+    }
+  }
+  if (!matches.length && !hasFiles && !turns.size) return items;
   const prompts = events.filter(event => event.type === "UserPromptSubmit"
     && (!event.source || event.source === "journal") && event.run_id === run
     && (!event.conversation_id || event.conversation_id === conversation)
@@ -1306,6 +1318,25 @@ function groupCodexActivity(items: TranscriptItem[], events: readonly ActivityEv
       || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
       || typeof match.has_files !== "boolean") continue;
     group(request, `s${match.native_seq}`, match.has_files);
+  }
+
+  if (turns.size) {
+    const unique = new Map<string, ActivityEvent | undefined>();
+    for (const event of events) {
+      const turn = event.codex_activity_turn;
+      if (event.type !== "UserPromptSubmit" || !turn || !turns.has(turn)) continue;
+      unique.set(turn, unique.has(turn) ? undefined : event);
+    }
+    for (const [turn, event] of unique) {
+      const receipt = turns.get(turn);
+      if (!receipt || !event || requests.has(receipt.request_id) || discarded?.has(receipt.request_id)
+        || !Number.isSafeInteger(event.seq) || event.seq! <= 0 || event.message_text_truncated !== false
+        || event.codex_client_id || event.codex_terminal_request_id || event.request_id || event.message_id
+        || event.attachment_request_id || event.attachments?.length || receipt.attachments.length
+        || !receipt.text || receipt.text !== ownMessageText(event)
+        || !receipt.submitted_at || eventAt(event) < receipt.submitted_at) continue;
+      group(receipt.request_id, eventKey(event), false);
+    }
   }
 
   // Only a separate, validated receipt can group an unbound echo. A
@@ -1362,7 +1393,9 @@ function compactTransportCopies(items: TranscriptItem[], events: readonly Activi
     const original = item.local && sent.get(item.local.id);
     const receipt = terminalReceipt(item) ? pending.get(item.id) : undefined;
     const source = original ?? receipt;
-    const at = original?.submitted_at ?? receipt?.queued_at;
+    // A turn-bound receipt never falls back to a nearby equal-text prompt.
+    if (receipt?.codex_terminal_turn_id) continue;
+    const at = original?.submitted_at ?? receipt?.submitted_at ?? receipt?.queued_at;
     if (!source || source.run_id !== scope.run_id || source.conversation_id !== scope.conversation_id
       || source.text !== item.body || typeof at !== "number" || !Number.isFinite(at) || at <= 0) continue;
     let matchText = item.body;
@@ -1576,7 +1609,7 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
   return settled.size ? items.flatMap(item => settled.get(item.id) ?? (hidden.has(item.id) ? [] : [item])) : items;
 }
 
-const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
+const terminalReceipt = (item: ActivityItem) => !!(item as TerminalReceiptItem)[TERMINAL_RECEIPT];
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 type SeparateReceipt = { original: string; duplicate: boolean };
 
@@ -1886,7 +1919,7 @@ export function createTranscriptProjection() {
         const receipt: TerminalReceiptItem = {
           id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at ?? undefined),
           body: row.text ?? row.preview, attachments: attachments({ attachments: row.attachments }),
-          receipt: tr("Sent"), receiptHint: tr(TERMINAL_SUBMITTED), terminalReceipt: true, [TERMINAL_RECEIPT]: true,
+          receipt: tr("Sent"), receiptHint: tr(TERMINAL_SUBMITTED), terminalReceipt: true, [TERMINAL_RECEIPT]: row,
         };
         items.push(receipt);
       }

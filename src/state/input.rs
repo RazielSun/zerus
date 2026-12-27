@@ -279,7 +279,13 @@ impl SendMode {
             let until = std::time::Instant::now() + Duration::from_millis(600);
             return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
                 terminal.capture_until(pane, backend::Capture::Styled, until, 512 * 1024)
-            }, true);
+            }, Some(self));
+        }
+        if matches!(self, Self::CodexOrderedTurn | Self::DesktopOutbox) && record["agent"] == "codex" {
+            let terminal = backend::current();
+            return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
+                terminal.capture(pane, backend::Capture::Styled)
+            }, Some(self));
         }
         checked_send_gate(record)
     }
@@ -1374,6 +1380,21 @@ fn codex_empty_beside_preview(above: &str, prompt: &str, below: &str) -> bool {
         && codex_empty_between_rules(top, input, bottom)
 }
 
+/// A detached terminal can retain cells from an older frame in the two
+/// columns before the faint placeholder. This is a reason to request a
+/// redraw only. It can never count as an empty composer.
+fn codex_overwritten_marker(screen: &str, x: usize, y: usize) -> bool {
+    if x != 2 || y == 0 {
+        return false;
+    }
+    let Some(row) = screen.lines().nth(y) else { return false; };
+    let cells = styled_cells(row, &mut TerminalStyle::default());
+    let [(marker, _), (gap, _), text @ ..] = cells.as_slice() else { return false; };
+    (!matches!(marker, '›' | '»') || *gap != ' ')
+        && text.iter().all(|(ch, style)| !style.inverse && (style.dim || *ch == ' '))
+        && text.iter().map(|(ch, _)| ch).collect::<String>().trim_end() == "Ask Codex to do anything"
+}
+
 /// Codex draws a full-width rule above and below the composer when its theme
 /// does not shade the input. Adjacent, matching rules enclose only the empty
 /// placeholder, so the status area can wrap or disappear independently.
@@ -1881,7 +1902,7 @@ pub(super) fn checked_queue_terminal(
     if codex_tasks::multiple(record) {
         return Err("Codex has separate native tasks; this Terminal action cannot verify the selected conversation".into());
     }
-    terminal_gate_with_capture(record, true, false, backend::current(), &capture, false).map_err(Gate::reason)
+    terminal_gate_with_capture(record, true, false, backend::current(), &capture, None).map_err(Gate::reason)
 }
 
 /// The gate before a task input's first byte, with its typed refusal.
@@ -2050,7 +2071,7 @@ fn terminal_gate_on(
 ) -> std::result::Result<(), Gate> {
     terminal_gate_with_capture(record, empty, sending, terminal, &|pane| {
         terminal.capture(pane, backend::Capture::Styled)
-    }, false)
+    }, None)
 }
 
 fn terminal_gate_with_capture(
@@ -2059,7 +2080,7 @@ fn terminal_gate_with_capture(
     sending: bool,
     terminal: &dyn backend::TerminalBackend,
     capture: &dyn Fn(&str) -> Result<Vec<u8>>,
-    require_empty_queue: bool,
+    send_mode: Option<SendMode>,
 ) -> std::result::Result<(), Gate> {
     terminating::check_mutation(record)?;
     let pane = string(record, "pane");
@@ -2129,6 +2150,15 @@ fn terminal_gate_with_capture(
         if !empty_composer {
             if sending {
                 diagnostic::save(record, screen, cursor_x, cursor_y, true);
+                if matches!(send_mode, Some(SendMode::CodexOrderedTurn | SendMode::DesktopOutbox))
+                    && claim.agent == "codex" && idle_reminder_ready(record) && !codex_tasks::multiple(record)
+                    && codex_overwritten_marker(screen, cursor_x, cursor_y)
+                {
+                    // One fixed ceiling prevents repeated growth on every queue tick.
+                    // Refuse this attempt even after a resize. The next tick must
+                    // verify ownership, queue order and the full new frame again.
+                    let _ = terminal.grow_unviewed(pane, 80);
+                }
                 if string(record, "agent") == "claude"
                     && matches!(composer::read(record, screen, cursor_x, cursor_y), composer::Composer::Text(_))
                     && screen.lines().nth(cursor_y).is_some_and(|row| {
@@ -2156,7 +2186,7 @@ fn terminal_gate_with_capture(
                 dialog: None,
             });
         }
-        if require_empty_queue {
+        if send_mode == Some(SendMode::DesktopNativeAccept) {
             if cursor_x != 5 {
                 return Err(Gate::Waiting {
                     reason: "This Kimi terminal does not expose its busy input queue".into(),

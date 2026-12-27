@@ -262,6 +262,8 @@ pub struct TerminalReceiptView {
     pub run_id: String,
     pub conversation_id: String,
     pub queued_at: Option<f64>,
+    pub submitted_at: Option<f64>,
+    pub codex_terminal_turn_id: Option<String>,
     pub text: String,
     pub preview: String,
     pub attachments: Vec<AttachmentInfo>,
@@ -269,12 +271,24 @@ pub struct TerminalReceiptView {
 }
 
 impl TerminalReceiptView {
-    fn from_original(entry: &Entry, submitted_at: f64) -> Self {
+    fn from_original(entry: &Entry, receipt: &Value, now: f64) -> Self {
+        let submitted_at = receipt["submitted_at"].as_f64().filter(|at| at.is_finite() && *at > 0.0);
+        // Keep only the turn observed at terminal submission for this exact
+        // text. A transport receipt by itself still cannot prove a prompt.
+        let codex_terminal_turn_id = receipt["codex_terminal_turn_id"].as_str()
+            .filter(|turn| entry.target.name.starts_with("codex/")
+                && entry.attachments.is_empty() && !entry.text.trim().is_empty()
+                && receipt["submitted_text"] == entry.text.trim()
+                && submitted_at.is_some()
+                && uuid::Uuid::parse_str(turn).is_ok_and(|id| !id.is_nil() && id.to_string() == *turn))
+            .map(str::to_owned);
         Self {
             request_id: entry.request_id.clone(),
             run_id: entry.target.run_id.clone(),
             conversation_id: entry.target.conversation_id.clone(),
-            queued_at: entry.queued_at.or(Some(submitted_at)),
+            queued_at: entry.queued_at.or(submitted_at).or(Some(now)),
+            submitted_at,
+            codex_terminal_turn_id,
             delivery_in_composer: entry.delivery_in_composer,
             text: entry.text.trim().into(),
             preview: preview(entry),
@@ -1378,6 +1392,8 @@ impl Composers {
                 || entry.target.name.starts_with("claude/") && receipt.is_some_and(|receipt| {
                     zerus_client_core::actions::claude_outbox_prompt(receipt).is_none()
                 }));
+        let terminal_view = receipt.filter(|_| terminal_only)
+            .map(|receipt| TerminalReceiptView::from_original(&entry, receipt, self.now()));
         let codex_queued = exact && receipt.is_some_and(zerus_client_core::actions::codex_outbox_submitted);
         let native_accepted = exact && receipt.is_some_and(|receipt| {
             receipt["kimi_outbox"] == true || (receipt["claude_outbox"] == true && receipt["native"] == "queue")
@@ -1436,11 +1452,8 @@ impl Composers {
                     c.outbox_revision = c.outbox_revision.wrapping_add(1);
                     // Confirmed queue admission frees the next FIFO head immediately.
                     c.queue_check_at = if next_ready { me.now() } else { me.now() + CHECK_INTERVAL };
-                    if terminal_only {
-                        c.terminal_only_outbox.push_back((
-                            entry.target.clone(),
-                            TerminalReceiptView::from_original(&entry, me.now()),
-                        ));
+                    if let Some(view) = terminal_view {
+                        c.terminal_only_outbox.push_back((entry.target.clone(), view));
                         if c.terminal_only_outbox.len() > 64 {
                             c.terminal_only_outbox.pop_front();
                         }

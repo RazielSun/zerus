@@ -3531,6 +3531,33 @@ it("renders one Kimi message through an empty prompt hook, native turn and failu
   expect(host.querySelector("#item-s11")?.textContent).toContain(text);
 });
 
+it("shows a delayed terminal receipt and its native Codex input once after returning to Activity", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(1200);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Delayed Codex"), name: "codex/example/delayed", agent: "codex" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const request = uuid(99903), turn = uuid(99904), text = "Send the delayed message once";
+  const receipt = { ...scope, request_id: request, preview: text, text, queued_at: 100, submitted_at: 3040,
+    codex_terminal_turn_id: turn, attachments: [] };
+  const view = { ...sessionComposer(row), available: true, local: [], terminal_only_outbox: [receipt] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  const native = { run_id: scope.run_id, seq: 7, type: "UserPromptSubmit", at: 3040.44, detail: text,
+    message_text: text, message_text_truncated: false, codex_activity_turn: turn };
+  receive({ ...emptyBatch(), composer: { ...view, rev: 2 }, activity: [
+    { computer: "", key, kind: "replace", payload: { events: [native], cursor: 7 } },
+    { computer: "", key, kind: "state", payload: { rev: 2, value: scope } },
+  ] });
+  await vi.waitFor(() => {
+    const original = host.querySelector(`#item-local-${request}`);
+    expect(original?.textContent).toContain(text);
+    expect(original?.querySelector(".act-receipt, .act-stamp")?.getAttribute("title")).toContain("Codex input at");
+    expect(host.querySelectorAll(".act-msg.k-user")).toHaveLength(1);
+    expect(host.querySelector("#item-s7")).toBeNull();
+  });
+});
+
 it("keeps busy Codex matching evidence in the outgoing status tooltip", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;

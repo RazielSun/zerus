@@ -1117,6 +1117,8 @@ export type WaitingRemovalIntent =
 export type DeliveryObservation = "accepted" | "no_input" | "unresolved";
 export interface TerminalOutboxReceipt {
   request_id: string;
+  submitted_at?: number | null;
+  codex_terminal_turn_id?: string | null;
   run_id: string;
   conversation_id: string;
   queued_at?: number | null;
