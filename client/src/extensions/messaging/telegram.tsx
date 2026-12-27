@@ -29,6 +29,7 @@ export const telegram = {
     topics: [{ label: trNoop("Bot token"), anchor: "telegram", aliases: trNoop("External Chat") },
       { label: trNoop("Collect forwards"), anchor: "telegram", aliases: trNoop("Send collected messages") },
       { label: trNoop("Voice notes"), anchor: "telegram", aliases: trNoop("Voice provider") },
+      { label: trNoop("Bot profile"), anchor: "telegram", aliases: trNoop("Sync profile") },
       { label: trNoop("Progress updates"), anchor: "telegram", aliases: trNoop("Send progress updates") },
       { label: trNoop("Card icons"), anchor: "telegram", aliases: trNoop("Group colors") },
       { label: trNoop("Topic groups"), anchor: "telegram", aliases: trNoop("Automatic export") }],

@@ -188,6 +188,12 @@ impl Store {
         (actor == self.account.as_ref()?.owner.id || self.grant(i, actor).is_some()).then_some(i)
     }
 
+    pub(super) fn menu_grant(&self, i: usize, actor: i64, date: i64) -> Option<bool> {
+        self.grant(i, actor)
+            .filter(|grant| date > grant.since)
+            .map(|grant| grant.manager)
+    }
+
     pub(super) fn trusted_count(&self, i: usize) -> usize {
         self.members(&Target::Session(i)).count()
     }

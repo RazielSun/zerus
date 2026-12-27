@@ -695,3 +695,135 @@ fn incomplete_album_receipt_never_triggers_fallback() {
     ));
     server.join().unwrap();
 }
+
+#[test]
+fn existing_branding_is_preserved_and_sync_uses_only_the_chosen_bundled_photo() {
+    use super::super::profile::{Avatar, Step};
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        let photos = exchange(
+            &listener,
+            "POST /bot1:fixture/getUserProfilePhotos",
+            200,
+            br#"{"ok":true,"result":{"total_count":1,"photos":[[]]}}"#,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&photos).unwrap()["user_id"],
+            1
+        );
+        for lang in ["", "ru"] {
+            for method in [
+                "setMyShortDescription",
+                "setMyDescription",
+                "setMyCommands",
+                "setMyCommands",
+            ] {
+                let body = exchange(
+                    &listener,
+                    &format!("POST /bot1:fixture/{method}"),
+                    200,
+                    br#"{"ok":true,"result":true}"#,
+                );
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["language_code"], lang);
+                assert!(body.get("name").is_none());
+            }
+        }
+        let photo = exchange(
+            &listener,
+            "POST /bot1:fixture/setMyProfilePhoto",
+            200,
+            br#"{"ok":true,"result":true}"#,
+        );
+        let text = String::from_utf8_lossy(&photo);
+        assert!(
+            text.contains("name=\"photo\"")
+                && text.contains("attach://avatar")
+                && text.contains("\"static\"")
+        );
+        assert!(text.contains("name=\"avatar\"; filename=\"zerus.jpg\""));
+        let selected = include_bytes!("../../../../public/telegram/pilot.jpg");
+        assert!(photo.windows(selected.len()).any(|part| part == selected));
+    });
+    let selected = Avatar::Pilot;
+    assert_eq!(
+        api.profile_step(Step::Inspect(0), selected),
+        Ok(Step::Preserve)
+    );
+    let mut step = Step::Apply(0);
+    for _ in 0..9 {
+        step = api.profile_step(step, selected).unwrap();
+    }
+    assert_eq!(step, Step::Synced);
+    server.join().unwrap();
+}
+
+#[test]
+fn upgrade_requires_every_profile_field_to_be_empty_before_writing() {
+    use super::super::profile::{Avatar, Step};
+    let (listener, api) = loopback();
+    let server = std::thread::spawn(move || {
+        exchange(
+            &listener,
+            "POST /bot1:fixture/getUserProfilePhotos",
+            200,
+            br#"{"ok":true,"result":{"total_count":0,"photos":[]}}"#,
+        );
+        for lang in ["", "ru"] {
+            for (method, value) in [
+                ("getMyShortDescription", json!({"short_description":""})),
+                ("getMyDescription", json!({"description":""})),
+                ("getMyCommands", json!([])),
+                ("getMyCommands", json!([])),
+            ] {
+                let body = exchange(
+                    &listener,
+                    &format!("POST /bot1:fixture/{method}"),
+                    200,
+                    json!({"ok":true,"result":value}).to_string().as_bytes(),
+                );
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap()["language_code"],
+                    lang
+                );
+            }
+        }
+        for lang in ["", "ru"] {
+            let body = exchange(
+                &listener,
+                "POST /bot1:fixture/getMyCommands",
+                200,
+                br#"{"ok":true,"result":[]}"#,
+            );
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["language_code"], lang);
+            assert_eq!(request["scope"]["type"], "default");
+        }
+        exchange(
+            &listener,
+            "POST /bot1:fixture/getMyShortDescription",
+            200,
+            br#"{"ok":true,"result":{"short_description":"Personal"}}"#,
+        );
+        exchange(
+            &listener,
+            "POST /bot1:fixture/getMyDescription",
+            200,
+            br#"{"ok":true,"result":{}}"#,
+        );
+    });
+    let mut step = Step::Inspect(0);
+    for _ in 0..11 {
+        step = api.profile_step(step, Avatar::Mark).unwrap();
+    }
+    assert_eq!(step, Step::Apply(0));
+    assert_eq!(
+        api.profile_step(Step::Inspect(1), Avatar::Mark),
+        Ok(Step::Preserve)
+    );
+    assert_eq!(
+        api.profile_step(Step::Inspect(2), Avatar::Mark),
+        Err(UNAVAILABLE)
+    );
+    server.join().unwrap();
+}

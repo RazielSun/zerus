@@ -236,6 +236,9 @@ impl<A: Messenger> Worker<A> {
             );
         }
         if Instant::now() >= *next {
+            // One bounded setup operation per poll. Pairing and ordinary
+            // message delivery remain available during profile sync.
+            self.advance_profile();
             self.poll_error = self.tick().err();
             self.clear_idle_poll_error();
             *next = Instant::now()

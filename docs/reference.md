@@ -2751,6 +2751,35 @@ leave this switch unchanged.
    message. Zerus skips messages already queued for that group at confirmation.
    If it cannot check the whole queue, let pending updates clear and retry.
 
+#### Bot profile and private messages
+
+When you confirm a dedicated bot, Zerus sets the public photo, profile
+summary, welcome description and command menus in English and Russian. It
+keeps the name and username you chose. For a bot connected before this
+feature, Zerus first checks the photo, descriptions and menus. If it finds
+custom content or cannot verify that these fields are empty, it leaves
+the profile alone.
+
+Use **Settings → Integrations → Telegram → Bot profile → Sync profile…**
+to select one of five photos. Confirm **Sync profile** to replace the public
+photo, descriptions and menus. This keeps groups and access rules intact.
+Zerus leaves later edits in Telegram alone. An interrupted sync can leave
+some fields updated. Check Telegram before starting another sync.
+
+Open the bot in private and send `/start` or `/help` while the connected
+desktop is online. The bot answers in the sender's Telegram language
+(Russian or English, with English as the fallback).
+
+- Visitors get a short introduction and links to [Zerus](https://zerus.dev/).
+- Members get instructions for sending tasks and collecting messages.
+  Managers also see how to use `/allow` and `/revoke` in eligible groups.
+- Only the owner sees buttons for up to five recently connected chats.
+  These links do not invite people to a group.
+
+Private commands work before the first session is linked. They never submit
+an agent request, change permissions or confirm a pairing. The setup link
+uses its own one-time code. Forwarded or stale commands are ignored.
+
 #### Sharing a group with topics
 
 In **Settings → Integrations → Telegram**, a connected bot and the groups

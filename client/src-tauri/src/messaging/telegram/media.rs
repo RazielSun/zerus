@@ -286,7 +286,7 @@ fn multipart(
     body
 }
 
-fn text_part(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
+pub(super) fn text_part(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
     body.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
@@ -302,7 +302,7 @@ fn address_parts(body: &mut Vec<u8>, boundary: &str, chat: Address) {
     }
 }
 
-fn file_part(body: &mut Vec<u8>, boundary: &str, field: &str, file: &Attachment) {
+pub(super) fn file_part(body: &mut Vec<u8>, boundary: &str, field: &str, file: &Attachment) {
     let name = cache_name(&file.name);
     let mime = &file.mime; // Sniffed locally from the verified attachment bytes.
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
