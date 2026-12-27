@@ -10,6 +10,7 @@ import { mediaTime, RecordingStrip } from "./RecordingStrip";
  * Closing the list also releases the active player and its local media URL. */
 export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; issue?: string }) {
   let anchor!: HTMLButtonElement;
+  let closeButton: HTMLButtonElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
   const count = () => props.clips.length;
@@ -27,6 +28,15 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
     setOpen(true);
   };
   createEffect(on(createMemo(() => props.voice.shown()?.key), () => close(), { defer: true }));
+  // The dialog normally restores focus to the trash button. If that row was
+  // removed, keep keyboard navigation in the list without selecting Delete.
+  createEffect(on(count, (size, previous) => {
+    if (!open() || !size || previous === undefined || size >= previous) return;
+    queueMicrotask(() => {
+      if (closeButton?.isConnected && document.activeElement === document.body)
+        closeButton.focus({ preventScroll: true });
+    });
+  }));
   // A new warning must not be hidden under the open list.
   createEffect(on(createMemo(() => props.issue), issue => { if (issue) close(); }, { defer: true }));
   createEffect(() => {
@@ -44,11 +54,12 @@ export function RecordingList(props: { voice: SessionVoice; clips: VoiceClip[]; 
       <span class="tabular">{count()}</span>
     </button>
     <ChipPopover open={open()} anchor={anchor} fitComposer width={456} keyboard
+      suspendOutsideDismiss={props.voice.ask()?.kind === "discard"}
       label={tr("Voice recordings")} class="cmp-clip-pop" onClose={close}>
       <div class="att-head">
         <b>{tr("Voice recordings")}</b>
         <span class="dim tabular">{summary()}</span>
-        <button type="button" class="icon-btn" aria-label={tr("Close")} onClick={() => close(true)}>
+        <button ref={closeButton} type="button" class="icon-btn" aria-label={tr("Close")} onClick={() => close(true)}>
           <Icon name="x" size={15}/>
         </button>
       </div>

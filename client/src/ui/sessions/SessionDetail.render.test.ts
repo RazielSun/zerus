@@ -4248,6 +4248,67 @@ it("sends a composed draft only through the voice controller and cancels its cou
   expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"discard_clip",id:clips[0].id});
 });
 
+it("keeps the recordings list open through discard decisions until the last clip is removed", async () => {
+  let emit!: Parameters<typeof bridge.voiceOpen>[1];
+  const connect = vi.spyOn(bridge, "voiceOpen").mockImplementation(async (_, receive) => { emit = receive; });
+  const commands = vi.spyOn(bridge, "voiceInput").mockResolvedValue();
+  const close = vi.spyOn(bridge, "voiceClose").mockResolvedValue();
+  onTestFinished(() => { connect.mockRestore(); commands.mockRestore(); close.mockRestore(); });
+  const row = fixtureRow("Discard a recording");
+  const view = { ...sessionComposer(row), available:true, unavailable_reason:"", can_send:true };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  await open(row);
+  const clips = [1,2].map(n => ({ id:uuid(n), waveform:[], duration_ms:n*1000, transcript:"Note "+n }));
+  const show = (remaining: typeof clips, saving = false) => {
+    const shown: Partial<import("../../store/voice").VoiceShown> = {
+      key:view.key, state:saving ? "saving" : remaining.length ? "preview" : "idle",
+      id:remaining.at(-1)?.id ?? "", clips:remaining, discard_enabled:!saving, checking_providers:true,
+    };
+    emit({kind:"shown", shown:shown as import("../../store/voice").VoiceShown});
+  };
+  show(clips);
+  const chip = host.querySelector<HTMLButtonElement>(".cmp-clips")!;
+  chip.click();
+  await flush();
+  const panel = host.querySelector<HTMLElement>(".cmp-clip-pop")!;
+  panel.querySelector<HTMLButtonElement>(".vm-tbtn")!.click();
+  const decide = async (ticket: number, decision: "keep" | "discard" | "escape") => {
+    const trash = panel.querySelectorAll<HTMLButtonElement>(".vm-trash");
+    const trigger = trash[trash.length - 1];
+    trigger.focus();
+    trigger.click();
+    await flush();
+    emit({kind:"ask", ask:{kind:"discard", ticket, session:"example"}});
+    await flush();
+    const dialog = host.querySelector<HTMLDialogElement>('dialog[aria-labelledby="voice-dialog-title"][open]')!;
+    if (decision === "escape") {
+      dialog.dispatchEvent(new Event("cancel", {cancelable:true}));
+    } else {
+      const button = dialog.querySelector<HTMLButtonElement>(decision === "discard" ? ".solid-danger" : "[data-initial]")!;
+      button.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}));
+      button.click();
+    }
+    await flush();
+    expect(commands).toHaveBeenLastCalledWith(expect.any(String),view.handle,{kind:"confirm",ticket,confirmed:decision==="discard"});
+    expect(dialog.open).toBe(false);
+    expect(host.querySelector(".cmp-clip-pop")).toBe(panel);
+    expect(chip.getAttribute("aria-expanded")).toBe("true");
+  };
+  await decide(1, "keep");
+  await decide(2, "escape");
+  await decide(3, "discard");
+  show(clips.slice(0,1), true);
+  show(clips.slice(0,1));
+  await flush();
+  expect(panel.querySelectorAll(".recording-strip")).toHaveLength(1);
+  expect(panel.querySelector(".vm-text")?.textContent).toBe("Note 1");
+  expect(document.activeElement).toBe(panel.querySelector(".att-head button"));
+  await decide(4, "discard");
+  show([]);
+  expect(host.querySelector(".cmp-clip-pop")).toBeNull();
+  expect(host.querySelector(".cmp-clips")).toBeNull();
+});
+
 it("keeps recording across app switches, previews by the editor and projects only a receipt in Activity", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);

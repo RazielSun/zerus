@@ -114,8 +114,10 @@ The editor and toolbar keep the same layout. A check in the status line
 means the recording is attached and waiting for **Send**. A clock shows the
 same time left as **Stop**. Open the list to stop the countdown and review
 up to five clips above the editor. Each has
-playback, transcript and deletion controls. Only one transcript expands at
-a time. Opening a transcript requests recognition from the selected service
+playback, transcript and deletion controls. The list stays open when you
+cancel a deletion or remove one of several recordings. Removing the last
+recording closes the list. Only one transcript expands at a time.
+Opening a transcript requests recognition from the selected service
 without contacting the agent. Closing the list stops playback. The recording
 menu holds provider selection, refresh and details.
 

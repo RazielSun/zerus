@@ -9,6 +9,7 @@ export function ChipPopover(props: {
   class?: string;
   keyboard?: boolean;
   fitComposer?: boolean;
+  suspendOutsideDismiss?: boolean;
   onClose: (returnFocus: boolean) => void;
   children: JSX.Element;
 }) {
@@ -16,7 +17,8 @@ export function ChipPopover(props: {
   let pop: HTMLDivElement | undefined;
   const close = (returnFocus: boolean) => props.onClose(returnFocus);
   const outside = (event: PointerEvent) => {
-    if (props.open && !pop?.contains(event.target as Node) && !props.anchor.contains(event.target as Node)) close(false);
+    if (!props.open || props.suspendOutsideDismiss) return;
+    if (!pop?.contains(event.target as Node) && !props.anchor.contains(event.target as Node)) close(false);
   };
   onMount(() => addEventListener("pointerdown", outside, true));
   onCleanup(() => removeEventListener("pointerdown", outside, true));
