@@ -523,6 +523,12 @@ pub(crate) trait TerminalBackend: Sync {
     fn grow_unviewed(&self, _pane: &str, _rows: u16) -> Result<bool> {
         Ok(false)
     }
+    /// Ask an unviewed terminal to redraw without any keyboard input.
+    /// A redraw never proves that the composer is ready for delivery.
+    fn repaint_prompt(&self, claim: &InputClaim, _request: &str) -> Result<()> {
+        // Hosts without a pane-local request marker retain the fixed ceiling.
+        self.grow_unviewed(claim.pane, 80).map(|_| ())
+    }
     /// Send keys in order. An empty list still checks that the pane exists.
     fn send(&self, _pane: &str, _keys: &[Key]) -> Result<()> {
         Err(UNSUPPORTED.into())

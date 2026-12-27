@@ -3623,9 +3623,19 @@ exact native composer, preserves earlier input and leaves the message waiting
 if the terminal holds an unsent draft.
 If an idle Codex terminal still shows its dim empty placeholder but the
 prompt marker is overwritten, a desktop queue check can request a redraw.
-It can grow a detached, automatically sized single-pane window to 80 rows.
-That check sends no input. The next check verifies the new frame and queue
-order before sending. Activity keeps the queue time and shows the Codex
+In tmux, Zerus grows a detached, automatically sized single-pane window
+by one row, up to 192 rows. It skips linked windows and remembers the last
+request on the pane to avoid repeated resizing. Other supported terminal
+hosts keep the fixed 80-row target. That check sends no input. The next
+check verifies the new frame and queue order before sending.
+
+**Ready** describes the agent's activity. **Waiting for Terminal** on a
+queued Codex message means the last check stopped before input. Use
+**Check Terminal** to look for an unfinished draft or an open dialog.
+Leave the original in Queue. Sending resumes automatically once the
+prompt is clear. Later messages wait behind the first one.
+
+Activity keeps the queue time and shows the Codex
 input time in the status tooltip when a text-only terminal receipt and one
 prompt share the same run, conversation, native turn and full text. This
 display match never triggers another send.

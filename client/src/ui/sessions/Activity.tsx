@@ -75,6 +75,7 @@ import { createOwnMessageNavigation, setOwnMessageNavigation } from "./own-messa
 export { Body } from "./MarkdownBody";
 import { activityAll, activityFlow, activityRange, measureActivityRows, activitySelectionIndexes, activitySelectionText, activityText, activityTexts, activityVirtualOffset, selectActivityAll, selectionCoversActivity } from "./activity-virtual";
 import { captionText, statusOf } from "./SessionCard";
+import { terminalWait } from "./types";
 import type { ActivityItem, ItemAttachment, LocalItem, MediaMessage, OutboxItem, Session, TranscriptItem } from "./types";
 import { lazyView } from "../lazy-view";
 import { LazyBoundary } from "../lazy-boundary";
@@ -1005,6 +1006,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (!view || !row) return [];
     const queue = view.queue;
     const head = queue[0];
+    const held = terminalWait(row, head);
+    const blocking = head?.state === "unknown" || head?.state === "failed" ? head.state : held ? "terminal" : undefined;
     const proof = view.discard_binding ?? view.queue_binding;
     const binding = proof && proof.handle === view.handle && proof.key === view.key
       && (view.queue_revision === undefined || proof.queue_revision === view.queue_revision)
@@ -1016,6 +1019,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     return queue.map((item, index) => ({
       ...item,
       handle: view.handle,
+      terminal_wait: index === 0 && held,
       binding: view.discard_binding ? undefined : binding,
       discard: view.discard_binding ? binding : undefined,
       can_check_delivery: index === 0 && row.cmd === "claude" && !row.parent
@@ -1024,8 +1028,8 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
       can_check_terminal: row.state === "running" && item.can_check_terminal === true && !item.target_changed && !!item.run_id && !!item.conversation_id
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
-      blockedBy: index > 0 && item.state === "waiting" && (head?.state === "unknown" || head?.state === "failed")
-        ? { requestId: head.request_id, preview: head.preview, state: head.state } : undefined,
+      blockedBy: index > 0 && item.state === "waiting" && head && blocking
+        ? { requestId: head.request_id, preview: head.preview, state: blocking } : undefined,
     }));
   });
   const project = createActivityProjections();

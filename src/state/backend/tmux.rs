@@ -932,6 +932,33 @@ impl TerminalBackend for Tmux {
         )?;
         resized.map(|_| true)
     }
+    fn repaint_prompt(&self, claim: &InputClaim, request: &str) -> Result<()> {
+        // A pane-local marker bounds retries of the same FIFO head across CLI
+        // invocations. It dies with the pane and contains no message text.
+        let pane = claim.pane;
+        let frame = tmux(&owned(&[
+            "display-message", "-p", "-t", pane,
+            concat!("#{@hgs_run}\t#{session_name}\t#{session_attached}\t#{window_panes}\t",
+                "#{window_linked}\t#{pane_in_mode}\t#{pane_dead}\t#{window_height}\t#{@hgs_prompt_refresh}"),
+        ]), true)?;
+        let frame = String::from_utf8_lossy(&frame.stdout);
+        let fields: Vec<_> = frame.trim_end_matches('\n').split('\t').collect();
+        let [run, name, "0", "1", "0", "0", "0", height, last] = fields.as_slice() else {
+            return Ok(());
+        };
+        let Ok(rows) = height.parse::<u16>() else { return Ok(()) };
+        if *run != claim.run_id || *name != claim.name || *last == request
+            || rows >= crate::state::question_terminal::MAX_UNVIEWED_ROWS
+        {
+            return Ok(());
+        }
+        // Reuse the detached-window size and option checks. A one-row
+        // SIGWINCH makes Codex repaint the prompt and the surrounding rows.
+        if self.grow_unviewed(pane, rows + 1)? {
+            tmux(&owned(&["set-option", "-p", "-t", pane, "@hgs_prompt_refresh", request]), true)?;
+        }
+        Ok(())
+    }
     fn send(&self, pane: &str, keys: &[Key]) -> Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if crate::state::effort::picker_entered() && keys.len() != 1 {

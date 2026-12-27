@@ -249,7 +249,7 @@ fn queued_views_carry_complete_russian_and_english_text_beside_the_preview() {
             state: State::Waiting,
         };
         let expected_preview = format!("{}…", text.chars().take(240).collect::<String>());
-        let rows = view(std::slice::from_ref(&entry), "draft", None);
+        let rows = view(std::slice::from_ref(&entry), "draft", None, None);
         assert_eq!(rows[0].text, text);
         assert_eq!(rows[0].preview, expected_preview);
         let receipt = TerminalReceiptView::from_original(&entry, &Value::Null, 100.0);
@@ -1094,7 +1094,7 @@ fn ordinary_ready_send_attempts_immediately_and_a_proven_busy_result_keeps_the_o
         c.observe(&state(selected));
         let name = target.name.clone();
         *lock(&fake.outcome) = Box::new(move |_, id| Outcome::Done {
-            receipt: json!({"status":"waiting_for_idle", "proof":"native_input_lock",
+            receipt: json!({"status":"waiting_for_idle", "proof":"native_input_lock", "terminal_wait": true,
                 "request_id":id, "name":name, "run_id":"run-1", "conversation_id":"conv-1"}),
             cleanup: None,
         });
@@ -1122,6 +1122,8 @@ fn ordinary_ready_send_attempts_immediately_and_a_proven_busy_result_keeps_the_o
         });
         assert_eq!(waiting.waiting_in_zerus[0].request_id, original.request_id);
         assert_eq!(waiting.waiting_in_zerus[0].queued_at, original.queued_at);
+        assert_eq!(waiting.waiting_in_zerus[0].terminal_wait, agent == "codex");
+        assert_eq!(waiting.waiting_in_zerus[0].can_check_terminal, agent == "codex");
         assert_eq!(lock(&fake.calls).len(), 1);
         assert!(matches!(
             lock(&fake.calls)[0].1,
@@ -1130,6 +1132,7 @@ fn ordinary_ready_send_attempts_immediately_and_a_proven_busy_result_keeps_the_o
 
         let next = enqueue(&c, "second");
         assert_ne!(next.waiting_in_zerus[1].request_id, original.request_id);
+        assert!(!next.waiting_in_zerus[1].terminal_wait);
         assert_eq!(
             lock(&fake.calls).len(),
             1,

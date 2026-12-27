@@ -569,6 +569,8 @@ pub(crate) struct Composer {
     queue_editing: bool,
     queue_writing: bool,
     queue_check_at: f64,
+    /// Last confirmed pre-input refusal, scoped to the original queue head.
+    terminal_wait: Option<String>,
     /// In-memory generation for explicit Skip confirmations; not a dispatch permit.
     outbox_revision: u64,
     /// The native Check result that may admit Restore for this exact head.
@@ -636,6 +638,7 @@ impl Composer {
             queue_editing: false,
             queue_writing: false,
             queue_check_at: 0.0,
+            terminal_wait: None,
             outbox_revision: 0,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             delivery_check: None,
@@ -2241,7 +2244,7 @@ impl Composers {
                 && !session.earlier_input_held,
             previous_message_pending: session.previous_message_pending,
             earlier_input_held: session.earlier_input_held,
-            waiting_in_zerus: outbox::view(&composer.outbox, key, context.as_ref()),
+            waiting_in_zerus: outbox::view(&composer.outbox, key, context.as_ref(), composer.terminal_wait.as_deref()),
             queue_revision: composer.outbox_revision,
             cold_queue: context.as_ref().and_then(|ctx| self.cold_queue(hub, ctx)),
             queue_compacting: composer.queue_compact.is_some(),

@@ -1291,6 +1291,21 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   expect(host.querySelector(".cmp-hint")).toBeNull();
   expect(host.querySelector(".activity > .sr-only[role=status]")?.textContent).toBe(lang === "ru" ? "В очереди Zerus" : "Queued in Zerus");
 
+  for (const state of ["waiting", "reserved"] as const) {
+    receive({ ...emptyBatch(), composer: { ...initial, text_epoch: 4, waiting_in_zerus: [
+      { ...localQueue[0], state, terminal_wait: true, can_check_terminal: true }, ...localQueue.slice(1),
+    ] } });
+    await flush();
+    expect(firstStamp.textContent).toContain(lang === "ru" ? "Ожидание терминала" : "Waiting for Terminal");
+    expect(waitingRows()[0].textContent).toContain(lang === "ru" ? "поле ввода Codex" : "empty Codex prompt");
+    expect(waitingRows()[0].querySelector(".act-outbox-actions")?.textContent)
+      .toContain(lang === "ru" ? "Проверить терминал" : "Check Terminal");
+    expect(waitingRows()[1].textContent).toContain(lang === "ru" ? "Ждёт отправки первого сообщения" : "Waiting for the first message");
+  }
+  receive({ ...emptyBatch(), composer: { ...initial, text_epoch: 4, waiting_in_zerus: [...localQueue] } });
+  await flush();
+  expect(waitingRows()[0].querySelector(".act-inbox-hint")).toBeNull();
+
   editor().value = "fourth draft still editable";
   editor().dispatchEvent(new Event("input", { bubbles: true }));
   const confirmed: LocalMessage = {

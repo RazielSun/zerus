@@ -1077,6 +1077,7 @@ export interface WaitingMessage {
   attachments?: Pick<AttachmentView, "name" | "mime" | "reference" | "bytes">[];
   state: "waiting" | "reserved" | "unknown" | "failed";
   target_changed?: boolean;
+  terminal_wait?: boolean;
   can_check_terminal?: boolean;
   can_check_delivery?: boolean;
   delivery_in_composer?: boolean;

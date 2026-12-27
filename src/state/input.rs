@@ -266,7 +266,25 @@ pub(super) fn supports_native_accept(record: &Value) -> bool {
     }
 }
 
+enum TerminalOffer<'a> {
+    KimiQueue,
+    CodexOutbox(&'a str),
+}
+
 impl SendMode {
+    fn check_initial_send_gate(self, record: &Value, request: &str) -> std::result::Result<(), Gate> {
+        if matches!(self, Self::CodexOrderedTurn | Self::DesktopOutbox)
+            && record["agent"] == "codex" && idle_reminder_ready(record)
+            && !codex_tasks::multiple(record)
+        {
+            let terminal = backend::current();
+            return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
+                terminal.capture(pane, backend::Capture::Styled)
+            }, Some(TerminalOffer::CodexOutbox(request)));
+        }
+        self.check_send_gate(record)
+    }
+
     fn check_send_gate(self, record: &Value) -> std::result::Result<(), Gate> {
         // The native queue never types into the composer's current draft or dialog.
         if self == Self::CodexQueue {
@@ -279,13 +297,7 @@ impl SendMode {
             let until = std::time::Instant::now() + Duration::from_millis(600);
             return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
                 terminal.capture_until(pane, backend::Capture::Styled, until, 512 * 1024)
-            }, Some(self));
-        }
-        if matches!(self, Self::CodexOrderedTurn | Self::DesktopOutbox) && record["agent"] == "codex" {
-            let terminal = backend::current();
-            return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
-                terminal.capture(pane, backend::Capture::Styled)
-            }, Some(self));
+            }, Some(TerminalOffer::KimiQueue));
         }
         checked_send_gate(record)
     }
@@ -2080,7 +2092,7 @@ fn terminal_gate_with_capture(
     sending: bool,
     terminal: &dyn backend::TerminalBackend,
     capture: &dyn Fn(&str) -> Result<Vec<u8>>,
-    send_mode: Option<SendMode>,
+    offer: Option<TerminalOffer<'_>>,
 ) -> std::result::Result<(), Gate> {
     terminating::check_mutation(record)?;
     let pane = string(record, "pane");
@@ -2150,14 +2162,12 @@ fn terminal_gate_with_capture(
         if !empty_composer {
             if sending {
                 diagnostic::save(record, screen, cursor_x, cursor_y, true);
-                if matches!(send_mode, Some(SendMode::CodexOrderedTurn | SendMode::DesktopOutbox))
-                    && claim.agent == "codex" && idle_reminder_ready(record) && !codex_tasks::multiple(record)
-                    && codex_overwritten_marker(screen, cursor_x, cursor_y)
-                {
-                    // One fixed ceiling prevents repeated growth on every queue tick.
-                    // Refuse this attempt even after a resize. The next tick must
-                    // verify ownership, queue order and the full new frame again.
-                    let _ = terminal.grow_unviewed(pane, 80);
+                if let Some(TerminalOffer::CodexOutbox(request)) = offer {
+                    if codex_overwritten_marker(screen, cursor_x, cursor_y) {
+                        // Refuse this attempt even after a resize. The next tick must
+                        // verify ownership, queue order and the full new frame again.
+                        let _ = terminal.repaint_prompt(&claim, request);
+                    }
                 }
                 if string(record, "agent") == "claude"
                     && matches!(composer::read(record, screen, cursor_x, cursor_y), composer::Composer::Text(_))
@@ -2186,7 +2196,7 @@ fn terminal_gate_with_capture(
                 dialog: None,
             });
         }
-        if send_mode == Some(SendMode::DesktopNativeAccept) {
+        if matches!(offer, Some(TerminalOffer::KimiQueue)) {
             if cursor_x != 5 {
                 return Err(Gate::Waiting {
                     reason: "This Kimi terminal does not expose its busy input queue".into(),
@@ -2489,9 +2499,13 @@ fn dispatch_send(
                 } else {
                     return Err(witness.reason);
                 };
-                json!({"schema": 1, "status": status, "proof": "native_input_lock", "transport": "terminal",
+                let mut receipt = json!({"schema": 1, "status": status, "proof": "native_input_lock", "transport": "terminal",
                     "request_id": witness.request_id, "name": witness.name, "run_id": witness.run_id,
-                    "conversation_id": witness.conversation_id, "input_sha256": witness.digest, "reason": witness.reason})
+                    "conversation_id": witness.conversation_id, "input_sha256": witness.digest, "reason": witness.reason});
+                if name.starts_with("codex/") && witness.waiting && !witness.idle_refusal {
+                    receipt["terminal_wait"] = json!(true);
+                }
+                receipt
             }
             Err(Failure::Unknown(error)) => return Err(error),
             Err(Failure::TerminalRefusal(_)) => return Err("Unexpected Send outcome".into()),
@@ -3368,7 +3382,7 @@ fn submit_core(
         Origin::KeepWarm(id) => keep_warm::check_submission(&record, id).map_err(|e| refused(typed, e))?,
         Origin::Person | Origin::NamespaceLocal | Origin::Answer | Origin::TechnicalReview => {}
     }
-    mode.check_send_gate(&record).map_err(|gate| gated(typed, gate))?;
+    mode.check_initial_send_gate(&record, &request_id).map_err(|gate| gated(typed, gate))?;
     let attachments_root = root.join("attachments");
     private_dir(&attachments_root).map_err(|e| refused(typed, e))?;
     let attachments = tempfile::Builder::new()
@@ -4511,6 +4525,20 @@ and then stop"));
             );
         }
     }
+    #[test]
+    fn damaged_codex_placeholder_only_authorizes_redraw() {
+        let damaged = "p/\x1b[2mAsk Codex to do anything\x1b[0m";
+        let candidate = |row: &str, x| codex_overwritten_marker(&format!("output\n{row}"), x, 1);
+        assert!(candidate(damaged, 2));
+        assert!(!candidate("› \x1b[2mAsk Codex to do anything\x1b[0m", 2));
+        assert!(!prompt_empty("codex", damaged, "", "", 2));
+        assert!(!candidate(damaged, 3));
+        assert!(!candidate("› Ask Codex to do anything", 2));
+        assert!(!candidate("› \x1b[2mPrivate draft\x1b[0m", 2));
+        assert!(!candidate(&format!("{damaged}typed"), 2));
+        assert!(!candidate("", 2));
+    }
+
     #[test]
     fn placeholder_is_not_a_draft_or_dialog() {
         assert!(prompt_empty(

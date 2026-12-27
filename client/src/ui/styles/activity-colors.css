@@ -91,7 +91,7 @@
   .act-col .act-tools .act-tools-head :is(b,.act-tool-symbol) { color: var(--event, var(--activity-quiet)); }
   .act-col .act-message-head :is(.act-stamp,.act-receipt)[data-delivery] { gap: 4px; color: var(--activity-quiet); }
   .act-col .act-message-head [data-delivery] svg { flex: none; }
-  .act-col .act-message-head :is(.act-stamp,.act-receipt):is([data-delivery="unknown"],[data-undelivered]),
+  .act-col .act-message-head :is(.act-stamp,.act-receipt):is([data-delivery="unknown"],[data-delivery="held"],[data-undelivered]),
   .act-col .act-msg .act-error[data-uncertain] { color: var(--activity-review); }
   .act-col .act-message-head .act-stamp[data-delivery="failed"], .act-col .act-msg .act-error { color: var(--activity-error); }
 

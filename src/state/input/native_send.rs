@@ -914,6 +914,12 @@ mod tests {
         assert_eq!(original.matches(retained_admission).count(), 1);
         original = original.replacen(retained_admission,
             "    match refusal::admit(&receipt_path, &digest, name, &request_id, &request, retain_refusal) {", 1);
+        // The first outbox refusal can request a repaint. It must still
+        // return through the original gate before attachment staging.
+        let initial = "    mode.check_initial_send_gate(&record, &request_id).map_err(|gate| gated(typed, gate))?;\n    let attachments_root";
+        assert_eq!(original.matches(initial).count(), 1);
+        original = original.replacen(initial,
+            "    mode.check_send_gate(&record).map_err(|gate| gated(typed, gate))?;\n    let attachments_root", 1);
         assert_eq!(original.matches("mode.check_send_gate(").count(), 3);
         original = original.replace("mode.check_send_gate(", "checked_send_gate(");
         for (new, prior) in [

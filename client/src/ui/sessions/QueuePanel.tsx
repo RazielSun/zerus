@@ -218,7 +218,7 @@ export function QueuePanel(props: { button?: (element: HTMLButtonElement) => voi
   };
   return <>
     <button ref={el => { anchor = el; props.button?.(el); }} type="button" class="tchip cmp-queue" classList={{ accent: count() > 0, on: open(),
-      warn: waiting().some(row => row.state === "unknown" || row.state === "failed") }}
+      warn: waiting().some(row => row.terminal_wait || row.state === "unknown" || row.state === "failed") }}
       aria-label={title()} title={title()} aria-expanded={open()} aria-haspopup="dialog"
       onClick={() => open() ? close(true) : setOpen(true)}>
       <Icon name="clock" size={14} /><b>{count()}</b>
