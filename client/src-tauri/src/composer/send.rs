@@ -2177,7 +2177,7 @@ impl Composers {
             composer.sending = false;
             composer.waiting = None;
             if let Some(watch) = composer.composed_done.take() {
-                let _ = watch.done.send(super::voice::delivery_result(ok, uncertain, detail));
+                let _ = watch.done.send(super::delivery_result(ok, uncertain, detail));
             }
             composer.gave_up = None;
             // A local continuation or its admitted service delivery still

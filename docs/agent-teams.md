@@ -26,8 +26,10 @@ folder: every member works in its own worktree.
 
 ## Switching the preview on
 
-Open **Settings**, section **Agent Teams**, and turn on **Agent Teams
-(preview)**. The setting "Applies to this computer. Nothing runs until a team
+Open **Settings → Extensions → My extensions** and find the **Agent Teams**
+built-in workspace extension under **Tasks and Teams**. Its switch and the
+**Agent Teams (preview)** switch in **Settings → Agent Teams** control the
+same service on this computer. Enable either switch. The setting "Applies to this computer. Nothing runs until a team
 is created." From a terminal outside any agent session, `hgs team preview on`
 does the same, and `hgs team preview status` shows the state. When the desktop
 cannot confirm a change, it says "The change could not be confirmed. Nothing on

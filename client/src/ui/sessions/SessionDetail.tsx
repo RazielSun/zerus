@@ -20,9 +20,7 @@ import { ShowInListButton } from "./ShowInList";
 import { AgentBadge, MachineBadge, captionText, openCodeAvailabilityCaption, statusOf, folderOf } from "./SessionCard";
 import { useFeedReturn } from "../screens/overview-return";
 import { detailTab, page, setPage, selected, setDetailTab, setMenu, subagentOpen, type MenuEntry } from "../../store/ui";
-import { teams } from "../../store/teams";
-import { rowIdentity } from "../teams/session-binding";
-import { navigationTeamFor } from "../teams/lead-navigation";
+import { workspaceTabs } from "../../extensions/workspaceTabs";
 import { activity, subagentActivity } from "../../store/session";
 import { activityReadOnly, type ActivitySource } from "../../store/activitySource";
 import { archiveActivity } from "../../store/archiveActivity";
@@ -57,7 +55,6 @@ import { ComposerDialogsSlot } from "./lazy-slots";
 const TerminalTab = lazyView(() => import("./Terminal"), (m) => m.TerminalTab);
 
 const Inspector = lazy(() => import("./Inspector").then((m) => ({ default: m.Inspector })));
-const TeamTab = lazyView(() => import("../teams/TeamTab"), (m) => m.TeamTab);
 const TaskView = lazy(() => import("../screens/TaskView"));
 let reportedRemovedDetail = false;
 
@@ -269,24 +266,6 @@ createRoot(() => {
   createEffect(on(page, (p) => { if (p !== "sessions") void terminal.leavePage(); }, { defer: true }));
 });
 
-/** The Team tab is offered on a team's lead session, through the same lead
- * lookup the tab uses: it pages the list and shows the tab while the scanned
- * list cannot answer, never on a session a complete list says leads no team.
- * A row whose computer's machine UUID is not known yet waits for it. */
-const teamTab = () => {
-  const row = selected();
-  const tab = { id: "team" as const, label: tr("Team"), show: false, leadNotices: 0 };
-  if (!row || teams.available() !== true) return tab;
-  const pinned = navigationTeamFor(row);
-  const identity = rowIdentity(row);
-  const found = pinned ? { state: "lead", team: pinned } : teams.teamOfSession(identity);
-  const summary = found.team ? teams.listed().find((team) => team.id === found.team) : undefined;
-  const board = teams.team();
-  const count = board && board.bar.id === found.team && board.revision >= (summary?.revision ?? 0)
-    ? board.bar.counts.lead_notices : summary?.lead_notices;
-  return { ...tab, show: !!pinned || (!!identity.machine && found.state !== "none"), leadNotices: count ?? 0 };
-};
-
 const tabs = () => {
   const s = selected();
   const retired = isRetiredAgy(s, s ? followedFor(s.key).value : undefined);
@@ -296,7 +275,7 @@ const tabs = () => {
     { id: "native" as const, label: tr("Native UI"), show: !s?.discovered && s?.agent === "deepseek" && !subagentOpen() },
     processPanel.tab(),
     { id: "taskview" as const, label: tr("Task View"), show: detailTab() === "taskview" && !!selectedTask() },
-    teamTab(),
+    ...workspaceTabs.map(item => item.entry(s)),
   ];
   return s ? detailTabs(s.key, all) : all;
 };
@@ -371,9 +350,7 @@ export function SessionDetail() {
               <div class="detail-tabs tabs" role="tablist">
                 <For each={tabs().filter((t) => t.show)}>{(t) => (
                   <button class="tab" role="tab" data-tab={t.id} classList={{ on: detailTab() === t.id }} aria-selected={detailTab() === t.id} onClick={() => { if (t.id === "terminal") terminal.opened(); setDetailTab(t.id); }}>{t.label}
-                    <Show when={t.id === "team" && "leadNotices" in t && (t.leadNotices ?? 0) > 0 ? t.leadNotices : 0}>{(count) =>
-                      <span class="tk-tabbadge" data-team-tab-notices title={tr("Unread updates from the lead")}>{Math.min(count(), 200)}{count() > 200 ? "+" : ""}</span>
-                    }</Show>
+                    {"badge" in t && t.badge?.()}
                   </button>
                 )}</For>
                 <span class="grow" />
@@ -403,7 +380,9 @@ export function SessionDetail() {
                   <Match when={detailTab() === "terminal"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><TerminalTab /></LazyBoundary></Match>
                   <Match when={detailTab() === "native"}><NativeUiTab /></Match>
                   <Match when={detailTab() === "processes" && processPanel.enabled()}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><processPanel.component /></LazyBoundary></Match>
-                  <Match when={detailTab() === "team"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><TeamTab /></LazyBoundary></Match>
+                  <Match keyed when={workspaceTabs.find(item => detailTab() === item.id)}>
+                    {item => <LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><item.screen /></LazyBoundary>}
+                  </Match>
                 </Switch>
               </div>
             </div>

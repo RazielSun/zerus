@@ -1,4 +1,6 @@
 //! Service-owned upstream lifetime. The actor applies every original event.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::team_extension::{self, BackgroundV1, FleetUpdate};
 use super::{
     attention, delivery, details,
     fanout::Queue,
@@ -21,7 +23,7 @@ const POLL_EVENTS: usize = 16;
 pub(super) struct Runtime {
     input_acknowledgment: super::input_acknowledgment::Worker,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    teams: super::teams::Worker,
+    teams: team_extension::Worker,
     fleet: fleet::Runtime,
     producer: Arc<feed::Producer>,
     presence: Option<presence_worker::Runtime>,
@@ -138,7 +140,7 @@ impl Runtime {
                 #[cfg(windows)]
                 swarm: super::swarm_windows::Runtime::new(config, owner.clone()),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                teams: super::teams::Worker::new(config, epoch, owner.clone()),
+                teams: team_extension::Worker::new(config, epoch, owner.clone()),
                 notifications: notification_service::Runtime::new(config, &location, epoch, owner),
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 creation,
@@ -209,7 +211,7 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.creation.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    self.teams.observe(&event);
+                    self.teams.fleet(FleetUpdate::Applied(&event));
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.worktree.observe(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -259,7 +261,7 @@ impl Runtime {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.creation.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    self.teams.reject(&event);
+                    self.teams.fleet(FleetUpdate::Rejected(&event));
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     self.worktree.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

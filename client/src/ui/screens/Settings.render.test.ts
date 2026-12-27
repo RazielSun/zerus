@@ -12,7 +12,7 @@ import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
 import { agentPreviews } from "../../store/agyPreview";
 import { teams } from "../../store/teams";
-import { extensionEnabled, extensionIds, setExtensionEnabled } from "../../extensions/registry";
+import { extensionEnabled, extensionIds, preferenceIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { packages } from "../../extensions/packages";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
@@ -187,14 +187,14 @@ it("navigates to the collapsed package API reference from Settings without inspe
 it("keeps the existing built-ins on by default and stores each switch independently", async () => {
   await settingsReady;
   expect(Object.keys(DEFAULTS).filter(k => k.startsWith("extensions/")).sort())
-    .toEqual(extensionIds.map(id => `extensions/${id}`).sort());
+    .toEqual(preferenceIds.map(id => `extensions/${id}`).sort());
   setSection("extensions");
   mount();
   const reports = find('[data-setting="analytics.tokens"]').closest(".set-group")!;
   expect(reports.querySelector("h3")?.textContent).toBe("Analytics");
   expect([...reports.querySelectorAll<HTMLElement>(".extension-setting")].map(el => el.dataset.setting))
     .toEqual(["analytics.tokens", "analytics.activity", "analytics.reliability", "analytics.voice"]);
-  for (const id of extensionIds) {
+  for (const id of preferenceIds) {
     const control = find(`[data-setting="${id}"] [role=switch]`);
     expect(control.getAttribute("aria-checked")).toBe("true");
     try {
@@ -202,7 +202,7 @@ it("keeps the existing built-ins on by default and stores each switch independen
       await vi.waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
       expect(control.getAttribute("aria-checked")).toBe("false");
       expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)[`extensions/${id}`]).toBe(false);
-      for (const other of extensionIds) expect(extensionEnabled(other)).toBe(other !== id);
+      for (const other of preferenceIds) expect(extensionEnabled(other)).toBe(other !== id);
     } finally {
       await setExtensionEnabled(id, true);
     }
@@ -322,7 +322,7 @@ it("keeps default-on extensions inactive if device preferences were unavailable"
   type(find(".extension-tools input"), "Local package notices");
   expect(find('[data-setting="packageNotices"] [role=switch]').hasAttribute("disabled")).toBe(true);
   type(find(".extension-tools input"), "");
-  for (const id of extensionIds) {
+  for (const id of preferenceIds) {
     expect(extensionEnabled(id)).toBe(false);
     expect(await setExtensionEnabled(id, true)).toBe(false);
     expect(find(`[data-setting="${id}"] [role=switch]`).hasAttribute("disabled")).toBe(true);
@@ -659,4 +659,30 @@ it("opens a provider from another section without probing agents, then routes ex
   find("#set-content .set-actions button").click();
   expect(section()).toBe("extensions");
   expect(find("[data-setting='provider.qwen']")).toBeTruthy();
+});
+
+it("manages Agent Teams through the native switch, including the live-team confirmation", async () => {
+  await settingsReady;
+  const [active, setActive] = createSignal(false);
+  vi.spyOn(teams, "available").mockImplementation(active);
+  vi.spyOn(teams, "off").mockImplementation(() => active() ? null : "inactive");
+  vi.spyOn(teams, "list").mockReturnValue(undefined);
+  const preview = vi.spyOn(teams, "preview").mockImplementation(async on => { setActive(on); return { outcome: "done" }; });
+  const preference = vi.spyOn(preferences, "setSetting");
+  setSection("extensions");
+  mount();
+  const control = () => find('[data-setting="workspace.agent-teams"] [role=switch]');
+  type(find(".extension-tools input"), "workspace.agent-teams");
+  expect(control().getAttribute("aria-checked")).toBe("false");
+  control().click();
+  await vi.waitFor(() => expect(control().hasAttribute("disabled")).toBe(false));
+  expect(control().getAttribute("aria-checked")).toBe("true");
+  control().click();
+  expect(find("dialog[open]").textContent).toContain("Teams on this computer stop being served");
+  find("dialog[open] [data-cancel]").click();
+  expect(preview).toHaveBeenCalledTimes(1);
+  control().click();
+  find("dialog[open] .solid-danger").click();
+  expect(preview.mock.calls).toEqual([[true], [false]]);
+  expect(preference).not.toHaveBeenCalledWith("extensions/workspace.agent-teams", expect.anything());
 });

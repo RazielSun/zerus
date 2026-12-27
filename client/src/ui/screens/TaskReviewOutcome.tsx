@@ -4,6 +4,7 @@ import { machineCards } from "../../store/machines";
 import type { Session } from "../sessions/types";
 import { projectSessions } from "../../store/taskContext";
 import { teams, type TeamView } from "../../store/teams";
+import { agentTeamsAvailable } from "../../extensions/agentTeamAccess";
 import { openTeamPage } from "../teams/team-navigation";
 import { taskState } from "../teams/planTasks";
 import { assigneeKey, outcomeLabel, quickAssignee, type QuickAssignee } from "./quick-review";
@@ -77,7 +78,7 @@ const [inspected, setInspected] = createSignal<{ owner: symbol; binding: string;
 
 function teamFacts(project: string, task: Task): TeamFacts | undefined {
   const binding = teamBinding(project, task);
-  if (!binding) return;
+  if (!binding || !agentTeamsAvailable()) return;
   const pane = inspected();
   return currentFacts(binding, nativeTeamFacts(binding, teams.currentTeam()))
     ?? currentFacts(binding, pane?.binding === bindingKey(binding) ? pane.facts : undefined);
@@ -109,7 +110,7 @@ export function TaskTeamReview(props: { project: string; task: Task }) {
   const binding = createMemo(() => teamBinding(props.project, props.task));
   const request = createMemo(() => {
     const task = binding();
-    if (!task || teams.available() !== true) return;
+    if (!task || !agentTeamsAvailable()) return;
     const revision = minimumTeamRevision(task);
     return { task, revision, key: JSON.stringify([bindingKey(task), revision]) };
   }, undefined, { equals: (previous, next) => previous?.key === next?.key });
@@ -151,9 +152,9 @@ export function TaskTeamReview(props: { project: string; task: Task }) {
       <Show when={facts().phasePolicy}>{(policy) => <div>{tr("Phase acceptance: %1", policy())}</div>}</Show>
       <Show when={facts().defaultPhasePolicy}>{(policy) => <div>{tr("Default phase acceptance: %1", policy())}</div>}</Show>
     </>}</Show>
-    <Show when={props.task.team && teams.available() === true}>
+    <Show when={props.task.team && agentTeamsAvailable()}>
       <button type="button" class="btn small ghost" onClick={() => {
-        if (props.task.team && teams.available() === true) openTeamPage(props.task.team.id);
+        if (props.task.team && agentTeamsAvailable()) openTeamPage(props.task.team.id);
       }}>{tr("Open team page")}</button>
     </Show>
   </section>;

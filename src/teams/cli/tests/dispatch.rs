@@ -23,7 +23,8 @@ fn dispatch_probe() {
         .collect();
     match mode.as_str() {
         "dispatch" => {
-            let code = crate::teams::dispatch(&config, &args, true).expect("the dispatcher");
+            let code = crate::desktop::team_extension::dispatch(&config, &args, true)
+                .expect("the dispatcher");
             println!("PROBE {code}");
         }
         "run" => {
@@ -165,6 +166,18 @@ fn the_real_dispatcher_answers_teams_inactive_before_any_command() {
             "the production gate did not answer first for {args:?}: {text}"
         );
     }
+}
+
+#[test]
+fn the_registered_dispatcher_preserves_the_preview_dry_run_guard() {
+    let temp = tempfile::tempdir().unwrap();
+    let (text, code) = probe(temp.path(), false, "dispatch", "preview --json on", None);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("A dry run cannot change Agent Teams."),
+        "{text}"
+    );
+    assert!(!temp.path().join("teams").exists());
 }
 
 #[test]

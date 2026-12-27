@@ -3,7 +3,7 @@ import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
 import {
-  extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
+  AGENT_TEAMS_ID, extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
 import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
@@ -32,6 +32,9 @@ import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import { ExtensionUpdates, usePackageUpdates } from "./ExtensionUpdates";
 import { storefrontFields } from "../../../extensions/catalogStorefront";
+import { WasmMetrics } from "./WasmMetrics";
+import { platform } from "../../../store/shortcuts";
+import { AgentTeamsCard, teamsPreviewState } from "./Teams";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
 
@@ -46,8 +49,9 @@ const groups = {
   "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
   "tasks.attachment": tasks, "teams.phase": tasks,
 } satisfies Record<(typeof extensions)[ExtensionId]["slot"], string>;
+const sectionTitle = (id: ExtensionId) => id === AGENT_TEAMS_ID ? tasks : groups[extensions[id].slot];
 const sections = [...new Set(Object.values(groups))].map(title => ({
-  title, ids: extensionIds.filter(id => groups[extensions[id].slot] === title),
+  title, ids: extensionIds.filter(id => sectionTitle(id) === title),
 }));
 const featureIcons = {
   "messaging.adapter": "send",
@@ -111,6 +115,7 @@ function Options(props: { owner: ExtensionId | "local-packages" }) {
 }
 
 function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id?: string): void }) {
+  if (props.id === AGENT_TEAMS_ID) return <AgentTeamsCard expanded={props.expanded} select={props.select} />;
   const status = saveStatus();
   const change = (on: boolean) => status.save(() => setExtensionEnabled(props.id, on));
   const feature = extensions[props.id];
@@ -163,12 +168,13 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates">("all");
+  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates" | "wasm">("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
   const publishing = () => filter() === "publishers";
   const sources = () => filter() === "sources";
   const updating = () => filter() === "updates";
-  const managing = () => !updating() && !publishing() && !sources() && filter() !== "catalog";
+  const metrics = () => filter() === "wasm";
+  const managing = () => !metrics() && !updating() && !publishing() && !sources() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [diagnosing, setDiagnosing] = createSignal(false);
   const [developer, setDeveloper] = createSignal(false);
@@ -210,7 +216,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (!words().length) return true;
     const item = extensions[id];
     const details = featureDetails(id);
-    return matches(id, featureContract(id).slot, names(item.label), names(item.hint), names(groups[item.slot]),
+    return matches(id, featureContract(id).slot, names(item.label), names(item.hint), names(sectionTitle(id)),
       details.location, details.requirement, ...optionNames(id));
   }));
   const ordered = createMemo(() => {
@@ -280,7 +286,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           row.reference.version === entry.reference.version && row.reference.digest === entry.reference.digest);
     });
   });
-  const disabled = (id: ExtensionId) => settingsAvailable() && !extensionConfigured(id);
+  const disabled = (id: ExtensionId) => id === AGENT_TEAMS_ID
+    ? teamsPreviewState() === "off" : settingsAvailable() && !extensionConfigured(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
   const counts = createMemo(() => ({
@@ -298,9 +305,11 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     (filter() === "packages" && !words().length) : filter() === "disabled" && local().some(p => !p.enabled);
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
+  const metricsMatch = () => platform !== "windows" && packages.supported() && (filter() === "packages" ||
+    (filter() === "all" && words().length > 0 && matches("WebAssembly Wasm", names(trNoop("Executable metrics")))));
   const noMatches = () => {
     const key = filter();
-    return key !== "publishers" && key !== "sources" && key !== "updates" && !counts()[key];
+    return key !== "publishers" && key !== "sources" && key !== "updates" && key !== "wasm" && !counts()[key];
   };
   function select(key: Filter) {
     batch(() => {
@@ -357,6 +366,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     }
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
+    if (destination.anchor === "extension-wasm" && platform !== "windows") setFilter("wasm");
     if (destination.anchor === "extension-sources") setFilter("sources");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setDeveloper(destination.anchor === "catalog-versions" || destination.anchor === "catalog-import" ||
@@ -389,14 +399,14 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       target?.focus();
     });
   }
-  function auxiliary(key: "updates" | "publishers" | "sources") {
+  function auxiliary(key: "updates" | "publishers" | "sources" | "wasm") {
     claimReview();
     setLinked(undefined);
     const current = filter();
-    if (current !== "updates" && current !== "publishers" && current !== "sources") setReturnTo(current);
+    if (current !== "updates" && current !== "publishers" && current !== "sources" && current !== "wasm") setReturnTo(current);
     setFilter(key);
   }
-  const secondary = () => publishing() || sources() || updating();
+  const secondary = () => metrics() || publishing() || sources() || updating();
   const catalogSide = () => (secondary() ? returnTo() : filter()) === "catalog";
   const moreOptions = () => [
     { value: "profiles", label: tr("Profiles…") },
@@ -404,6 +414,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     { value: "diagnostics", label: tr("Troubleshoot extensions") },
     { value: "publishers", label: tr("Publishers") },
     { value: "sources", label: tr("Sources") },
+    ...(platform !== "windows" && packages.supported() ? [{ value: "wasm", label: tr("Executable metrics") }] : []),
     ...(packages.supported() ? [
       { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
       { value: "packages", label: tr("Package tools") },
@@ -412,7 +423,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   ];
   function more(key: string) {
     if (key === "import") return browse("import");
-    if (key === "publishers" || key === "sources") return auxiliary(key);
+    if (key === "publishers" || key === "sources" || key === "wasm") return auxiliary(key);
     claimReview();
     if (key === "profiles") setProfiles(true);
     if (key === "order") setLayout("launchers");
@@ -480,7 +491,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
             </button>
           </div>
-          <Show when={!sources() && !updating() && !linked()}>
+          <Show when={!metrics() && !sources() && !updating() && !linked()}>
             <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
               value={publishing() ? publisherQuery() : query()}
               onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
@@ -511,6 +522,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={publishing()}>
         <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
       </Show>
+      <Show when={metrics()}><WasmMetrics /></Show>
       <Show when={sources()}>
         <ExtensionSources source={source} browse={browse} />
       </Show>
@@ -532,6 +544,11 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
             <Icon name="arrow-right" size={14} />
           </button>
         </div>
+      </Show>
+      <Show when={metricsMatch()}>
+        <button type="button" class="btn small" onClick={() => auxiliary("wasm")}>
+          <Icon name="cpu" size={15} />{tr("Executable metrics")}<Icon name="arrow-right" size={15} />
+        </button>
       </Show>
       <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
       <Show when={linked()} keyed>{request =>
@@ -556,7 +573,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
           <For each={ids()}>{id => <ExtensionSetting id={id} expanded={expanded() === id} select={setExpanded} />}</For>
         </Group></Show>;
       }}</For>
-      <Show when={noMatches() && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
+      <Show when={noMatches() && !metricsMatch() && !showPackages() && !catalogMatches() && !developerMatch() && !importMatch()
         && !(filter() === "catalog" && repository())}>
         <div class="catalog-empty" role="status">{tr("No matching extensions")}
           <button type="button" class="btn small" onClick={() => filter() === "catalog" ? setQuery("") : reset()}>{tr("Clear filters")}</button>

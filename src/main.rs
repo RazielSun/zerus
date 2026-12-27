@@ -93,7 +93,7 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Err(error) = desktop::teams::adopt_custody() {
+    if let Err(error) = desktop::team_extension::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
     }

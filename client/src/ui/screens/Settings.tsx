@@ -7,7 +7,7 @@ import { Icon } from "../lib/icons";
 import { available, openSettings, section, setSection, settingsDestination, takeRequestedReview, type SectionId } from "./settings/sections";
 import { settingsIndex, type SettingsResult } from "./settings/search";
 import { tr } from "../../i18n";
-import { teams } from "../../store/teams";
+import { workspaceSettingsOpened } from "../../extensions/workspace";
 import { extensionsReady } from "../../extensions/registry";
 
 const useSettingsView = viewSlot(() => ({
@@ -15,7 +15,7 @@ const useSettingsView = viewSlot(() => ({
 }));
 
 export function SettingsScreen() {
-  onMount(() => { void teams.recheck(); });
+  onMount(workspaceSettingsOpened);
   let scroller!: HTMLDivElement, nav!: HTMLElement;
   const saved = useSettingsView();
   const returning = saved.destination === settingsDestination && saved.id === section() && saved.nav.top !== undefined;

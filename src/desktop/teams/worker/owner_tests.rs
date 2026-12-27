@@ -178,3 +178,48 @@ fn a_due_poll_never_starts_a_second_thread_beside_a_running_one() {
         "every owner loan is back"
     );
 }
+
+#[test]
+fn the_registered_service_only_accepts_an_applied_local_hello() {
+    use crate::desktop::{fleet, team_extension};
+    use zerus_watch_protocol::{topic, Frame, Hello, Limits};
+
+    let (_temp, config, location) = fixture();
+    std::fs::remove_file(config.state.join("teams/preview")).unwrap();
+    let owner = Arc::new(location.lock().unwrap());
+    let mut worker = team_extension::Worker::new(&config, "service", owner);
+    let mut fleet = fleet::Runtime::empty_for_test("service");
+    let mut hello = |computer: &str| {
+        fleet.enqueue_for_test(feed::Packet::Watch {
+            computer: computer.into(),
+            generation: 1,
+            frame: Box::new(Frame {
+                v: 1,
+                seq: 1,
+                body: Body::Hello(Hello {
+                    machine_id: Some(MACHINE.into()),
+                    host: "fixture".into(),
+                    hgs_version: "1.60.0".into(),
+                    stream: "fixture".into(),
+                    heartbeat_ms: 1000,
+                    max_frame_bytes: zerus_watch_protocol::MAX_FRAME_BYTES,
+                    topics: vec![topic::CATALOG.into()],
+                    limits: Limits::default(),
+                }),
+            }),
+        });
+        fleet.poll().unwrap()
+    };
+    worker.fleet(FleetUpdate::Applied(&hello("peer")));
+    assert!(worker.machine.is_none());
+    worker.fleet(FleetUpdate::Rejected(&hello("")));
+    assert!(worker.machine.is_none());
+    worker.fleet(FleetUpdate::Applied(&hello("")));
+    assert_eq!(worker.machine.as_ref().unwrap().id, MACHINE);
+    worker.poll();
+    assert!(worker.work.is_none(), "the local preview is off");
+    worker.fleet(FleetUpdate::Rejected(&hello("")));
+    assert!(worker.machine.is_none());
+    worker.request_stop();
+    assert!(worker.drained());
+}

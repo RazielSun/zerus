@@ -4,8 +4,33 @@
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod child;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use child::adopt_custody;
+pub(super) struct AgentTeams;
+
+impl super::team_extension::TeamsServiceV1 for AgentTeams {
+    const ID: &'static str = "workspace.agent-teams";
+    const COMMAND: &'static str = "team";
+
+    fn mutation(args: &[String]) -> bool {
+        crate::teams::mutation(args)
+    }
+
+    fn dispatch(
+        config: &crate::config::Config,
+        args: &[String],
+        dry: bool,
+    ) -> crate::cli::Result<i32> {
+        crate::teams::dispatch(config, args, dry)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    type Worker = worker::Worker;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn adopt_custody() -> Result<(), String> {
+        child::adopt_custody()
+    }
+}
+
 mod actor;
 #[cfg(all(test, unix))]
 pub(crate) use actor::tick_for_test;
@@ -94,7 +119,5 @@ mod timers;
 mod worker;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(super) use worker::entry_hold::Hold as WorkerEntryHold;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use worker::Worker;
 #[cfg(test)]
 mod tests;

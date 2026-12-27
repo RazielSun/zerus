@@ -45,6 +45,19 @@ describe("lazily loaded views", () => {
     expect(attempts).toBe(2);
   });
 
+  it("skips inactive extensions at idle but still allows a later first use", async () => {
+    let active = true;
+    let attempts = 0;
+    const view = lazyView(async () => { attempts++; return { default: () => null }; }, undefined, () => active);
+    active = false;
+    preloadQueued(run => run());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(attempts).toBe(0);
+    active = true;
+    await view.preload();
+    expect(attempts).toBe(1);
+  });
+
   it("picks a named export", async () => {
     const Named = () => null;
     const view = lazyView(async () => ({ Named }), (m) => m.Named);

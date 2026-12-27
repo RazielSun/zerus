@@ -4,8 +4,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
-const f = vi.hoisted(() => ({ setAvailable: (_: boolean | undefined) => {}, setCount: (_: number) => {} }));
-vi.mock("../../store/ui", () => ({ page: () => "sessions", setPage: vi.fn(), counts: () => ({ attention: 0 }), setMenu: vi.fn(), logoMotion: () => "none" }));
+const f = vi.hoisted(() => ({ setAvailable: (_: boolean | undefined) => {}, setCount: (_: number) => {}, attention: 0 }));
+vi.mock("../../store/ui", () => ({ page: () => "sessions", setPage: vi.fn(), counts: () => ({ attention: f.attention }), setMenu: vi.fn(), logoMotion: () => "none" }));
 vi.mock("../../skin/runtime", () => ({ skin: () => ({ layout: { rail: "icons" } }) }));
 vi.mock("../../store/windowLayer", () => ({ windowLayer: () => ({ on: false, supported: true, hint: "" }), setWindowLayer: vi.fn() }));
 vi.mock("../sessions/mark-entries", () => ({ markAllEntry: () => ({ label: "Mark all read" }) }));
@@ -25,7 +25,7 @@ vi.mock("../../store/teams", async () => {
 import { Rail } from "./Rail";
 
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
+afterEach(() => { f.attention = 0; dispose?.(); dispose = undefined; document.body.replaceChildren(); });
 const setup = () => {
   const host = document.createElement("div");
   document.body.append(host);
@@ -53,4 +53,19 @@ it("shows the entry with the exact count and caps only the badge", () => {
   f.setCount(0);
   expect(waiting(host)?.getAttribute("aria-label")).toBe("Waiting for you");
   expect(host.querySelector(".rail-badge")).toBeNull();
+});
+
+it("keeps the independent Sessions and Waiting counts on their buttons, with both badges capped", () => {
+  f.attention = 451;
+  f.setAvailable(true);
+  f.setCount(201);
+  const host = setup();
+  const sessions = host.querySelector('[aria-label="Sessions — 451 need attention"]');
+  expect(sessions?.querySelector(".rail-badge")?.textContent).toBe("99+");
+  expect(sessions?.getAttribute("data-tip")).toBe("Sessions — 451 need attention");
+  expect(waiting(host)?.getAttribute("aria-label")).toBe("Waiting for you — 201");
+  expect(waiting(host)?.querySelector(".rail-badge")?.textContent).toBe("99+");
+  f.setAvailable(false);
+  expect(waiting(host)).toBeUndefined();
+  expect(sessions?.isConnected).toBe(true);
 });

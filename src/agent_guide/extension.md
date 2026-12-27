@@ -1,6 +1,6 @@
 Extension authoring (hgs guide extension)
 
-Work offline in an empty directory. Packages select built-in views and cannot read
+Work offline in an empty directory. Catalog packages select built-in views and cannot read
 messages or run code. Use fresh output paths.
 
   hgs extension create ember.watch inspector > starter.json
@@ -23,8 +23,21 @@ It uses only a complete live snapshot. It cannot change the team or read task te
 For a portable phase draft, inspect hgs extension plan --describe and run
 hgs extension plan FILE --next-node N. This only previews. Read hgs guide
 team-planning before proposing a reviewed draft to a live team.
-For a separate local Wasm metric inspect hgs extension run --describe.
-A manifest never grants a module execution or access to team records.
+For one team decision use hgs extension propose --describe. Pin the selected
+provider and its task independently. Compare the team, revision, node and
+generation with fresh team evidence. Inspect the reason and the candidate.
+Only an authorized lead can issue the real command after review. Never copy a
+request ID from an extension. Stale evidence requires fresh review.
+
+For a one-time raw Wasm metric inspect hgs extension run --describe.
+For a locally installed executable metric inspect hgs extension wasm --describe.
+Check supported, the exact grant and the reviewed raw SHA-256 before pack.
+Use wasm check FILE to verify the canonical package digest against trusted
+instructions. Use wasm list for the current revision. Install and update
+start disabled. Enable separately with the pinned digest and new revision.
+Run by ID with that digest, grant and matching aggregate inputs. Review
+each update again. Never replay an uncertain write. Catalog manifests never
+grant execution or access to team records.
 
 Report missing queries with a synthetic example. Never invent queries or broaden access.
 Save this UTF-8 draft as first.draft.json. Use your own namespace before sharing.

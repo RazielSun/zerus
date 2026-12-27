@@ -3,7 +3,10 @@
 Open **Settings → Extensions** to manage this computer's providers,
 optional features and installed packages. Browse the offline **Catalog**
 to add views. A package selects supported metrics, filters, side panel cards or
-team phase summaries. Zerus owns the data and operations and never runs package code.
+team phase summaries. Zerus owns the data and operations. Catalog packages contain data only.
+Use [Executable metrics](executable-extensions.md#use-the-desktop-manager)
+for separately reviewed local WebAssembly files. The two stores have
+separate grants, limits and revisions.
 
 [Create your first package](extension-author.md) with the installed
 `hgs extension` commands. Use `create` for a starter, `dev` for a synthetic
@@ -1513,6 +1516,25 @@ delivery. Changing the switch issues no recording command.
 
 ### Tasks and Teams
 
+[Agent Teams](agent-teams.md) is a trusted built-in workspace extension.
+Its entry in **My extensions → Tasks and Teams** and the **Agent Teams**
+section use the same local preview control. The desktop reads the existing
+native state on discovery. There is no second preference or migration.
+A layout profile and a window diagnostics pause cannot start or stop a
+team. Disabling the service checks for live teams and incomplete lists
+and asks for confirmation when necessary. It preserves tasks, approvals,
+previous attempts and existing agent processes.
+
+The [workspace contribution](../client/src/extensions/agentTeams.tsx)
+registers Teams, the team page, catalog, Waiting, sidebar entries,
+the bound session tab, settings, new-team action and dialog. Small
+[task adapters](../client/src/extensions/agentTeamTasks.ts) keep the task
+board out of the discovery path. The [native service contract](../src/desktop/team_extension.rs)
+binds the existing CLI dispatcher, mutation classifier and desktop worker
+at compile time. The host retains caller proof, process ownership,
+ordinary task identity and receipts. See the [alternative provider
+design](team-extension-design.md) before introducing a second task model.
+
 The [task contributions](../client/src/extensions/tasks.tsx) receive the
 projected assignments, the start of an eligible message or a thumbnail URL.
 The host checks project and session identity, resolves the reference on
@@ -1772,7 +1794,8 @@ covers a second independent agent using only the author tools.
 
 The [aggregate experiment](../crates/extension-wasm-lab/README.md) tests
 whether two disclosed counts are enough for a derived metric. It has no
-path into the manager. Keep executable packages out of the application.
+path into the manager. The shipped manager uses the separate
+[local metric interface](executable-extensions.md).
 Inspector 1.3 computes the requested failure percentage directly from its
 existing histogram. Expanding to general code requires a separate proposal
 covering OS confinement, inherited descriptors, total resident memory,

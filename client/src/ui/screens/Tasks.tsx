@@ -4,7 +4,7 @@ import { Dropdown } from "../lib/Dropdown";
 import { reviewOutcome } from "./TaskReviewOutcome";
 import { QUICK_QUEUES, queueLabel, type QuickQueue } from "./quick-review";
 import { createReviewQueue, REVIEW_LANES, type ReviewLane } from "../../store/reviewQueue";
-import { taskTeamChoices } from "../teams/task-choices";
+import { agentTeamTasks } from "../../extensions/agentTeamTasks";
 import { supportsTaskStart, taskStartBlocker, startTask } from "../../store/taskStart";
 import { taskSettings } from "../../store/taskSettings";
 import { TaskStartButton } from "./TaskStartButton";
@@ -22,13 +22,11 @@ import { now, selected, setMenu } from "../../store/ui";
 import { RECENT_DONE, STAGE_ICON, stageIcon, STAGE_LABEL, stageLabel, TASK_PAGE, assignmentLabel, ordinaryReviewReturn, reportReviewOnly, boardRows, boardTask, projectTask, belongsTo, keepsSessionFilter, executorRef, sessionIdentity, taskPageOffset, type Stage, type Task } from "./tasks-ui";
 import { openTaskAssignment, assigningTask, canAssign, draggedTask, setDraggedTask, taskDragStart, readTaskDrag, TASK_MIME, assign, taskAssignmentAt } from "../../store/taskAssignment";
 import { POINTER_DRAG, pointerDrag } from "../lib/pointerDrag";
-import { ACTION_ICON, ACTION_LABEL, actionLabel, actOnTask, boardActions, canDrag, primaryAction, reorderGap, sendToTeam, stageDropAction, writingTask } from "../../store/taskBoard";
-import { teams } from "../../store/teams";
+import { ACTION_ICON, ACTION_LABEL, actionLabel, actOnTask, boardActions, canDrag, primaryAction, reorderGap, stageDropAction, writingTask } from "../../store/taskBoard";
 import { taskProject as project, projectSessions as sessions, findTaskSession as find, projectTasks as rows, sessionTaskRows } from "../../store/taskContext";
 import "../styles/tasks.css";
 import { tr, trNoop } from "../../i18n";
 import { copyReviewOutcomes } from "../../store/taskCopyReview";
-import { teamTaskAt } from "../../store/teamTaskIntake";
 
 const TaskCreate = lazy(() => import("./TaskCreate"));
 const TaskCopyReview = lazy(() => import("./TaskCopyReview"));
@@ -183,8 +181,8 @@ export function TasksPanel() {
       const tile = el?.closest<HTMLElement>(".tk-tile[data-filter]")?.dataset.filter as Filter | undefined;
       if (tile) return { tile };
       if (el && scroller.contains(el)) return { board: true };
-      const team = teamTaskAt(el, projectId);
-      if (team) return { team };
+      const drop = agentTeamTasks.dropAt(el, projectId);
+      if (drop) return { drop };
       return { assign: taskAssignmentAt(el, projectId) };
     };
     pointerDrag(e, {
@@ -210,7 +208,7 @@ export function TasksPanel() {
         if (action) void actOnTask(projectId, task, action);
         else if (gap) void actOnTask(projectId, task, { kind: "reorder", anchor: gap.anchor, before: gap.before });
         else if (at.assign) void assign(at.assign.project, task, at.assign.row);
-        else if (at.team) void sendToTeam(at.team.project, task, at.team.id, at.team.name);
+        else at.drop?.(task);
       },
       cancel: stop,
       scroller: () => scroller,
@@ -220,17 +218,12 @@ export function TasksPanel() {
     if (!e.dataTransfer?.types.includes(TASK_MIME) || writingTask() || !stageDropAction(drag(), filter)) return false;
     e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; endDrag(); return true;
   };
-  /** The teams of this project that a card in Backlog or To do can join. */
-  const teamChoices = (projectId: string) => taskTeamChoices(teams.available(), teams.list()?.teams ?? [], projectId);
   const menu = (e: MouseEvent | KeyboardEvent, t: Task) => { e.preventDefault(); e.stopPropagation(); const anchor = e.currentTarget as HTMLElement, el = anchor.getBoundingClientRect(), projectId = project()!.id; const pointer = e instanceof MouseEvent && e.type === "contextmenu" && (e.clientX !== 0 || e.clientY !== 0);
     setMenu({ x: pointer ? e.clientX : el.left, y: pointer ? e.clientY : el.bottom, items: [
     { label: tr("Task details"), icon: "file-text", action: () => openTask(projectId, t.uuid) },
     { label: tr("Rename…"), icon: "pencil", disabled: !t.writable || !!writingTask(), action: () => requestTaskRename(projectId, t.uuid) },
     ...boardActions(t.stage).filter((action) => (action !== "accept" || !reportReviewOnly(t)) && (action !== "back_to_todo" || ordinaryReviewReturn(t))).map((action) => ({ label: actionLabel(action), icon: ACTION_ICON[action], disabled: !t.writable || !!writingTask(), action: () => void actOnTask(projectId, t, { kind: action }) })),
-    ...(["todo", "backlog"].includes(t.stage) ? teamChoices(projectId).map((team) => ({
-      label: tr("Send to team: %1", team.label), icon: "users", disabled: !t.writable || !!writingTask(),
-      action: () => void sendToTeam(projectId, t, team.id, team.label),
-    })) : []),
+    ...agentTeamTasks.menu(projectId, t),
     ...(["todo", "backlog"].includes(t.stage) && supportsTaskStart(t) ? [{ label: tr("Start task"), icon: "play", disabled: !!taskStartBlocker(projectId, t) || !!writingTask(), hint: taskStartBlocker(projectId, t), action: () => void startTask(projectId, t) }] : []),
     ...(interrupted(t.continuity) ? [{ label: tr("Resolve interruption"), icon: "triangle-alert", action: () => openTask(projectId, t.uuid) }] : t.stage === "active" ? [{ label: tr("Cancel task…"), icon: "x", danger: true, disabled: !canCancel(t) || !!writingTask(), action: () => requestTaskCancellation(projectId, t, anchor) }] : []),
     ...(canAssign(t, projectId) ? [{ label: tr("Assign to session…"), icon: "user-round-cog", disabled: !!assigningTask(), action: () => { if (project()?.id === projectId) openTaskAssignment(projectId, t, anchor); } }] : []),

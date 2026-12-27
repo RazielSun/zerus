@@ -13,9 +13,9 @@ import { taskStartReview } from "./store/taskStart";
 import { taskSettings } from "./store/taskSettings";
 import { taskCancellation } from "./store/taskCancel";
 import { ViewMemory } from "./ui/view-memory";
-import { Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { Rail } from "./ui/components/Rail";
-import { workspacePages } from "./extensions/workspace";
+import { workspaceDialogs, workspacePages, workspaces } from "./extensions/workspace";
 import { MenuLayer, Toasts } from "./ui/components/Overlays";
 import { ActionDialogs } from "./ui/sessions/ActionDialogs";
 import { newSessionFromShortcut, newSessionOpened } from "./ui/sessions/newsession-view";
@@ -35,9 +35,7 @@ import { openUpdates } from "./store/desk";
 import { SessionUsageStrip } from "./ui/components/SessionUsageStrip";
 import type { BridgeMode } from "./bridge";
 import { installUiLanguage, tr, uiLanguage } from "./i18n";
-import { teams } from "./store/teams";
 import { agyPreview } from "./store/agyPreview";
-import { watchTeamNavigation } from "./ui/teams/lead-navigation";
 import { lazyView } from "./ui/lazy-view";
 import { LazyBoundary } from "./ui/lazy-boundary";
 const SessionList = lazyView(() => import("./ui/sessions/SessionList"), (m) => m.SessionList);
@@ -69,15 +67,6 @@ const TaskCancelDialog = lazy(() => import("./ui/screens/TaskCancelDialog"));
 const GoToDialog = lazy(() => import("./ui/sessions/GoToDialog").then((m) => ({ default: m.GoToDialog })));
 const ShortcutHelpDialog = lazy(() => import("./ui/sessions/ShortcutHelpDialog").then((m) => ({ default: m.ShortcutHelpDialog })));
 const PerfHost = lazy(() => import("./ui/PerfHost").then((m) => ({ default: m.PerfHost })));
-// New team loads the first time it opens; its catalog read happens then.
-const CatalogPage = lazy(() => import("./ui/teams/CatalogPage").then((m) => ({ default: m.CatalogPage })));
-const NewTeamDialog = lazy(() => import("./ui/teams/NewTeam").then((m) => ({ default: m.NewTeamDialog })));
-// Waiting for you loads the first time its rail entry opens.
-const WaitingScreen = lazy(() => import("./ui/screens/Waiting").then((m) => ({ default: m.WaitingScreen })));
-// The Teams list with each row's menu (Open, Settings, Pause/Stop, Archive).
-const TeamsScreen = lazy(() => import("./ui/teams/TeamRowMenu").then((m) => ({ default: m.TeamsListPage })));
-// A team opened by its ID, without its lead's session (zerus-63rru.198).
-const TeamPage = lazy(() => import("./ui/teams/TeamPage").then((m) => ({ default: m.TeamPage })));
 
 function LoginItemButton() {
   return (
@@ -120,8 +109,7 @@ function zoom(scale: number) {
 }
 
 export function App(props: { mode: () => BridgeMode | "starting" }) {
-  for (const contribution of workspacePages) contribution.mount();
-  watchTeamNavigation();
+  for (const contribution of workspaces) contribution.mount();
   importLocalFavorites(() => props.mode() === "tauri");
   createEffect(() => { if (props.mode() === "tauri") void showQtUpgradeNotice(); });
   installUiLanguage();
@@ -147,23 +135,13 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
     ["help.shortcuts", openShortcutHelp],
     // session.new (Shortcuts.cpp:29, 58): New session from every page.
     ["session.new", newSessionFromShortcut],
-    // Teams are a preview: the dialog opens only when the core says they exist.
-    ["team.new", () => { if (teams.available() === true) void teams.openNewTeam(); }],
     ["zoom.in", () => zoomBy(0.1)],
     ["zoom.out", () => zoomBy(-0.1)],
     ["zoom.reset", () => zoom(1)],
   ];
   onMount(() => {
-    // One read answers whether Teams are on for this computer; the entry points show only then.
-    void teams.probe();
     void agyPreview.probe();
-    // Discovery and visibility belong to the application: a hidden window
-    // pauses every Teams read, whether or not a Team tab was ever opened.
-    const onVisibility = () => { void teams.hidden(document.hidden).catch(() => {}); };
-    document.addEventListener("visibilitychange", onVisibility);
-    onVisibility();
-    const off = [startExtensionReviewLinks(), installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands(),
-      () => document.removeEventListener("visibilitychange", onVisibility)];
+    const off = [startExtensionReviewLinks(), installShortcutRouter(), ...commands.map(([id, run]) => onCommand(id, run)), installWindowCommands()];
     onCleanup(() => off.forEach((undo) => undo()));
   });
   return (
@@ -187,11 +165,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
             <Match when={page() === "accounts"}><Suspense><AccountsScreen /></Suspense></Match>
             <Match when={page() === "analytics"}><Suspense><AnalyticsScreen profile={analyticsProfile()} /></Suspense></Match>
             <Match when={page() === "projects"}><Suspense><ProjectsScreen /></Suspense></Match>
-            <Match when={page() === "waiting"}><Suspense><WaitingScreen /></Suspense></Match>
-            <Match when={page() === "team-catalog"}><Suspense><CatalogPage /></Suspense></Match>
-            <Match when={page() === "teams"}><Suspense><TeamsScreen /></Suspense></Match>
-            <Match when={page() === "team"}><Suspense><TeamPage /></Suspense></Match>
-            <Match keyed when={workspacePages.find(item => item.id === page() && item.visible())}>
+            <Match keyed when={workspacePages.find(item => item.id === page() && item.visible?.() !== false)}>
               {item => <LazyBoundary><item.screen /></LazyBoundary>}
             </Match>
             <Match when={page() === "settings"}><Suspense><SettingsScreen /></Suspense></Match>
@@ -212,7 +186,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
       <Show when={goToOrigin()}><Suspense><GoToDialog /></Suspense></Show>
       <Show when={shortcutHelpOrigin()}><Suspense><ShortcutHelpDialog /></Suspense></Show>
       <Show when={newSessionOpened()}><Suspense><NewSessionDialog /></Suspense></Show>
-      <Show when={teams.newTeamOpen()}><Suspense><NewTeamDialog /></Suspense></Show>
+      <For each={workspaceDialogs}>{Dialog => <Dialog />}</For>
       <OrganizationDialogs />
       <LazyBoundary floating><ParentDialogs /></LazyBoundary>
       <Suspense><PerfHost /></Suspense>

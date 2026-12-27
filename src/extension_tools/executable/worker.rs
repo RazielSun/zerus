@@ -9,7 +9,7 @@ use wasmi::{
 
 mod limits;
 
-pub(super) fn receive(digest: &str) -> Result<String> {
+pub(super) fn receive(digest: &str, validate_only: bool) -> Result<String> {
     let bad = || issue("worker", "Invalid aggregate worker request.");
     limits::apply().map_err(|_| bad())?;
     let mut bytes = Vec::new();
@@ -63,6 +63,11 @@ pub(super) fn receive(digest: &str) -> Result<String> {
     let summarize = instance
         .get_typed_func::<(i32, i32), i32>(&store, EXPORT)
         .map_err(|_| abi_error())?;
+    // Compilation and instantiation are isolated too. No guest start function
+    // is allowed, and a package review never calls its exported function.
+    if validate_only {
+        return Ok("ok".to_owned());
+    }
     let value = summarize
         .call(&mut store, (i32::from(counts.0), i32::from(counts.1)))
         .map_err(|e| {

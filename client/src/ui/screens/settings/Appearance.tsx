@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, lazy, Suspense } from "solid-js";
 import { windowLayer, setWindowLayer } from "../../../store/windowLayer";
 import { columnSize, defaultPageWidth, pageWidths } from "../../components/CenteredPage";
-import { teams } from "../../../store/teams";
+import { workspaceWidths } from "../../../extensions/workspace";
 import { motionReduced } from "../../motion";
 import { Icon } from "../../lib/icons";
 import { setContentScale, toast } from "../../../store/ui";
@@ -131,10 +131,10 @@ function liveSetting(key: string, preview?: (value: number | undefined) => void)
   };
 }
 
-function PageWidth(props: { page: keyof typeof pageWidths; slider: string; full: string; hint?: string }) {
+function PageWidth(props: { page: keyof typeof pageWidths; slider: string; full: string; hint?: string; reset?: string }) {
   const keys = pageWidths[props.page];
   const width = liveSetting(keys.width);
-  const reset = props.page === "teams" ? trNoop("Reset to 1440 px") : trNoop("Reset to 1200 px");
+  const reset = props.reset ?? trNoop("Reset to 1200 px");
   return (
     <Row label={keys.label} wide hint={props.hint}>
       <div class="col" style={{ gap: "8px", "align-items": "stretch" }}>
@@ -212,9 +212,9 @@ export function AppearanceSection() {
         <PageWidth page="overview" slider={trNoop("Default Overview width")} full={trNoop("Full-width Overview")}
           hint={trNoop("Drag the edges in Overview to resize it. Double-click an edge to return to this width.")} />
         <PageWidth page="analytics" slider={trNoop("Default Analytics width")} full={trNoop("Full-width Analytics")} />
-        <Show when={teams.available() === true}>
-          <PageWidth page="teams" slider={trNoop("Default team list width")} full={trNoop("Full-width team list")} />
-        </Show>
+        <For each={workspaceWidths}>{item => <Show when={item.visible()}>
+          <PageWidth page={item.page} slider={item.slider} full={item.full} reset={item.reset} />
+        </Show>}</For>
       </Group>
       <Group anchor="activity" title={trNoop("Activity and usage")}>
         <Row label={trNoop("Activity display")} hint={trNoop("Show tool activity and collapsed reasoning alongside messages.")}>

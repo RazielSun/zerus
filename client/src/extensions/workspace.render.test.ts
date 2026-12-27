@@ -9,7 +9,7 @@ import { modelServers } from "../store/modelServers";
 import { page, setPage } from "../store/ui";
 import { settingsReady } from "../store/settings";
 import { setExtensionEnabled } from "./registry";
-import { workspacePages } from "./workspace";
+import { workspaces } from "./workspace";
 
 it("keeps discovery out of the rail, hides disabled routes and rechecks on activation", async () => {
   await settingsReady;
@@ -23,7 +23,7 @@ it("keeps discovery out of the rail, hides disabled routes and rechecks on activ
   expect(read).not.toHaveBeenCalled();
   await setExtensionEnabled("workspace.model-servers", false);
   const stop = createRoot(dispose => {
-    for (const contribution of workspacePages) contribution.mount();
+    for (const contribution of workspaces) contribution.mount();
     return dispose;
   });
   try {

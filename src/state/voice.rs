@@ -898,7 +898,7 @@ pub(super) fn bind_native(record: &Value, message_id: &str, binding: &Value) -> 
 
 fn current(job: &Value) -> Result<Value> {
     if first::unbound(job) {
-        return first::record_for(job).filter(|r| first::eligible(r))
+        return first::record_for(job).filter(first::eligible)
             .ok_or_else(|| VOICE_TARGET_CHANGED.into());
     }
     let matches = |r: &Value| belongs(job, r) && r["run_id"] == job["run_id"];

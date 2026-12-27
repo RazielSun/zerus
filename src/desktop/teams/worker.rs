@@ -4,7 +4,11 @@
 use super::{actor, launch, native::Native};
 use crate::{
     config::Config,
-    desktop::{creation_clone::lease::Machine, feed, fleet},
+    desktop::{
+        creation_clone::lease::Machine,
+        feed,
+        team_extension::{BackgroundV1, FleetUpdate},
+    },
     platform,
     teams::store::Store,
 };
@@ -34,8 +38,8 @@ struct Work {
     stop: Arc<AtomicBool>,
     wake: mpsc::SyncSender<()>,
 }
-impl Worker {
-    pub fn new(config: &Config, epoch: &str, owner: Arc<platform::FileLock>) -> Self {
+impl BackgroundV1 for Worker {
+    fn new(config: &Config, epoch: &str, owner: Arc<platform::FileLock>) -> Self {
         Self {
             config: config.clone(),
             epoch: epoch.into(),
@@ -46,13 +50,19 @@ impl Worker {
             next: Instant::now(),
         }
     }
-    pub fn observe(&mut self, event: &fleet::FleetEvent) {
+    fn fleet(&mut self, update: FleetUpdate<'_>) {
         let old = self.machine.clone();
-        Machine::observe(&mut self.machine, event);
+        match update {
+            FleetUpdate::Applied(event) => Machine::observe(&mut self.machine, event),
+            FleetUpdate::Rejected(event) => Machine::reject(&mut self.machine, event),
+        }
         if old != self.machine {
             self.withdraw();
             self.next = Instant::now();
         }
+        let FleetUpdate::Applied(event) = update else {
+            return;
+        };
         if let feed::Packet::Watch {
             computer, frame, ..
         } = &event.packet
@@ -67,28 +77,7 @@ impl Worker {
             }
         }
     }
-    pub fn reject(&mut self, event: &fleet::FleetEvent) {
-        let old = self.machine.clone();
-        Machine::reject(&mut self.machine, event);
-        if old != self.machine {
-            self.withdraw();
-            self.next = Instant::now();
-        }
-    }
-    /// Future team-store revision intake calls this same bounded/coalesced
-    /// wakeup. It grants no admission of a stored original.
-    pub fn wake(&self) {
-        if let Some(work) = &self.work {
-            let _ = work.wake.try_send(());
-        }
-    }
-    fn withdraw(&self) {
-        if let Some(work) = &self.work {
-            work.stop.store(true, Ordering::Release);
-            let _ = work.wake.try_send(());
-        }
-    }
-    pub fn poll(&mut self) {
+    fn poll(&mut self) {
         if self.work.as_ref().is_some_and(|w| w.thread.is_finished()) {
             let _ = self.work.take().expect("finished worker").thread.join();
         }
@@ -116,13 +105,29 @@ impl Worker {
             self.work = Some(Work { thread, stop, wake });
         }
     }
-    pub fn request_stop(&mut self) {
+    fn request_stop(&mut self) {
         self.stopping = true;
         self.withdraw();
     }
-    pub fn drained(&mut self) -> bool {
+    fn drained(&mut self) -> bool {
         self.poll();
         self.work.is_none()
+    }
+}
+
+impl Worker {
+    /// Future team-store revision intake calls this same bounded/coalesced
+    /// wakeup. It grants no admission of a stored original.
+    fn wake(&self) {
+        if let Some(work) = &self.work {
+            let _ = work.wake.try_send(());
+        }
+    }
+    fn withdraw(&self) {
+        if let Some(work) = &self.work {
+            work.stop.store(true, Ordering::Release);
+            let _ = work.wake.try_send(());
+        }
     }
     /// A fixture's own computer, as an applied fleet event would set it.
     #[cfg(test)]

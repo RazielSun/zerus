@@ -2,8 +2,8 @@ import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
 import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
 import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
-import { teams } from "../../store/teams";
-import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
+import { agentTeamMembership } from "../../extensions/agentTeamAccess";
+import { agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleet } from "../../store/archive";
@@ -288,7 +288,7 @@ function listScope(byProject = false) {
   const rosterKey = rosterSelection();
   const q = search().trim();
   const hosts = machineFilter();
-  const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), teams.available() === true && teams.listed().length ? orderedRows() : [], (s) => machineCards[s.computer]?.machine_id);
+  const agentTeams = agentTeamMembership(orderedRows, (s) => machineCards[s.computer]?.machine_id);
   // Team placement can depend on the project selection. Ordinary groups
   // are independent and can be filtered after their cards have been built.
   const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;

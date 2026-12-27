@@ -7,6 +7,7 @@ import exampleText from "../../../extensions/examples/catalogs/kiln.json?raw";
 import * as bridge from "../../../bridge";
 import * as i18n from "../../../i18n";
 import ru from "../../../i18n.ru.json";
+import { extensionIds } from "../../../extensions/registry";
 import { extensionCatalog, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { packages, type InstalledPackage, type PackageChange, type PackagePreview, type PackageSnapshot } from "../../../extensions/packages";
 import { bus } from "../../../store/notices";
@@ -401,7 +402,7 @@ it("finds independent provider and built-in APIs without probing providers or pa
 
 it("keeps discovery out of installed counts and browses without any extra reads", async () => {
   await mount();
-  expect(count("all")).toBe(29);
+  expect(count("all")).toBe(count("providers") + extensionIds.length);
   expect(count("packages")).toBe(0);
   expect(count("catalog")).toBe(bundled.length);
   type("studio.fleet-review");
@@ -609,7 +610,7 @@ it("installs a verified package disabled, updates live counts and takes Manage t
   click(dialog(), "Install");
   await vi.waitFor(() => expect(card(id).textContent).toContain("Installed, disabled"));
   expect(count("packages")).toBe(1);
-  expect(count("all")).toBe(30);
+  expect(count("all")).toBe(count("providers") + extensionIds.length + 1);
   expect(count("catalog")).toBe(extensionCatalog.length);
   click(card(id), "Review and enable…");
   expect(writes).toHaveLength(1);
@@ -794,7 +795,7 @@ it("reviews a pasted catalog once, searches locally and confirms an exact disabl
   expect(listing().textContent).toContain(external.digest);
   expect(count("catalog")).toBe(extensionCatalog.length + 1);
   expect(count("packages")).toBe(0);
-  expect(count("all")).toBe(29);
+  expect(count("all")).toBe(count("providers") + extensionIds.length);
   type("orbit AgentMessage");
   expect(count("catalog")).toBe(1);
   expect(listing()).toBeTruthy();

@@ -461,6 +461,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   function stopFor(code: string) {
     stopped = true;
     batch(() => {
+      setNewTeamOpen(false);
       setAvailable(false); setOff(code === "unavailable" ? "unavailable" : "inactive");
       setListPagesBy(new Map()); setListPage(undefined); setTeam(undefined); setTeamReadable(false); setWaitingView(undefined); setWaitingFirst(undefined);
     });
@@ -651,7 +652,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
       await follow(scope(), true);
     } catch (error) {
       stopped = true;
-      batch(() => { failRead("list", "unavailable", errorText(error)); setAvailable(false); setOff("unavailable"); });
+      batch(() => { failRead("list", "unavailable", errorText(error)); setNewTeamOpen(false); setAvailable(false); setOff("unavailable"); });
     } finally { probing = false; }
   }
 
@@ -783,6 +784,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   // ------------------------------------------------------------ New team
 
   async function openNewTeam() {
+    if (available() === false) return;
     setNewTeamOpen(true);
     if (catalog()) return;
     await reloadCatalog();

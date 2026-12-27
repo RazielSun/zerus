@@ -43,11 +43,14 @@ function start() {
 /**
  * A view loaded on first use, and earlier when the window is idle after it
  * loaded. `pick` chooses a named export; the module's default export is used
- * without it. While it loads it suspends the nearest <Suspense>; a failed
+ * without it. The optional gate applies only to idle preloading. While
+ * loading it suspends the nearest <Suspense>; a failed
  * load throws to the nearest error boundary and is forgotten, so rendering
  * the view again (LazyBoundary's Retry) loads it again.
  */
-export function lazyView<P extends Record<string, unknown>, M>(load: () => Promise<M>, pick?: (module: M) => Component<P>): Component<P> & { preload: () => Promise<{ default: Component<P> }> } {
+export function lazyView<P extends Record<string, unknown>, M>(
+  load: () => Promise<M>, pick?: (module: M) => Component<P>, preloadWhen?: () => boolean,
+): Component<P> & { preload: () => Promise<{ default: Component<P> }> } {
   let loaded: Component<P> | undefined;
   let loading: Promise<Component<P>> | undefined;
   const once = () => loading ??= load().then(
@@ -59,7 +62,7 @@ export function lazyView<P extends Record<string, unknown>, M>(load: () => Promi
     const [component] = createResource(once);
     return createMemo(() => { const ready = component(); return ready ? untrack(() => createComponent(ready, props)) : undefined; }) as unknown as JSX.Element;
   };
-  pending.push(once);
+  pending.push(preloadWhen ? () => preloadWhen() ? once() : Promise.resolve() : once);
   start();
   return Object.assign(view, { preload: () => once().then((ready) => ({ default: ready })) });
 }
