@@ -321,6 +321,11 @@ fn apply_input(
             microphone: text("speech/microphone"),
             machine_id: text("speech/machine_id"),
             profile_id: text("speech/profile"),
+            profile_revision: settings
+                .0
+                .get("speech/profile_revision")
+                .as_u64()
+                .unwrap_or_default(),
         },
     });
     if let Some(input) = input.driver() {

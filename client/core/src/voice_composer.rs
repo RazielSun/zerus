@@ -203,6 +203,17 @@ pub struct Preferences {
     /// The last provider used (`speech/machine_id`, `speech/profile`).
     pub machine_id: String,
     pub profile_id: String,
+    /// Only a complete, versioned speech preference can be verified during a countdown.
+    #[serde(default)]
+    pub profile_revision: u64,
+}
+
+impl Preferences {
+    fn same_speech(&self, other: &Self) -> bool {
+        self.machine_id == other.machine_id
+            && self.profile_id == other.profile_id
+            && self.profile_revision == other.profile_revision
+    }
 }
 
 /// Why the recorder failed.
@@ -364,6 +375,11 @@ enum Pending {
         request: u64,
         target: Target,
     },
+    MoreProfiles {
+        generation: u64,
+        request: u64,
+        machine: String,
+    },
     Voice {
         generation: u64,
         request: Map<String, Value>,
@@ -424,6 +440,7 @@ enum AfterRecording {
     #[default]
     Preview,
     Send,
+    Verify,
     AskDiscard,
 }
 
@@ -675,6 +692,19 @@ impl VoiceComposer {
         profile
     }
 
+    fn pinned_preference(&self) -> Option<Map<String, Value>> {
+        let prefs = &self.preferences;
+        if !canonical_uuid(&prefs.machine_id)
+            || !profile_id(&prefs.profile_id)
+            || !(1..=9_007_199_254_740_991).contains(&prefs.profile_revision)
+        {
+            return None;
+        }
+        let mut profile = self.preferred();
+        profile.insert("profile_revision".into(), json!(prefs.profile_revision));
+        Some(profile)
+    }
+
     fn reset_profiles(&mut self) {
         self.profiles_loading = false;
         self.profiles_validated = false;
@@ -710,6 +740,18 @@ impl VoiceComposer {
         preferences: Preferences,
     ) -> Vec<Effect> {
         self.select_session(&current.key);
+        if !self.preferences.same_speech(&preferences) {
+            self.countdown = None;
+            if matches!(self.state, State::Starting | State::Recording) {
+                self.preview_before_send = true;
+            }
+            if matches!(
+                self.after_recording,
+                AfterRecording::Verify | AfterRecording::Send
+            ) {
+                self.after_recording = AfterRecording::Preview;
+            }
+        }
         if self
             .countdown
             .as_ref()
@@ -896,10 +938,22 @@ impl VoiceComposer {
                 payload: json!({"action": "draft_profiles"}),
             }
         } else {
+            let mut payload = self.identity("profiles");
+            if self.state == State::Starting
+                && !self.capture_video
+                && !self.profile_bound
+                && self.selected_profile == self.preferred()
+            {
+                if let Some(profile) = self.pinned_preference() {
+                    payload.insert("preferred_machine_id".into(), profile["machine_id"].clone());
+                    self.selected_profile = profile;
+                    self.profile_bound = true;
+                }
+            }
             Call::Voice {
                 host: target.host.clone(),
                 session: target.session.clone(),
-                payload: Value::Object(self.identity("profiles")),
+                payload: Value::Object(payload),
             }
         };
         let token = self.token(Pending::Profiles {
@@ -917,40 +971,8 @@ impl VoiceComposer {
         self.take()
     }
 
-    fn profiles(&mut self, reply: Result<Map<String, Value>, String>, target: &Target) {
-        self.profiles_loading = false;
-        if !self.current.same_conversation(target) || !self.target.same_conversation(target) {
-            self.profile_error = CONVERSATION_CHANGED.into();
-            return;
-        }
-        let reply = match reply {
-            Ok(reply) => reply,
-            Err(error) => {
-                self.profile_error = error;
-                return;
-            }
-        };
-        if target.first_message && !reply.get("features").and_then(Value::as_array)
-            .is_some_and(|features| features.iter().any(|f| f == "voice_first_v1"))
-        {
-            self.profile_error = "Update Zerus on the session computer to send voice as the first message.".into();
-            return;
-        }
-        let preferred_machine = self
-            .selected_profile
-            .get("machine_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let preferred_id = self
-            .selected_profile
-            .get("profile_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let (mut selected, mut profile_match, mut profile_matches) = (None, None, 0);
-        self.providers.clear();
-        self.current_provider = None;
+    fn speech_providers(reply: &Map<String, Value>) -> Vec<Provider> {
+        let mut providers = Vec::new();
         for computer in reply
             .get("computers")
             .and_then(Value::as_array)
@@ -989,20 +1011,65 @@ impl VoiceComposer {
                 }
                 let name = profile.get("name").and_then(Value::as_str).unwrap_or(id);
                 let label = format!("{} / {name}", text(computer, "name"));
-                let index = self.providers.len();
-                let revision_fits = !self.profile_bound
-                    || same_field(&data, &self.selected_profile, "profile_revision");
-                if machine == preferred_machine && id == preferred_id && revision_fits {
-                    selected = Some(index);
-                }
-                if preferred_machine.is_empty() && revision_fits && id == preferred_id {
-                    profile_match = Some(index);
-                    profile_matches += 1;
-                }
-                self.providers.push(Provider {
+                providers.push(Provider {
                     label,
                     profile: data,
                 });
+            }
+        }
+        providers
+    }
+
+    fn profiles(&mut self, reply: Result<Map<String, Value>, String>, target: &Target) {
+        self.profiles_loading = false;
+        if !self.current.same_conversation(target) || !self.target.same_conversation(target) {
+            self.profile_error = CONVERSATION_CHANGED.into();
+            return;
+        }
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.profile_error = error;
+                return;
+            }
+        };
+        if target.first_message
+            && !reply
+                .get("features")
+                .and_then(Value::as_array)
+                .is_some_and(|features| features.iter().any(|f| f == "voice_first_v1"))
+        {
+            self.profile_error =
+                "Update Zerus on the session computer to send voice as the first message.".into();
+            return;
+        }
+        let preferred_machine = self
+            .selected_profile
+            .get("machine_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let preferred_id = self
+            .selected_profile
+            .get("profile_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let (mut selected, mut profile_match, mut profile_matches) = (None, None, 0);
+        self.providers = Self::speech_providers(&reply);
+        self.current_provider = None;
+        for (index, provider) in self.providers.iter().enumerate() {
+            let data = &provider.profile;
+            let machine = &data["machine_id"];
+            let id = &data["profile_id"];
+            let revision_fits =
+                !self.profile_bound || same_field(data, &self.selected_profile, "profile_revision");
+            if machine == &preferred_machine && id == &preferred_id && revision_fits {
+                selected = Some(index);
+            }
+            if preferred_machine.is_empty() && revision_fits && id == &preferred_id {
+                profile_match = Some(index);
+                profile_matches += 1;
             }
         }
         if selected.is_none() && profile_matches == 1 {
@@ -1064,7 +1131,22 @@ impl VoiceComposer {
         if self.capture_video && !self.video_supported {
             self.profile_error = VIDEO_NEEDS_UPDATE.into();
         }
-        self.save_profile_selection();
+        if reply.get("preferred_only") == Some(&Value::Bool(true)) && !target.draft_only {
+            let token = self.token(Pending::MoreProfiles {
+                generation: self.generation,
+                request: self.profile_generation,
+                machine: preferred_machine,
+            });
+            let call = Call::Voice {
+                host: target.host.clone(),
+                session: target.session.clone(),
+                payload: Value::Object(self.identity("profiles")),
+            };
+            self.effects.push(Effect::Call { token, call });
+        }
+        if !matches!(self.after_recording, AfterRecording::Verify) && self.countdown.is_none() {
+            self.save_profile_selection();
+        }
     }
 
     /// The provider whose profile a send uses, empty unless the list is
@@ -1321,10 +1403,19 @@ impl VoiceComposer {
             self.stop();
             return;
         }
-        // A Send click never waits for late provider discovery to become a
-        // future Send.
+        // Only this explicit finish can grant time to verify a pinned route.
+        // A provider reply cannot start, restart or extend the countdown.
         if !self.selected_profile().is_empty() && (!self.capture_video || self.video_supported) {
             self.after_recording = AfterRecording::Send;
+        } else if self.profiles_loading
+            && !self.capture_video
+            && !self.combined()
+            && self.profile_bound
+            && self.pinned_preference().as_ref() == Some(&self.selected_profile)
+            && self.current.warning.is_empty()
+            && self.current.permits_send_to(&self.target)
+        {
+            self.after_recording = AfterRecording::Verify;
         } else {
             self.notice = if self.capture_video && !self.video_supported {
                 VIDEO_NEEDS_UPDATE
@@ -1594,6 +1685,10 @@ impl VoiceComposer {
     }
 
     fn finish_countdown(&mut self, send: Countdown) -> Vec<Effect> {
+        if self.profiles_loading {
+            self.notice = REVIEW_PROVIDER.into();
+            return self.take();
+        }
         if self.state == State::Preview
             && self.id == send.id
             && self.target.same_conversation(&send.target)
@@ -1834,6 +1929,18 @@ impl VoiceComposer {
                 }
                 match after {
                     AfterRecording::Send if ok && !self.combined() => self.send_now(),
+                    AfterRecording::Verify
+                        if ok
+                            && !self.combined()
+                            && self.current.warning.is_empty()
+                            && self.current.permits_send_to(&self.target) =>
+                    {
+                        if self.profiles_loading {
+                            self.start_countdown(self.selected_profile.clone());
+                        } else {
+                            self.send_now();
+                        }
+                    }
                     AfterRecording::AskDiscard => return self.discard(),
                     _ => {}
                 }
@@ -1960,6 +2067,32 @@ impl VoiceComposer {
             }) => {
                 if generation == self.generation && request == self.profile_generation {
                     self.profiles(reply, &target);
+                    if self
+                        .countdown
+                        .as_ref()
+                        .is_some_and(|send| self.selected_profile() != send.chosen)
+                    {
+                        self.countdown = None;
+                    }
+                }
+            }
+            Some(Pending::MoreProfiles {
+                generation,
+                request,
+                machine,
+            }) => {
+                if generation == self.generation
+                    && request == self.profile_generation
+                    && self.current.same_conversation(&self.target)
+                {
+                    if let Ok(reply) = reply {
+                        // Keep the verified row and every existing menu index stable.
+                        self.providers.extend(
+                            Self::speech_providers(&reply)
+                                .into_iter()
+                                .filter(|p| p.profile["machine_id"] != machine),
+                        );
+                    }
                 }
             }
             Some(Pending::Voice {
@@ -2670,11 +2803,28 @@ pub fn run_call(
         };
         let help = String::from_utf8_lossy(&stdout);
         match session {
-            Some(_) => voice::voice_supported(&help)?,
+            Some(_) => {
+                voice::voice_supported(&help)?;
+                if help.contains("voice-preferred-v1") {
+                    supported.insert(format!("preferred\n{host}"));
+                }
+            }
             None => voice::speech_supported(&help, manage)?,
         }
         supported.insert(cache);
     }
+    let legacy;
+    let payload = if session.is_some()
+        && payload.get("preferred_machine_id").is_some()
+        && !supported.contains(&format!("preferred\n{host}"))
+    {
+        let mut fields = payload.as_object().unwrap().clone();
+        fields.remove("preferred_machine_id");
+        legacy = Value::Object(fields);
+        &legacy
+    } else {
+        payload
+    };
     let invocation = match session {
         Some(session) => voice::voice_invocation(&computer, session, payload)?,
         None => voice::speech_invocation(&computer, payload),

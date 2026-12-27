@@ -241,6 +241,200 @@ fn without_a_confirmed_provider_send_keeps_the_recording_for_review() {
     assert!(driver.calls.is_empty());
 }
 
+fn pinned() -> Preferences {
+    Preferences {
+        profile_revision: 3,
+        ..preferences()
+    }
+}
+
+fn short_recording(target: Target, prefs: Preferences, escape: bool) -> Driver {
+    let mut d = Driver::new(target, prefs);
+    let effects = d.composer.press();
+    d.take(effects);
+    let effects = d.composer.started();
+    d.take(effects);
+    let effects = if escape {
+        d.composer.stop_recording(true)
+    } else {
+        d.composer.finish_recording()
+    };
+    d.take(effects);
+    let effects = d.composer.recorded(vec![1; MIN_PCM_BYTES], None);
+    d.take(effects);
+    d
+}
+
+#[test]
+fn short_recording_uses_the_original_countdown_for_the_exact_saved_service() {
+    for before_save in [true, false] {
+        let mut d = short_recording(target(), pinned(), false);
+        let (token, Call::Voice { payload, .. }) = d.call() else {
+            panic!()
+        };
+        assert_eq!(payload["preferred_machine_id"], MACHINE);
+        assert_eq!(payload["action"], "profiles");
+        assert!(payload.get("audio").is_none());
+        if before_save {
+            d.answer(token, Ok(providers()));
+            assert!(d.shown().countdown.is_none());
+        }
+        let saved = d.save(true);
+        let speech = json!({"machine_id":MACHINE,"profile_id":"local","profile_revision":3});
+        assert_eq!(saved.form_state["speech"], speech);
+        let ticket = d.shown().countdown.unwrap();
+        if !before_save {
+            assert!(d.shown().checking_providers);
+            assert!(d.composer.selected_profile().is_empty());
+            d.answer(token, Ok(providers()));
+            assert_eq!(d.shown().countdown, Some(ticket));
+        }
+        assert!(d.saves.is_empty() && d.calls.is_empty());
+        d.expire();
+        assert!(d.calls.is_empty());
+        d.save(true);
+        let (_, Call::Voice { payload, .. }) = d.call() else {
+            panic!()
+        };
+        assert_eq!(payload["action"], "submit");
+        assert_eq!(payload["speech"], speech);
+        assert_eq!(payload["expected_conversation_id"], "conv-1");
+        assert!(d.calls.is_empty());
+    }
+}
+
+#[test]
+fn discovering_other_computers_never_replaces_the_confirmed_provider() {
+    let mut d = short_recording(target(), pinned(), false);
+    d.save(true);
+    let ticket = d.shown().countdown.unwrap();
+    let mut first = providers();
+    first["preferred_only"] = json!(true);
+    d.profiles(first);
+    let selected = d.composer.selected_profile();
+    let (token, Call::Voice { payload, .. }) = d.call() else {
+        panic!()
+    };
+    assert_eq!(payload["action"], "profiles");
+    assert!(payload.get("preferred_machine_id").is_none());
+    let mut all = providers();
+    all["computers"][0]["profiles"][0]["profile_revision"] = json!(4);
+    let mut other = all["computers"][0].clone();
+    other["machine_id"] = json!(id(99));
+    all["computers"].as_array_mut().unwrap().push(other);
+    d.answer(token, Ok(all));
+    assert_eq!(d.shown().providers.len(), 4);
+    assert_eq!(d.shown().countdown, Some(ticket));
+    assert_eq!(d.composer.selected_profile(), selected);
+    assert!(d.saves.is_empty() && d.calls.is_empty());
+}
+
+#[test]
+fn a_late_or_changed_service_cannot_rearm_or_redirect_a_short_recording() {
+    for case in [
+        "stop",
+        "deadline",
+        "switch",
+        "error",
+        "revision",
+        "missing",
+        "settings",
+        "edit",
+        "recipient",
+    ] {
+        let mut d = short_recording(target(), pinned(), false);
+        d.save(true);
+        let ticket = d.shown().countdown.unwrap();
+        let mut reply = Ok(providers());
+        match case {
+            "stop" => d.composer.cancel_countdown(),
+            "deadline" => d.expire(),
+            "switch" => {
+                let effects = d.composer.leaving_session(&target());
+                assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::BackgroundFailure { .. }]
+                ));
+            }
+            "error" => reply = Err("offline".into()),
+            "revision" => {
+                reply.as_mut().unwrap()["computers"][0]["profiles"][0]["profile_revision"] =
+                    json!(4)
+            }
+            "missing" => reply.as_mut().unwrap()["computers"][0]["machine_id"] = json!(id(99)),
+            _ => {
+                let mut current = target();
+                let mut prefs = pinned();
+                match case {
+                    "edit" => current.draft_revision = Some(5),
+                    "recipient" => current.conversation = "conv-2".into(),
+                    "settings" => prefs.profile_revision = 4,
+                    _ => unreachable!(),
+                }
+                let effects = d.composer.update(current, true, prefs);
+                d.take(effects);
+            }
+        }
+        let (token, _) = d.call();
+        d.answer(token, reply);
+        assert_eq!(d.shown().countdown, None, "{case}");
+        assert!(d.composer.countdown_elapsed(ticket, elapsed()).is_empty());
+        assert_eq!(d.composer.state(), State::Preview);
+        if case == "deadline" {
+            assert!(d.shown().review_provider && d.shown().send_enabled);
+        }
+        assert!(
+            d.calls.is_empty()
+                && d.saves
+                    .iter()
+                    .all(|(_, _, draft)| draft.form_state["submitted"] == false)
+        );
+    }
+}
+
+#[test]
+fn a_short_recording_still_needs_an_eligible_finish_and_successful_save() {
+    for (target, prefs, escape, saved) in [
+        (target(), pinned(), true, true),
+        (target(), pinned(), false, false),
+        (target(), preferences(), false, true),
+        (
+            target(),
+            Preferences {
+                preview_before_send: true,
+                ..pinned()
+            },
+            false,
+            true,
+        ),
+        (
+            Target {
+                draft_revision: Some(1),
+                ..target()
+            },
+            pinned(),
+            false,
+            true,
+        ),
+        (
+            Target {
+                warning: "Cold cache".into(),
+                ..target()
+            },
+            pinned(),
+            false,
+            true,
+        ),
+    ] {
+        let mut d = short_recording(target, prefs, escape);
+        d.save(saved);
+        assert!(d.shown().countdown.is_none());
+        d.profiles(providers());
+        assert!(d.shown().countdown.is_none() && d.calls.is_empty());
+        assert_eq!(d.composer.state(), State::Preview);
+    }
+}
+
 #[test]
 fn space_follows_the_latched_action_and_escape_always_keeps_the_recording() {
     for preview_before_send in [true, false] {
@@ -1173,6 +1367,34 @@ mod calls {
     impl Drop for Fake {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn preferred_discovery_adapts_to_the_session_cli_before_the_first_call() {
+        for marker in ["", "voice-preferred-v1"] {
+            let fake = Fake::new(
+                json!({"help":format!("usage: hgs voice NAME [--json] {marker}\n"),"reply":{"schema":1}}),
+            );
+            let mut supported = HashSet::new();
+            let call = Call::Voice {
+                host: "box".into(),
+                session: "claude/p/fix".into(),
+                payload: json!({"action":"profiles","preferred_machine_id":MACHINE}),
+            };
+            for _ in 0..2 {
+                run_call(&fake.hgs, &call, &mut supported).unwrap();
+            }
+            let log = fake.log();
+            assert_eq!(log.len(), 3);
+            for row in &log[1..] {
+                let data: Value = serde_json::from_str(row["stdin"].as_str().unwrap()).unwrap();
+                assert_eq!(data["action"], "profiles");
+                assert_eq!(
+                    data.get("preferred_machine_id").is_some(),
+                    !marker.is_empty()
+                );
+            }
         }
     }
 

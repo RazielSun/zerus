@@ -7,7 +7,7 @@ import { RecordingList } from "./RecordingList";
 import { voiceControls } from "./VoiceMessage";
 import { recordingHint, VoiceToolbar, VoicePreview } from "./VoiceControls";
 import { pageHidden } from "../../store/visibility";
-import { flag } from "../../store/settings";
+import { flag, num, text as settingText } from "../../store/settings";
 import { subagentOpen } from "../../store/ui";
 import { Icon } from "../lib/icons";
 import { CHECKING_SESSION, composer } from "../../store/composer";
@@ -195,7 +195,8 @@ export function Composer() {
     voice.follow(view ? { handle: view.handle, key: view.key, visible: !pageHidden() && !subagentOpen() && view.input_visible,
       revision: JSON.stringify([view.loaded, view.sending, view.waiting, view.attaching, view.available, view.block_reason, view.inspect_error, row.runId, row.conversationId, d?.run_id, d?.conversation_id,
         row.sessionId, view.first_voice_ready, !!view.text, view.attachments.length,
-        flag("speech/video_mode"), flag("speech/preview_before_send")]) } : undefined);
+        flag("speech/video_mode"), flag("speech/preview_before_send"),
+        settingText("speech/machine_id"), settingText("speech/profile"), num("speech/profile_revision")]) } : undefined);
   });
   const act = createMemo(() => actionEntries(s(), details()));
   const recovery = createRecoveryView(s);
