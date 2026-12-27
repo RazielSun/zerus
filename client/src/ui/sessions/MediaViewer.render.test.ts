@@ -61,7 +61,7 @@ it("remounts a cached missing tool picture without observing a missing button an
   expect(observed.size).toBe(0);
 });
 
-it("copies the open image grant from the footer, modal context menu and keyboard without closing it", async () => {
+it("copies the open image grant from the toolbar, modal context menu and keyboard without closing it", async () => {
   const scope = { sessionKey: "peer\nrun:picture", machine: "Studio", computer: "peer", cwd: "/work" };
   const path = "/work/preview.jpg";
   vi.spyOn(bridge, "onSessionMedia").mockResolvedValue(() => {});
@@ -79,6 +79,7 @@ it("copies the open image grant from the footer, modal context menu and keyboard
   try {
     openMedia(scope, path);
     await vi.waitFor(() => expect(root.querySelector("dialog[open]")).toBeTruthy());
+    expect(root.querySelector(".media-step, .media-filmstrip, .media-count")).toBeNull();
     const button = root.querySelector<HTMLButtonElement>("[data-media-copy]")!;
     expect(button.disabled).toBe(true);
     const img = root.querySelector("img")!;
@@ -136,5 +137,86 @@ it("copies the open image grant from the footer, modal context menu and keyboard
     stop();
     root.remove();
     vi.restoreAllMocks();
+  }
+});
+
+it("pages within one reply without replacing the dialog or copying the previous picture", async () => {
+  const scope = { sessionKey: "studio\nrun:gallery", machine: "Studio", computer: "studio", cwd: "/work" };
+  const refs = ["a.png", "b.jpg", "c.gif", "d.webp"];
+  vi.stubGlobal("IntersectionObserver", undefined);
+  vi.spyOn(bridge, "onSessionMedia").mockResolvedValue(() => {});
+  const read = vi.spyOn(bridge, "sessionMedia").mockImplementation(async (request, _computer, href) => ({
+    request, kind: "image", name: href, size: 12, detail: "", state: "ready", code: "", token: "grant-" + href,
+  }));
+  const copy = vi.spyOn(bridge, "sessionMediaCopyImage").mockResolvedValue(undefined);
+  const external = vi.spyOn(bridge, "sessionMediaExternal").mockResolvedValue(undefined);
+  const root = document.body.appendChild(document.createElement("div"));
+  const stop = render(() => [
+    createComponent(MediaStrip, { scope, refs }),
+    createComponent(MediaStrip, { scope, refs: ["other.png"] }),
+    createComponent(MediaViewerDialog, {}),
+  ], root);
+  try {
+    const origin = root.querySelectorAll<HTMLButtonElement>(".media-tile")[1];
+    await vi.waitFor(() => expect(origin.disabled).toBe(false));
+    origin.focus();
+    origin.click();
+    await vi.waitFor(() => expect(root.querySelector("dialog[open]")).toBeTruthy());
+    const dialog = root.querySelector("dialog[open]")!;
+    const key = (key: string, extra?: KeyboardEventInit) =>
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+    const picture = () => dialog.querySelector(".media-picture")!;
+    const thumbs = dialog.querySelectorAll<HTMLButtonElement>(".media-thumb");
+    const buttons = dialog.querySelectorAll<HTMLButtonElement>(".media-step");
+    const check = (index: number) => {
+      expect(root.querySelector("dialog[open]")).toBe(dialog);
+      expect(dialog.querySelector(".media-count")!.textContent).toBe(`${index + 1} / 4`);
+      expect(dialog.querySelector('[aria-current="true"]')).toBe(thumbs[index]);
+      expect(picture().getAttribute("alt")).toBe(refs[index]);
+    };
+    check(1);
+    const old = picture();
+    old.dispatchEvent(new Event("load"));
+    old.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(dialog.querySelector(".media-viewport.actual")).toBeTruthy();
+    expect(key("ArrowRight", { altKey: true })).toBe(true);
+    check(1);
+    expect(key("ArrowRight")).toBe(false);
+    check(2);
+    expect(dialog.querySelector(".media-viewport.actual")).toBeNull();
+    old.dispatchEvent(new Event("load"));
+    const button = dialog.querySelector<HTMLButtonElement>("[data-media-copy]")!;
+    expect(button.disabled).toBe(true);
+    picture().dispatchEvent(new Event("load"));
+    button.click();
+    expect(copy).toHaveBeenCalledExactlyOnceWith("grant-c.gif");
+    buttons[1].click();
+    check(3);
+    key("ArrowRight");
+    check(3);
+    dialog.querySelector<HTMLButtonElement>("[data-media-external]")!.click();
+    expect(external).toHaveBeenCalledExactlyOnceWith("grant-d.webp");
+    key("Home");
+    check(0);
+    buttons[0].click();
+    check(0);
+    key("End");
+    check(3);
+    thumbs[1].click();
+    check(1);
+    picture().dispatchEvent(new Event("error"));
+    expect(dialog.querySelector(".media-broken")).toBeTruthy();
+    key("ArrowLeft");
+    check(0);
+    expect(read).toHaveBeenCalledTimes(5);
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(root.querySelector("dialog")).toBeNull();
+    expect(document.activeElement).toBe(origin);
+  } finally {
+    closeMediaViewer();
+    stop();
+    root.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   }
 });

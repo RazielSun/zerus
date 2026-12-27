@@ -101,4 +101,56 @@ describe("media store", () => {
     expect(notices).toEqual(["Not found on this computer"]);
     expect(media.mediaViewer()).toBeUndefined();
   });
+
+  it("keeps the opened message's order, skips videos and requires a separate download for a remote picture", async () => {
+    const media = await import("./media");
+    const refs = ["one.png", "clip.mp4", "two.gif", "large.png"];
+    answer = (request, open) => open ? { state: "loading" } : request === 3 ? { state: "click" }
+      : { token: String(request), kind: request === 2 ? "animation" : "image" };
+    for (const ref of [refs[0], refs[2], refs[3]]) media.previewMedia(peer, ref);
+    await flush();
+    media.openMedia(peer, refs[2], refs);
+    refs.reverse();
+    expect(media.mediaSelection()).toMatchObject({ refs: ["one.png", "two.gif", "large.png"], index: 1 });
+    expect(media.mediaViewer()?.kind).toBe("animation");
+    media.selectMedia(2);
+    expect(media.mediaViewer()).toBeUndefined();
+    expect(calls.map(call => call.open)).toEqual([false, false, false]);
+    media.downloadSelectedMedia();
+    media.downloadSelectedMedia();
+    await flush();
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).toMatchObject({ open: true, href: "large.png", computer: "arch", key: "run:2" });
+    media.selectMedia(0);
+    media.selectMedia(-1);
+    event!({ request: 4, state: "ready", kind: "image", name: "large.png", token: "large", size: 20, code: "", detail: "" });
+    expect(media.mediaViewer()?.token).toBe("1");
+    media.selectMedia(2);
+    media.selectMedia(3);
+    expect(media.mediaViewer()?.token).toBe("large");
+    expect(calls).toHaveLength(4);
+    media.closeMediaViewer();
+    media.selectMedia(0);
+    expect(media.mediaSelection()).toBeUndefined();
+  });
+
+  it("never lets late transfers open a different message or reopen a closed viewer", async () => {
+    const media = await import("./media");
+    answer = () => ({ state: "loading" });
+    media.openMedia(peer, "slow.png", ["slow.png", "other.png"]);
+    media.openMedia(peer, "new.png");
+    await flush();
+    const reply = (request: number) => event!({ request, state: "ready", kind: "image", name: calls[request - 1].href,
+      token: String(request), size: 20, code: "", detail: "" });
+    reply(2);
+    reply(1);
+    expect(media.mediaViewer()?.token).toBe("2");
+    expect(media.mediaSelection()?.refs).toEqual(["new.png"]);
+    media.openMedia(peer, "third.png");
+    await flush();
+    media.closeMediaViewer();
+    reply(3);
+    expect(media.mediaViewer()).toBeUndefined();
+    expect(media.mediaTile(peer, "third.png")?.state).toBe("ready");
+  });
 });

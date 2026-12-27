@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { inTauri, onSessionMedia, sessionMedia, sessionMediaCopyImage, sessionMediaCopyPath, sessionMediaExternal } from "../bridge";
-import { mediaKind, mediaName, mediaNote, type MediaAnswer, type MediaKind } from "../ui/sessions/media";
+import { MAX_REPLY_MEDIA, mediaKind, mediaName, mediaNote, type MediaAnswer, type MediaKind } from "../ui/sessions/media";
 import { tr } from "../i18n";
 
 // The media an agent names and the media viewer. Each tile asks the native side once per session and reference;
@@ -24,15 +24,29 @@ const [tiles, setTiles] = createStore<Record<string, MediaTileState>>({});
 const order: string[] = [];
 const pending = new Map<number, { key: string; open: boolean; scope: MediaScope; timeout: ReturnType<typeof setTimeout> }>();
 let next = 1;
-const [viewer, setViewer] = createSignal<MediaViewerFile>();
-export { viewer as mediaViewer };
-export const closeMediaViewer = () => setViewer(undefined);
+interface Selection {
+  scope: MediaScope;
+  refs: readonly string[];
+  index: number;
+  file?: MediaViewerFile;
+}
+
+// Keep the opened message's order and target even if Activity virtualizes its row.
+const [selection, setSelection] = createSignal<Selection>();
+export { selection as mediaSelection };
+export const mediaViewer = () => selection()?.file;
+let opening: Selection | undefined;
+export function closeMediaViewer() {
+  opening = undefined;
+  setSelection(undefined);
+}
 
 /** What tells the owner a media file could not be opened; the Activity wires its toast. */
 let notice: (text: string) => void = () => {};
 export function onMediaNotice(show: (text: string) => void) { notice = show; }
 
 const keyOf = (scope: MediaScope, href: string) => `${scope.sessionKey}\n${scope.previewMiB ?? ""}\n${scope.cwd}\n${href}`;
+const selectedKey = (item: Selection) => keyOf(item.scope, item.refs[item.index]);
 /** The URL the webview reads a granted file from. */
 export const mediaUrl = (token: string) => inTauri() ? convertFileSrc(`media/${token}`, "zerus-file") : "";
 
@@ -52,14 +66,27 @@ function apply(answer: MediaAnswer) {
   clearTimeout(asked.timeout);
   pending.delete(answer.request);
   remember(asked.key, { ...answer, stale: false });
-  if (asked.open) show(answer, asked.scope);
+  // A late download may populate its tile, but cannot take over a different
+  // selection or reopen a closed dialog.
+  const active = selection();
+  if (asked.open && opening && selectedKey(opening) === asked.key) {
+    const target = opening;
+    opening = undefined;
+    if (answer.state === "ready") show(target, answer);
+    else if (answer.state === "error") notice(mediaNote(answer, asked.scope.machine));
+  } else if (active && !active.file && selectedKey(active) === asked.key && answer.state === "ready") {
+    show(active, answer);
+  }
   drain();
 }
 
-function show(answer: MediaAnswer, scope: MediaScope) {
-  if (answer.state === "ready" && answer.token) {
-    setViewer({ url: mediaUrl(answer.token), token: answer.token, kind: answer.kind, size: answer.size, name: answer.name || "", remote: !!scope.computer, machine: scope.machine });
-  } else if (answer.state === "error") notice(mediaNote(answer, scope.machine));
+function show(target: Selection, answer?: MediaTileState) {
+  const { scope, refs, index } = target;
+  const file = answer?.state === "ready" && !answer.stale && answer.token && answer.kind
+    ? { url: mediaUrl(answer.token), token: answer.token, kind: answer.kind, size: answer.size ?? 0,
+      name: answer.name || mediaName(refs[index]), remote: !!scope.computer, machine: scope.machine }
+    : undefined;
+  setSelection({ scope, refs, index, file });
 }
 
 let listening: ReturnType<typeof onSessionMedia> | undefined;
@@ -123,13 +150,39 @@ export function previewMedia(scope: MediaScope, href: string) {
   };
 }
 
-export function openMedia(scope: MediaScope, href: string) {
+export function openMedia(scope: MediaScope, href: string, group: readonly string[] = [href]) {
+  const pictures = group.slice(0, MAX_REPLY_MEDIA).filter(ref => {
+    const kind = mediaKind(ref);
+    return kind === "image" || kind === "animation";
+  });
+  const refs = pictures.includes(href) ? pictures : [href];
+  const target = { scope: { ...scope }, refs, index: refs.indexOf(href) };
   const known = tiles[keyOf(scope, href)];
+  opening = undefined;
   if (known?.state === "ready" && !known.stale && known.token && known.kind) {
-    show(known as MediaAnswer, scope);
+    show(target, known);
     return;
   }
   if (known?.state === "loading") return;
+  opening = target;
+  remember(keyOf(scope, href), { state: "loading", kind: mediaKind(href) });
+  void ask(scope, href, true);
+}
+
+/** Navigation is a preview, never permission to bypass a remote size limit. */
+export function selectMedia(index: number) {
+  const current = selection();
+  if (!current || !Number.isInteger(index) || index < 0 || index >= current.refs.length || index === current.index) return;
+  opening = undefined;
+  show({ ...current, index }, mediaTile(current.scope, current.refs[index]));
+}
+
+export function downloadSelectedMedia() {
+  const current = selection();
+  if (!current) return;
+  const { scope, refs, index } = current;
+  const href = refs[index];
+  if (mediaTile(scope, href)?.state === "loading") return;
   remember(keyOf(scope, href), { state: "loading", kind: mediaKind(href) });
   void ask(scope, href, true);
 }

@@ -3805,7 +3805,14 @@ reading remote content. A larger file or an unverified size offers **Download**.
 That action retrieves the complete file into the same cache and opens the viewer.
 An existing local copy needs no network transfer.
 
-Open a picture and choose **Copy image** in the footer or the picture's
+Open a picture in Activity to browse the images and animations in that reply
+or tool group. Select a thumbnail, use the side arrows or press Left or Right.
+Home and End jump to the first and last image. Swipe horizontally when the
+image fits the window. Double-click or choose **1:1** to view the original
+size. Switching images restores the fit. Large remote images still require
+**Download**. Escape returns to the message. Videos open separately.
+
+Choose **Copy image** in the toolbar or the picture's
 right-click menu. Ctrl+C (⌘C on Mac) also copies the open picture. The
 clipboard receives the original pixel dimensions, up to 32 megapixels,
 with the first frame for animations. Copy uses the local or downloaded
