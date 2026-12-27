@@ -285,6 +285,8 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     let requested = nonempty_env("HGS_REQUESTED_ID");
     let expected = nonempty_env("HGS_EXPECTED_ID");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let new_codex = agent=="codex" && requested.is_none() && expected.is_none();
     let fresh = nonempty_env("HGS_FRESH").as_deref() == Some("1");
     // `resume --fresh` names the exact stopped run it replaces.
     let replaces = nonempty_env("HGS_FRESH_REPLACES");
@@ -718,6 +720,13 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         }
     }
     if agent == "codex" {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if new_codex && first.is_empty() && !fresh
+            && allocation.is_some() && codex_no_daemon && voice::direct::launchable(&base)
+        {
+            eprintln!("hgs: Codex direct audio preview, review /hooks if prompted");
+            return voice::direct::run(&base,&name,&token);
+        }
         for argv in [&mut base, &mut first] {
             let delimiter = argv
                 .iter()

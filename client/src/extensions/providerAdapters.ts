@@ -26,6 +26,10 @@ export const capabilities = {
     label: trNoop("ACP protocol"),
     hint: trNoop("Recognizes the installed command dialect and selects the matching ACP transport."),
   },
+  voice: {
+    label: trNoop("Voice input"),
+    hint: trNoop("Checks how this session can receive a recording."),
+  },
   binding: {
     label: trNoop("Session binding"),
     hint: trNoop("Matches a saved session to its native provider identity."),

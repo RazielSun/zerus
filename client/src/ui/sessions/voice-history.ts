@@ -29,6 +29,8 @@ function bindings(v: Voice): string[] {
   // The terminal receipt can arrive one inspection before the journal binding.
   if (!b) return ["r" + v.id];
   const keys: string[] = [];
+  if (v.direct_audio === true && b.provider_source === "codex_transcript" && typeof b.turn_id === "string" && b.turn_id
+    && typeof b.provider_message_id === "string" && b.provider_message_id) keys.push("t" + b.turn_id);
   if (typeof b.journal_seq === "number" && Number.isSafeInteger(b.journal_seq) && b.journal_seq > 0) keys.push("s" + b.journal_seq);
   if (typeof b.provider_source === "string" && b.provider_source
     && typeof b.provider_message_id === "string" && b.provider_message_id) keys.push(JSON.stringify([b.provider_source, b.provider_message_id]));
@@ -38,7 +40,7 @@ function bindings(v: Voice): string[] {
 function echoes(events: readonly ActivityEvent[], rows: Recording[]): Set<ActivityEvent> {
   const proofs = new Map<string, Voice | null>();
   for (const { voice } of rows) {
-    if (voice.state !== "submitted" || typeof voice.transcript !== "string" || !voice.transcript.trim()) continue;
+    if (voice.state !== "submitted" || (voice.direct_audio !== true && (typeof voice.transcript !== "string" || !voice.transcript.trim()))) continue;
     for (const key of bindings(voice)) proofs.set(key, proofs.has(key) ? null : voice);
   }
   const matches = new Map<string, ActivityEvent | null>();
@@ -49,10 +51,11 @@ function echoes(events: readonly ActivityEvent[], rows: Recording[]): Set<Activi
     const journal = !e.source || e.source === "journal";
     const key = journal ? "s" + e.seq : JSON.stringify([e.source, e.message_id]);
     const v = proofs.has(key) ? proofs.get(key) :
+      journal && e.codex_activity_turn && e.run_id && proofs.has("t" + e.codex_activity_turn) ? proofs.get("t" + e.codex_activity_turn) :
       journal && e.codex_terminal_request_id && e.run_id && e.conversation_id ? proofs.get("r" + e.codex_terminal_request_id) : undefined;
     if (!v || (e.run_id && e.run_id !== v.run_id) || (e.conversation_id && e.conversation_id !== v.conversation_id)
       || (e.codex_terminal_request_id && e.codex_terminal_request_id !== v.id)
-      || (e.request_id && e.request_id !== v.id) || ownMessageText(e).trim() !== String(v.transcript).trim()) continue;
+      || (e.request_id && e.request_id !== v.id) || ownMessageText(e).trim() !== (v.direct_audio === true ? "[Voice message]" : String(v.transcript).trim())) continue;
     matches.set(v.id, matches.has(v.id) ? null : e);
   }
   return new Set([...matches.values()].filter((e): e is ActivityEvent => !!e));

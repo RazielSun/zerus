@@ -21,7 +21,7 @@ export interface VoiceShown {
   /** The notice is the microphone permission's: its chip reopens the recovery. */
   notice_permission?: boolean;
 }
-export type VoiceAsk = { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
+export type VoiceAsk = { kind: "direct_audio"; host: string; account: string; model: string; warning: string; ticket: number } | { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
 export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "send" | "discard" | "refresh" }
   | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }

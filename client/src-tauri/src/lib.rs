@@ -1829,6 +1829,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::hgs_version,
         settings::open_repository,
         speech_settings::speech_input,
+        speech_settings::codex_direct_voice,
         files::files_usage,
         files::files_apply_limit,
         files::files_open_folder,

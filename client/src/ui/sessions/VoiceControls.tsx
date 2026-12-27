@@ -136,7 +136,7 @@ export function VoicePreview(props: { voice: SessionVoice }) {
             <span class="muted">{shown()?.preview}</span>
             <button type="button" class="btn small" disabled={!shown()?.play_enabled || (shown()?.state !== "preview" && shown()?.state !== "uncertain")} onClick={() => { void play(); }}>{playing() ? trc("media playback", "Pause") : trc("media playback", "Play")}</button>
             <Dropdown class="field" aria-label={tr("Voice provider")} title={shown()?.provider_tooltip} value={shown()?.provider ?? -1} disabled={!shown()?.provider_enabled}
-              onChange={(value) => { void voice.input({ kind: "choose_provider", index: Number(value) }); }} options={[...(shown()?.provider == null ? [{ value: -1, label: shown()?.provider_placeholder }] : []), ...((shown()?.providers ?? []) ?? []).map((provider, i) => ({ value: i, label: provider.label }))]} />
+              onChange={(value) => { void voice.input({ kind: "choose_provider", index: Number(value) }); }} options={[...(shown()?.provider == null ? [{ value: -1, label: shown()?.provider_placeholder }] : []), ...((shown()?.providers ?? []) ?? []).map((provider, i) => ({ value: i, label: provider.profile && typeof provider.profile === "object" && "direct" in provider.profile ? "Codex / " + tr("Direct audio") : provider.label }))]} />
             <button type="button" class="btn small" title={tr("Refresh available voice providers without recording again")} disabled={!shown()?.refresh_enabled} onClick={() => { void voice.input({ kind: "refresh" }); }}>{shown()?.refresh_label}</button>
             <button type="button" class="btn small" disabled={!shown()?.discard_enabled} onClick={() => { void voice.input({ kind: "discard" }); }}>{shown()?.discard_label}</button>
             <button type="button" class="btn small primary" disabled={!shown()?.send_enabled} onClick={() => { void voice.input({ kind: "send" }); }}>{shown()?.send_label}</button>
@@ -168,10 +168,11 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
   });
   createEffect(() => { if (voice.permission()) void bridge.voicePermission().then(setPermission); });
   const title = () => kind() === "permission" ? tr("Microphone access") : kind() === "notice" ? tr("Voice message")
-    : voice.ask()?.kind === "discard" ? tr("Discard voice recording?") : tr("Continue with a cold cache?");
+    : voice.ask()?.kind === "discard" ? tr("Discard voice recording?") : voice.ask()?.kind === "direct_audio" ? tr("Send audio directly to Codex?") : tr("Continue with a cold cache?");
   const body = () => {
     const ask = voice.ask();
     return kind() === "permission" ? permission()?.text : kind() === "notice" ? voice.notice()
+      : ask?.kind === "direct_audio" ? [tr("Send the recording to %1 on %2 using %3? Codex may keep the audio in later requests. A transcript may be unavailable.", ask.model, ask.host || tr("This computer"), ask.account), ask.warning].filter(Boolean).join("\n\n")
       : ask?.kind === "discard" ? tr("Delete the saved, unsent voice recording for %1?", ask.session) : ask?.warning;
   };
   return <dialog class="dlg" ref={dialog} role="alertdialog" aria-labelledby="voice-dialog-title" style={{ width: "520px" }}
@@ -182,7 +183,7 @@ function VoiceDialogs(props: { voice: SessionVoice }) {
       <Show when={kind() === "notice"}><button type="button" class="btn primary" data-initial onClick={() => voice.closeNotice()}>{tr("Close")}</button></Show>
       <Show when={kind() === "notice" && canRetry()}><button type="button" class="btn" onClick={retry}>{tr("Retry recording")}</button></Show>
       <Show when={kind() === "permission"} fallback={<Show when={kind() === "ask"}>
-        <button type="button" class={voice.ask()?.kind === "discard" ? "btn solid-danger" : "btn"} onClick={() => voice.confirm(true)}>{voice.ask()?.kind === "discard" ? tr("Discard recording") : tr("Send with full context")}</button>
+        <button type="button" class={voice.ask()?.kind === "discard" ? "btn solid-danger" : "btn"} onClick={() => voice.confirm(true)}>{voice.ask()?.kind === "discard" ? tr("Discard recording") : voice.ask()?.kind === "direct_audio" ? tr("Send audio") : tr("Send with full context")}</button>
         <button type="button" class="btn primary" data-initial onClick={cancel}>{tr("Cancel")}</button>
       </Show>}>
         <Show when={permission()?.can_open}><button type="button" class="btn" onClick={() => {

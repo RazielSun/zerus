@@ -513,7 +513,7 @@ impl Loop {
                 Effect::PermissionRecovery => (self.sink)(Out::PermissionRecovery),
                 Effect::Ask(ask) => {
                     let (ticket, cold) = match &ask {
-                        Ask::ColdCache { ticket, .. } => (*ticket, true),
+                        Ask::ColdCache { ticket, .. } | Ask::DirectAudio { ticket, .. } => (*ticket, true),
                         Ask::Discard { ticket, .. } => (*ticket, false),
                     };
                     self.asks.insert(ticket, cold);

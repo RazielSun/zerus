@@ -23,6 +23,10 @@
     "launch": {
       "major": 1,
       "minor": 0
+    },
+    "voice": {
+      "major": 1,
+      "minor": 0
     }
   },
   "adapters": [
@@ -65,6 +69,10 @@
         "launch": {
           "major": 1,
           "minor": 0
+        },
+        "voice": {
+          "major": 1,
+          "minor": 0
         }
       }
     },
@@ -84,6 +92,10 @@
           "minor": 0
         },
         "launch": {
+          "major": 1,
+          "minor": 0
+        },
+        "voice": {
           "major": 1,
           "minor": 0
         }

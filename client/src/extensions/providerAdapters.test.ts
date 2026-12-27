@@ -12,8 +12,8 @@ const requires = (agent: string) => inventory.adapters.find(row => row.id === `p
 it("keeps all ten native adapters in launcher order with their admitted capabilities", () => {
   expect(Object.keys(inventory.available).sort()).toEqual(Object.keys(capabilities).sort());
   expect(providerAdapters.map(entry => [entry.agent, entry.capabilities])).toEqual([
-    ["codex", ["catalog", "defaults", "launch", "history"]],
-    ["claude", ["catalog", "defaults", "launch", "history"]],
+    ["codex", ["catalog", "defaults", "launch", "history", "voice"]],
+    ["claude", ["catalog", "defaults", "launch", "history", "voice"]],
     ["kimi", ["catalog", "defaults", "history"]],
     ["qwen", ["history"]],
     ["hermes", ["history"]],
@@ -43,7 +43,7 @@ it.each([
   expect(providerContracts(requires(basic), older).capabilities).toContain(key);
   const mismatch = providerContracts(requires(extended), older);
   expect(mismatch.contracts).toContainEqual({ slot, required: v11, available: v10 });
-  expect(mismatch.capabilities).toEqual(key === "catalog" ? ["defaults", "launch", "history"] : []);
+  expect(mismatch.capabilities).toEqual(key === "catalog" ? ["defaults", "launch", "history", "voice"] : []);
 });
 
 it("requires the machine catalog contract only for Antigravity", () => {

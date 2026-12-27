@@ -260,3 +260,50 @@ fn spawn(app: &AppHandle, inner: &Arc<Inner>, later: Vec<Later>) {
         }
     }
 }
+
+/// A launch preference on this computer. The composer separately asks for
+/// consent before releasing each recording to the selected model.
+#[tauri::command]
+pub async fn codex_direct_voice(enabled: Option<bool>) -> Result<Option<bool>, String> {
+    use zerus_client_core::{run::run, Exit, Invocation};
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let hgs = default_hgs();
+        let mut call = Invocation {
+            args: vec!["--help".into()],
+            stdin: None,
+            timeout: Duration::from_secs(5),
+            request_id: None,
+        };
+        let Exit::Code { stdout, stderr, .. } = run(&hgs, &call) else {
+            return Ok(None);
+        };
+        let marker = "hgs voice codex-direct enable|disable|status";
+        if !stderr.contains(marker) && !String::from_utf8_lossy(&stdout).contains(marker) {
+            return Ok(None);
+        }
+        let action = match enabled {
+            Some(true) => "enable",
+            Some(false) => "disable",
+            None => "status",
+        };
+        call.args = vec!["voice".into(), "codex-direct".into(), action.into()];
+        if let Exit::Code {
+            code: 0, stdout, ..
+        } = run(&hgs, &call)
+        {
+            if let Some(value) = serde_json::from_slice::<Value>(&stdout)
+                .ok()
+                .filter(|v| v["schema"] == 1)
+                .and_then(|v| v["codex_direct"].as_bool())
+            {
+                return Ok(Some(value));
+            }
+        }
+        Err("Could not verify the Codex voice preference.".to_string())
+    })
+    .await
+    .map_err(|_| "Could not verify the Codex voice preference.".to_string())?
+}

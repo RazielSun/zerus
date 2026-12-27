@@ -89,9 +89,17 @@ pub fn message_id(payload: &Value) -> &Value {
     payload.get("message_id").unwrap_or(&payload["request_id"])
 }
 
+// This identifies a pinned desktop route in a refusal receipt. It grants no
+// permission to submit audio and does not change mobile request validation.
+pub fn direct_route(route: &Value) -> bool {
+    fields(route, &["direct", "model", "account"], &[]) && uuid(&route["direct"])
+        && ["account","model"].iter().all(|key| text(&route[*key],120) && route[*key].as_str().is_some_and(|s|
+            s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))))
+}
+
 pub fn valid_intent(value: &Value) -> bool {
     if !fields(value, &["speech", "audio"], &["video"])
-        || !fields(
+        || (!direct_route(&value["speech"]) && (!fields(
             &value["speech"],
             &["machine_id", "profile_id"],
             &["profile_revision"],
@@ -104,7 +112,7 @@ pub fn valid_intent(value: &Value) -> bool {
                 revision
                     .as_u64()
                     .is_none_or(|n| n == 0 || n > 9_007_199_254_740_991)
-            })
+            })))
         || !fields(
             &value["audio"],
             &["format", "sample_rate", "channels", "bytes", "sha256"],

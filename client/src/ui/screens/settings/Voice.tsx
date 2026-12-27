@@ -124,11 +124,25 @@ function RecordingShortcut() {
 }
 
 export function VoiceSection() {
+  const [direct, setDirect] = createSignal<boolean | null>(null);
+  const [changing, setChanging] = createSignal(false);
+  const [directError, setDirectError] = createSignal(false);
+  async function directMode(enabled: boolean | null) {
+    if (changing()) return;
+    setChanging(true);
+    try {
+      const current = await invoke<boolean | null>("codex_direct_voice", { enabled });
+      setDirect(current);
+      setDirectError(enabled !== null && enabled !== current);
+    } catch { setDirectError(true); }
+    finally { setChanging(false); }
+  }
   const [ask, setAsk] = createSignal<RemoveAsk | undefined>();
   const [documentationFailure, setDocumentationFailure] = createSignal("");
   onMount(() => {
     if (!inTauri()) return;
     refreshVoice();
+    void directMode(null);
     let stop: (() => void) | undefined;
     let gone = false;
     // Shown again once listening: a change in between would otherwise wait
@@ -163,6 +177,16 @@ export function VoiceSection() {
         <Check label={trNoop("Preview before sending")} checked={flag("speech/preview_before_send")} onChange={(on) => void setSetting("speech/preview_before_send", on)} />
         <p class="set-group-hint">{tr("Show Stop instead of Send while recording audio or video. Stop retains a preview for review and a separate Send. This preference applies on this device.")}</p>
       </Group>
+      <Show when={direct() !== null || directError()}>
+        <Group>
+          <Show when={direct() !== null}>
+            <Check label={trNoop("Direct audio for new Codex sessions (preview)")} checked={direct() === true}
+              disabled={changing()} onChange={(on) => void directMode(on)} />
+            <p class="set-group-hint">{tr("On this computer, compatible Codex sessions can send recordings to the model. Choose Direct audio in the recording preview. Zerus asks before each send.")}</p>
+          </Show>
+          <Show when={directError()}><p role="alert">{tr("Could not verify the Codex voice preference.")}</p></Show>
+        </Group>
+      </Show>
       <Group anchor="speech" title={trNoop("Recognition providers")}>
         <p class="set-group-hint">{tr("Recording starts on this device. Choose a speech service from the recording menu before sending.")}</p>
         <div class="set-row">

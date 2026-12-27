@@ -3,6 +3,7 @@
 pub(crate) mod agy;
 mod claude;
 mod codex;
+pub(crate) mod voice;
 pub(crate) mod defaults;
 mod kimi;
 pub(crate) mod launch;
@@ -11,6 +12,7 @@ pub(crate) mod service_catalog;
 
 struct Adapter {
     provider: Provider,
+    voice: Option<voice::Input>,
     defaults: Option<defaults::Reader>,
     launch: Option<launch::Options>,
 }
@@ -44,6 +46,7 @@ pub(crate) fn registered() -> impl Iterator<Item = (Provider, &'static str)> {
                 .as_ref()
                 .map(|_| (entry.provider, "defaults")),
             entry.launch.as_ref().map(|_| (entry.provider, "launch")),
+            entry.voice.map(|_| (entry.provider, "voice")),
         ]
         .into_iter()
         .flatten()

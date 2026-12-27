@@ -20,6 +20,14 @@ pub(super) const SEND_TARGET_CHANGED: &str = "session identity changed; refresh 
 
 pub(in crate::state) mod acceptance;
 mod codex_queue;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn direct_ready(name: &str, run: &str, conversation: &str) -> Result<Value> {
+    let record = checked_ready(name,run,conversation)?;
+    if record["agent"] != "codex" || codex_queue::has_earlier(&record)? {
+        return Err("Waiting for the Codex queue".into());
+    }
+    Ok(record)
+}
 pub(crate) mod composer;
 mod diagnostic;
 pub(in crate::state) mod outcome;
