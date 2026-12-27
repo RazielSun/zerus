@@ -75,6 +75,17 @@ class LiveStatusStages(unittest.TestCase):
             archive = next((root / "state/archives").glob("*.json"))
             self.assertNotIn("pausing", json.loads(archive.read_bytes()))
 
+    def test_publication_timings_are_optional_and_bounded_by_the_write(self):
+        parse = bench["hook_lock_sample"]
+        base = dict(acquired_us=2000, wait_us=500, held_us=1000, recovery_us=50, terminal_us=250, publish_us=500)
+        self.assertNotIn("file_sync", parse(base, 1000000, 4000000, 1))
+        full = dict(base, prepare_us=100, reserve_us=100, file_sync_us=200, dir_sync_us=100)
+        self.assertEqual(parse(full, 1000000, 4000000, 1)["file_sync"], .2)
+        for bad in (dict(base, dir_sync_us=0), dict(full, file_sync_us=201),
+                    dict(full, reserve_us=-1), dict(full, dir_sync_us=False)):
+            with self.assertRaises(RuntimeError):
+                parse(bad, 1000000, 4000000, 1)
+
     def test_hook_locks_are_paired_to_the_run_and_clipped_to_the_read(self):
         sample = dict(acquired_us=2000, wait_us=500, held_us=1000, recovery_us=50, terminal_us=250, publish_us=500)
         with tempfile.TemporaryDirectory() as tmp:
@@ -117,6 +128,25 @@ class LiveStatusStages(unittest.TestCase):
             row["row"] = {field: "unexpected"}
             with self.assertRaises(RuntimeError):
                 check(frame, {"run:a"}, "idle", {"name:unrelated0"})
+
+    def test_watch_tracks_only_configured_peers_and_still_requires_the_focus_activity(self):
+        check = bench["check_late_delta"]
+        keys = {"run:a", "run:b"}
+        peers = {"run:b": "idle"}
+
+        def frame(key, activity):
+            return dict(t="delta", upsert=[dict(key=key, row=dict(activity=activity))])
+
+        check(frame("run:b", "busy"), keys, "idle", peers=peers)
+        self.assertEqual(peers, {"run:b": "busy"})
+        for key, activity in (("run:b", "missing"), ("run:a", "busy"), ("run:c", "idle")):
+            with self.assertRaises(RuntimeError):
+                check(frame(key, activity), keys, "idle", peers=peers)
+        check(frame("run:b", "idle"), keys, "busy", peers=peers)
+        self.assertEqual(peers, {"run:b": "idle"})
+        peers.clear()
+        with self.assertRaises(RuntimeError):
+            check(frame("run:b", "busy"), keys, "idle", peers=peers)
 
     def test_one_run_can_match_across_split_polls_and_reads(self):
         classify = bench["focus_times"]

@@ -109,25 +109,25 @@ pub(in crate::state) fn request(root: &Path) {
 fn maintain_shared(
     root: &Path,
     work: &mut Option<repair::Background>,
-    #[cfg(target_os = "macos")] idle: &mut Option<Connection>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] idle: &mut Option<Connection>,
 ) -> anyhow::Result<bool> {
     let read = Store::read(root).and_then(|store| {
         let flags = store.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM intents), NOT EXISTS(SELECT 1 FROM sources)",
             [], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )?;
-        // On Darwin, closing the last connection between hooks repeatedly
+        // Closing the last connection between hooks repeatedly
         // checkpoints and recreates the shared WAL under the writer gate.
         // Hand off to each fresh verified reader only after ending its
         // transaction. Never reuse this handle for reads or hold a snapshot.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             *idle = (store.db.execute_batch("ROLLBACK").is_ok() && store.db.is_autocommit())
                 .then_some(store.db);
         }
         Ok(flags)
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if read.is_err() {
         *idle = None;
     }
@@ -206,7 +206,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
         #[cfg(target_os = "macos")]
         let mut active = Instant::now();
         let mut compatibility = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut shared_reader = None;
         let mut reconciliation = reconcile::Reconcile::default();
         let mut census_pause = Instant::now();
@@ -239,7 +239,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
             } else {
                 maintain_shared(
                     &root.path, &mut compatibility,
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     &mut shared_reader,
                 )
             };
@@ -355,7 +355,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
     run().map_err(|e| e.to_string())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn shared_reader_keeps_the_wal_without_pinning_a_snapshot_or_writer() {
     let temp = tempfile::tempdir().unwrap();

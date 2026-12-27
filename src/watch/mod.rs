@@ -351,8 +351,12 @@ struct RevisionRetry {
 }
 
 impl RevisionRetry {
+    fn publication_pending(cause: &str) -> bool {
+        matches!(cause, "index_pending" | "revision_pending" | "revision_unready")
+    }
+
     fn transient(cause: &str) -> bool {
-        matches!(cause, "index_pending" | "revision_pending" | "revision_unready" | "revision_stamp" | "journal_pending")
+        Self::publication_pending(cause) || matches!(cause, "revision_stamp" | "journal_pending")
     }
 
     fn first_live_probe(&self, now: Instant) -> bool {
@@ -875,6 +879,9 @@ struct Watch<'a> {
     /// The terminal's structure when the rows were derived.
     structure: Option<u64>,
     listing_due: Option<Instant>,
+    /// Waiting for the first cost-paced walk after publication fell behind.
+    /// Any competing invalidation revokes sampling for this entire wait.
+    publication_walk_only: bool,
     catalog_job: Option<CatalogJob>,
     walk_live: live_walk::Progress,
     probe_due: Option<Probe>,
@@ -981,6 +988,7 @@ impl<'a> Watch<'a> {
             legacy_observed: false,
             structure: None,
             listing_due: None,
+            publication_walk_only: false,
             catalog_job: None,
             walk_live: Default::default(),
             probe_due: None,
@@ -1124,6 +1132,11 @@ impl<'a> Watch<'a> {
             return;
         }
         self.publication_retry_until = None;
+        self.publication_walk_only = if self.listing_due.is_none() {
+            RevisionRetry::publication_pending(cause)
+        } else {
+            self.publication_walk_only && RevisionRetry::transient(cause)
+        };
         let due = self.listed_at.map_or(at, |started| {
             self.listing_pace.due(started, at, self.indexed, cause)
         });
@@ -1177,6 +1190,7 @@ impl<'a> Watch<'a> {
         }
         self.revision_retry = None;
         self.listing_due = None;
+        self.publication_walk_only = false;
         if let Some(previous) = self.listed_at {
             self.listing_pace.dispatch(previous, now);
         }
@@ -2101,6 +2115,7 @@ impl<'a> Watch<'a> {
                 self.refresh_due = None;
                 self.out.failure("listing_failed", &error.to_string(), Some(topic::CATALOG), None);
                 self.listing_due = Some(now + LISTING_GAP);
+                self.publication_walk_only = false;
                 return;
             }
         };
@@ -2318,12 +2333,17 @@ impl<'a> Watch<'a> {
     // fast disk. RevisionRetry still requires known journal activity and
     // anchors the deadline to the first failure.
     fn live_retry_policy(&self, cause: Option<&str>) -> (bool, Duration) {
-        if self.large_publication_retry() && cause.is_some_and(RevisionRetry::transient) {
-            // The replacement is mandatory. Read on new activity without
-            // opening another revision window, even on a stamp mismatch.
+        // Cost pacing can leave seconds between exhausting a revision
+        // retry and starting the first replacement. Sample on new activity
+        // during that wait too, without granting permission to defer it.
+        if self.listing_due.is_some() && self.listed
+            && (self.publication_walk_only || self.publication_retry_until.is_some())
+            && cause.is_some_and(RevisionRetry::transient)
+            && self.settled_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT)
+        {
             return (true, Duration::ZERO);
         }
-        if !matches!(cause, Some("revision_unready" | "revision_pending" | "index_pending")) {
+        if !cause.is_some_and(RevisionRetry::publication_pending) {
             return (false, Duration::ZERO);
         }
         if self.listing_due.is_none() && self.pulse_live_subset().is_some_and(|live| live.len() > LIVE_SAMPLE_LIMIT) {
@@ -2338,9 +2358,15 @@ impl<'a> Watch<'a> {
     // Larger groups require a fully delivered indexed roster and no
     // competing walk, resync or backpressure.
     fn pulse_live_subset(&self) -> Option<&[usize]> {
+        if self.listing_due.is_some() && self.publication_retry_until.is_none() {
+            return None;
+        }
+        self.settled_live_subset()
+    }
+
+    fn settled_live_subset(&self) -> Option<&[usize]> {
         if !self.indexed || !self.snapshot_sent || self.pending || self.catalog_resync
-            || (self.listing_due.is_some() && self.publication_retry_until.is_none()) || !self.catalog_idle()
-            || self.out.writer.backlog() > DEFER_BYTES
+            || !self.catalog_idle() || self.out.writer.backlog() > DEFER_BYTES
         {
             return None;
         }
@@ -3852,6 +3878,56 @@ mod tests {
         assert_eq!(next(500, 400, PULSE), ms(800));
         assert_eq!(next(500, 400, LISTING_GAP), ms(400) + LISTING_GAP);
         assert_eq!(next(500, 490, PULSE), ms(490) + PULSE);
+    }
+
+    #[test]
+    fn a_queued_publication_walk_can_sample_large_live_groups_without_slipping() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, _received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        let now = Instant::now();
+        watch.indexed = true;
+        watch.listed = true;
+        watch.snapshot_sent = true;
+        watch.pending = false;
+        watch.listing_due = None;
+        watch.listed_at = Some(now);
+        watch.listing_pace.cost = Duration::from_secs(2);
+        watch.source_revision = 57;
+        watch.journal_max = 86;
+        for i in 0..32 {
+            let name = format!("run-{i}");
+            watch.by_name.insert(name.clone(), vec![i]);
+            Arc::make_mut(&mut watch.rows).push((name.clone(),
+                json!({"name":name, "tracked":true, "cwd_source":"tmux"})));
+        }
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..32).collect(), Arc::default()));
+        watch.schedule(now, "revision_unready");
+        let due = now + Duration::from_secs(8);
+        assert_eq!(watch.listing_due, Some(due));
+        let sample = |w: &Watch<'_>| w.live_retry_policy(Some("revision_pending"));
+        let no = (false, Duration::ZERO);
+        assert_eq!(sample(&watch), (true, Duration::ZERO));
+        assert!(!watch.can_defer_publication());
+        watch.catalog_resync = true;
+        assert_eq!(sample(&watch), no);
+        watch.catalog_resync = false;
+        watch.schedule(now + PULSE, "revision_stamp");
+        let (extended, budget) = sample(&watch);
+        assert!(extended);
+        assert_eq!(budget, Duration::ZERO);
+        watch.probe_live_subset(now + PULSE, extended);
+        assert_eq!(watch.stale.len(), 32);
+        assert_eq!(watch.refresh_deadline(), Some(now + PULSE));
+        watch.defer_live_retry(due - PULSE);
+        assert_eq!(watch.listing_due, Some(due));
+        assert_eq!((watch.source_revision, watch.journal_max), (57, 86));
+        watch.schedule(now + PULSE, "global_inputs");
+        watch.schedule(now + 2 * PULSE, "index_pending");
+        assert_eq!(sample(&watch), no);
+        assert!(watch.listing_due.unwrap() < due);
     }
 
     #[test]

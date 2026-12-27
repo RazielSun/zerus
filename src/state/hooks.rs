@@ -2834,7 +2834,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     if let Some(sample) = &mut timing {
         sample.write_start_us = sample.elapsed();
     }
-    write(&mut record)?;
+    storage::write_profiled(&mut record, timing.as_mut())?;
     if (kind == "SessionStart" && string(&event, "agent_id").is_empty()) || agy_confirmed_resume {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !background && kind == "SessionStart" && event["source"] == "clear" {

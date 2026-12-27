@@ -219,9 +219,15 @@ class HookJournal:
 def hook_lock_sample(raw, begin, end, start):
     """Validate monotonic durations against the calling agent's wall clock."""
     fields = ("acquired", "wait", "held", "recovery", "terminal", "publish")
-    values = {k: raw[k + "_us"] for k in fields}
+    # Older builds only report the aggregate publication time. Reject
+    # partial detail instead of treating absent work as zero duration.
+    details = ("prepare", "reserve", "file_sync", "dir_sync")
+    if not any(k + "_us" in raw for k in details):
+        details = ()
+    values = {k: raw.get(k + "_us") for k in fields + details}
     if (any(type(v) is not int or v < 0 for v in values.values())
             or sum(values[k] for k in ("recovery", "terminal", "publish")) > values["held"]
+            or sum(values[k] for k in details) > values["publish"]
             or values["acquired"] - values["wait"] < begin // 1000
             or values["acquired"] + values["held"] > end // 1000):
         raise RuntimeError("Hook lock timings outside this hook invocation")
@@ -507,10 +513,24 @@ def binding_file(state, name, binding):
     raise RuntimeError("Missing live fixture binding")
 
 
-def check_late_delta(frame, keys, activity, other_keys=()):
+def background_row(row, peers):
+    """Track only the latest activity of the configured background runs."""
+    key = row["key"]
+    if key not in peers:
+        return False
+    activity = row["row"]["activity"]
+    if activity not in ("busy", "idle"):
+        raise RuntimeError("Unexpected background activity")
+    peers[key] = activity
+    return True
+
+
+def check_late_delta(frame, keys, activity, other_keys=(), peers=None):
     if frame["t"] != "delta" or frame.get("remove") or not frame.get("upsert"):
         raise RuntimeError(f"Unexpected late catalog change: {frame['t']}")
     for row in frame["upsert"]:
+        if peers and background_row(row, peers):
+            continue
         if row["key"] in other_keys and not row["row"].get("run_id") and not row["row"].get("activity"):
             continue
         if row["key"] not in keys or row["row"]["activity"] != activity:
@@ -684,12 +704,13 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                 worker_active = process_cpu(worker)
             active_start = time.monotonic()
         late_rows = 0
+        peers = dict.fromkeys(keys - {focus_key}, "idle") if args.background_ms else {}
 
         def count_late(frame):
             # The journal and final index checks can overlap another
             # publication of the same live state. Reject any regression.
             nonlocal late_rows
-            check_late_delta(frame, keys, activity, other_keys)
+            check_late_delta(frame, keys, activity, other_keys, peers)
             late_rows += len(frame["upsert"])
 
         stages = []
@@ -742,8 +763,10 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                 if (current and 0 < current["start_us"] / 1000 <= delivery
                         and (not current["finish_us"] or delivery < current["finish_us"] / 1000)):
                     during += 1
-                sample = refresh_times(previous, report, journal.cursor, start + journal.times["journal_last"][-1],
-                                       start + samples[-1])
+                # The global cursor may include unrelated background hooks.
+                # Only focus_times matches the foreground run in this mode.
+                sample = None if peers else refresh_times(
+                    previous, report, journal.cursor, start + journal.times["journal_last"][-1], start + samples[-1])
                 if sample is not None:
                     stages.append(sample)
                 walk = walk_observation(previous, report, start, start + samples[-1])
@@ -771,16 +794,25 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         if args.unrelated_write_ms:
             noise = unrelated_writes(fixture.root / "state/bench-noise", args.unrelated_write_ms)
         injector = ThreadPoolExecutor(max_workers=1) if args.revision_gap else contextlib.nullcontext()
-        with trace as publishers, noise as writes, injector as gap:
+        load_stats = None
+        with trace as publishers, noise as writes, injector as gap, contextlib.ExitStack() as load:
             times = {}
             callback = after_group if args.verbose or args.stages or args.tool_exits else None
             gate = wait_for_walk if args.during_walk or args.start_during_walk else None
-            for i, activity, status, start in transitions(args, fixture, runs, times, callback, gate):
+            foreground = runs
+            journal = None
+            if peers:
+                focus = next(reversed(runs))
+                foreground = {focus: runs[focus]}
+                others = {name: binding for name, binding in runs.items() if name != focus}
+                journal = HookJournal(fixture.root / "state/events.sqlite3", foreground, True)
+                load_stats = load.enter_context(background_load(fixture, others, journal, args.background_ms))
+            for i, activity, status, start in transitions(args, fixture, foreground, times, callback, gate, journal):
                 # Large rosters can deliver their first delta only after the
                 # walk, when the old cursor is already gone. Raise the floor
                 # as soon as the first group publishes, off the delivery path.
                 floor = gap.submit(raise_revision_floor, fixture, runs, baseline) if gap and not i else None
-                pending = keys.copy()
+                pending = {focus_key} if peers else keys.copy()
                 deadline = time.monotonic() + 30
                 while pending:
                     frame = watch.next(deadline)
@@ -791,6 +823,8 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                                            f"code={frame.get('code')} fatal={frame.get('fatal')} "
                                            f"removed={len(frame.get('remove', []))}")
                     for row in frame["upsert"]:
+                        if peers and background_row(row, peers):
+                            continue
                         key = row["key"]
                         if key not in keys:
                             continue
@@ -818,8 +852,20 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
                 raise RuntimeError("Invalid tmux client counters")
             cpu["tmux_clients"] = dict(grouped=clients.count(b"b"), single=clients.count(b"s"),
                                        other=clients.count(b"o"))
-        index = advances(fixture, runs, activity, baseline, accounting)
+        stamps = None
+        if peers:
+            paths = [(binding_file(fixture.root / "state", k, v), v["run_id"]) for k, v in runs.items()]
+            verify_tools(paths, "idle", args.events)
+            stamps = {run_id: binding_stamp(path.stat()) for path, run_id in paths}
+        index = advances(fixture, runs, activity, baseline, accounting, stamps)
         report = watch.listing_counters(2, check_catalog=count_late if args.journal else None)
+        if peers:
+            deadline = time.monotonic() + 30
+            while "busy" in peers.values():
+                frame = watch.next(deadline)
+                if frame and frame.get("topic") == "catalog":
+                    count_late(frame)
+            peers.clear()
         counters = report["counts"]
         if args.idle_after:
             # Keep the active interval and its counters independent of the
@@ -842,7 +888,7 @@ def watch_only(args, fixture, runs, accounting=None, worker=None):
         print(json.dumps(dict(platform=sys.platform, jitter=args.jitter, tool_events=args.tool_events,
                               tool_exits=args.tool_exits, saved=args.saved, canonical_saved=args.canonical_saved, events=len(samples),
                               live=len(runs), index=index, extra_walks=counters["full_walks"] - before["counts"]["full_walks"],
-                              publishers=publishers, unrelated_writes=writes,
+                              publishers=publishers, unrelated_writes=writes, background=load_stats,
                               hold_publisher_ms=args.hold_publisher_ms, hold_state_ms=args.hold_state_ms,
                               idle_before=args.idle_before,
                               cumulative_ms=elapsed_ms(report, before), late_rows=late_rows,
@@ -1082,6 +1128,8 @@ def desktop(args, fixture, runs, accounting=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hgs", type=Path, required=True)
+    parser.add_argument("--fixture-parent", type=Path,
+                        help="Existing short path for the temporary home. Use disk storage to measure sync latency.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", type=Path, help="Native client executable. Omit for service-only timing.")
     mode.add_argument("--watch-only", action="store_true", help="Run Watch alone and report its listing counters.")
@@ -1135,9 +1183,11 @@ def main():
         parser.error("--canonical-saved must be between zero and --saved")
     if not 0 <= args.other_terminals <= 1000:
         parser.error("Expected 0–1000 unrelated terminal sessions")
-    if args.background_ms and (not 40 <= args.background_ms <= 5000 or args.watch_only or args.live < 2
+    if args.background_ms and (not 40 <= args.background_ms <= 5000 or args.live < 2
                                or not args.tool_exits or not args.stages or args.events % 2):
-        parser.error("--background-ms requires 40–5000, desktop, --live >= 2, --tool-exits, --stages and even groups")
+        parser.error("--background-ms requires 40–5000, --live >= 2, --tool-exits, --stages and even groups")
+    if args.background_ms and args.watch_only and (args.during_walk or args.start_during_walk or args.hold_state_ms):
+        parser.error("Background Watch timing is incompatible with forced walks or a state lock stall")
     if not 0 <= args.history_events <= 50000:
         parser.error("Expected 0–50,000 history events.")
     if args.select and not args.gui:
@@ -1179,6 +1229,10 @@ def main():
         args.gui = args.gui.resolve(strict=True)
     # Keep private tmux and desktop socket paths below the Darwin limit.
     tempfile.tempdir = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+    if args.fixture_parent:
+        if not args.fixture_parent.is_dir():
+            parser.error("--fixture-parent must be an existing directory")
+        tempfile.tempdir = str(args.fixture_parent.resolve(strict=True))
     os.environ["HGS_TEST_BIN"] = str(args.hgs)
     sys.path.insert(0, str(ROOT / "tests"))
     import test_pause

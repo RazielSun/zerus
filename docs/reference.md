@@ -12947,9 +12947,12 @@ extension and gets up to the previous walk duration, capped at five
 seconds. A current page with unmatched stamps gets only the original
 window. Watch can probe live terminals after 250 ms on macOS or 500 ms
 elsewhere, and again on new activity during recovery. Above 20 terminals,
-the extension requires a delayed index and no queued listing. Between
-failed publication attempts new activity can trigger a verified live read
-even on a stamp mismatch, without opening another revision window.
+the extension requires a delayed index and no queued listing. While
+cost pacing delays a first walk requested solely for a pending index
+publication, or between failed publication attempts, new activity can
+trigger a verified live read even on a stamp mismatch. This opens no
+new revision window and cannot defer the first walk. Any competing
+invalidation ends this extra sampling opportunity.
 The normal terminal, identity and cost checks apply. The probe neither
 advances the revision cursor nor cancels a required listing.
 
@@ -12985,6 +12988,8 @@ For live row checks, Watch asks one tmux client for attached clients and
 sessions in order. Failed or incomplete replies fall back to separate
 commands. Pane and binding checks still run under the state lock.
 See the [terminal read and visible badge measurements](benchmarks/2026-12-27-watch-terminal.md).
+The [hook contention measurements](benchmarks/2026-12-27-hook-contention.md)
+separate durable writes from Watch delivery on disk and under background load.
 
 While checking saved rows, Watch allows one second for a pending
 publication. A successful revision check through the journal also
