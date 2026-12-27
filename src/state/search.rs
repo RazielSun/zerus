@@ -87,6 +87,7 @@ pub(super) fn legacy(query: &str, limit: usize, maps: bool) -> Result<Value> {
     reply["discovery"] = json!({"bytes":sources.bytes,"metadata_io":sources.metadata_io,"directory_entries":sources.entries,"complete":sources.complete});
     if maps {
         reply["discovery"]["skipped_parse_bytes"] = json!(cache.skipped);
+        cache.publish();
     }
     Ok(reply)
 }

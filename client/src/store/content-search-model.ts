@@ -5,6 +5,7 @@ import type { ActivityEvent, ViewRow } from "../types";
 import { tr, trNoop, type TranslationArgument } from "../i18n";
 
 export const SEARCH_DELAY = 350;
+const LOCAL_SEARCH_DELAY = 150;
 export const SEARCH_HOSTS = 32;
 export const SEARCH_HITS = 200;
 export const SEARCH_ROWS = 500;
@@ -46,14 +47,23 @@ export function createContentSearch(port: SearchPort) {
   let generation = port.firstGeneration ?? Date.now();
   let key = "", query = "", hosts: SearchHost[] = [], active = false;
   let queue: SearchHost[] = [];
-  let running = 0, current = 0;
-  let timer: (() => void) | undefined;
+  const running = new Set<string>();
+  let current = 0;
+  let timer: (() => void) | undefined, localTimer: (() => void) | undefined;
+  function clearTimers() {
+    localTimer?.(); localTimer = undefined;
+    timer?.(); timer = undefined;
+  }
   let preparationRefreshes = 1, partialZero = false;
-  const updateBusy = () => setBusy(!!timer || queue.length > 0 || current > 0);
+  const updateBusy = () => setBusy(!!localTimer || !!timer || queue.length > 0 || current > 0);
   function drain() {
-    while (running < 4 && queue.length) {
-      const host = queue.shift()!, token = generation, text = query;
-      running++; current++;
+    while (running.size < 4 && queue.length) {
+      // The native permit is exclusive per computer until the cancelled
+      // child exits. Other computers can still use the remaining lanes.
+      const index = queue.findIndex((host) => !running.has(host.computer));
+      if (index < 0) break;
+      const host = queue.splice(index, 1)[0], token = generation, text = query;
+      running.add(host.computer); current++;
       void Promise.resolve().then(() => port.read(host.computer, text, token)).then((reply) => {
         if (token !== generation || reply.query !== query) return;
         if (reply.truncated && !reply.results.length && (reply.contents_unavailable || reply.unavailable_sessions)) partialZero = true;
@@ -66,9 +76,9 @@ export function createContentSearch(port: SearchPort) {
         });
       }).catch((error) => {
         if (token === generation && String(error) !== "superseded") setErrors((old) => [...old, `${host.machine}: ${String(error).slice(0, 240)}`].slice(0, SEARCH_HOSTS));
-      }).finally(() => { running--; if (token === generation) current--; drain(); updateBusy(); });
+      }).finally(() => { running.delete(host.computer); if (token === generation) current--; drain(); updateBusy(); });
     }
-    if (active && !timer && !queue.length && !current && !hits().length && partialZero && preparationRefreshes > 0) {
+    if (active && !localTimer && !timer && !queue.length && !current && !hits().length && partialZero && preparationRefreshes > 0) {
       partialZero = false; const token = generation;
       timer = later(() => {
         if (token !== generation) return;
@@ -81,22 +91,30 @@ export function createContentSearch(port: SearchPort) {
   function configure(nextQuery: string, nextHosts: SearchHost[], nextActive: boolean, force = false) {
     const signature = JSON.stringify([nextQuery.trim(), nextHosts, nextActive]);
     if (key === signature && !force) return;
-    key = signature; port.cancel(generation++); timer?.(); timer = undefined;
+    key = signature; port.cancel(generation++); clearTimers();
     query = nextQuery.trim(); hosts = nextHosts.slice(0, SEARCH_HOSTS); active = nextActive;
     queue = []; current = 0; partialZero = false; preparationRefreshes = 1;
     batch(() => { setHits([]); setErrors([]); setUnavailable(0); setLimited(nextHosts.length > SEARCH_HOSTS); setBusy(false); });
     if (!active || [...query].length < 2) return;
     if ([...query].length > 256 || /\p{Cc}/u.test(query)) { setErrors([tr("Search requires 2..256 printable characters.")]); return; }
-    timer = later(() => {
+    setErrors(hosts.filter((h) => !h.online).map((h) => `${h.machine}: machine offline; contents unavailable`));
+    // Give this computer a head start without sending more SSH probes while
+    // typing. Both timers feed the same lanes, even across cancellation.
+    const local = hosts.find((h) => h.online && h.computer === "");
+    const remote = hosts.filter((h) => h.online && h.computer !== "");
+    if (local) localTimer = later(() => {
+      localTimer = undefined;
+      queue.push(local); drain();
+    }, LOCAL_SEARCH_DELAY);
+    if (remote.length) timer = later(() => {
       timer = undefined;
-      setErrors(hosts.filter((h) => !h.online).map((h) => `${h.machine}: machine offline; contents unavailable`));
-      queue = hosts.filter((h) => h.online); drain();
+      queue.push(...remote); drain();
     }, SEARCH_DELAY);
     updateBusy();
   }
   return { hits, errors, busy, limited, unavailable, configure,
     refresh: () => configure(query, hosts, active, true),
-    dispose: () => { active = false; partialZero = false; preparationRefreshes = 0; timer?.(); timer = undefined; queue = []; current = 0; setBusy(false); setHits([]); port.cancel(generation++); },
+    dispose: () => { active = false; partialZero = false; preparationRefreshes = 0; clearTimers(); queue = []; current = 0; setBusy(false); setHits([]); port.cancel(generation++); },
   };
 }
 

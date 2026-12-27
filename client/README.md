@@ -894,9 +894,10 @@ live catalog.
   yet; an answer that arrives afterwards is dropped. Each read carries the
   store's request number, so a late older read never cancels a newer one.
 - The archive metadata query is applied 300 ms after the last text change.
-  Public-content search adds matching message excerpts after 350 ms; while it
-  is active, the date picker stays visible and content results replace the
-  metadata page controls. Clearing the query returns to the paged archive.
+  Public-content search starts after 150 ms locally and 350 ms on remote
+  computers. While it is active, the date picker stays visible and content
+  results replace the metadata page controls. Clearing the query returns to
+  the paged archive.
 - The date picker offers All dates (the default), Today, Last 7 days, Last 30
   days and a custom range, which starts at the last 30 days. A range whose
   start is not before its end loads nothing.
@@ -1752,8 +1753,10 @@ it. The Working clocks stop too, as Qt stops its timers when a window hides.
 
 ## Session content search
 
-Session search shows immediate name, metadata and identity matches and reads
-public message contents after 350 ms with two or more characters. Live and
+Session search shows immediate name, metadata and identity matches. With two
+or more characters, it starts local public-message reads after 150 ms without
+an edit and remote reads after 350 ms. Incoming replies reuse the first 300
+metadata matches until the query, filters or catalog change. Live and
 archive excerpts share the virtual list, with state, machine, project, account,
 folder and archive-date scopes. Click, arrow navigation and Enter open the exact
 matched run/conversation/archive, with a clearable highlighted preview. A stale result
@@ -1769,8 +1772,9 @@ search until a bounded cold-history read is available (tracked separately in
 `zerus-5wmh.66.2.2.1.5`). Cold, incomplete and live coverage retains the fresh
 legacy fallback, with exact-message deduplication preferring the fresh copy.
 
-Four cancellable CLI reads run at most, including children of a retired query
-until they exit. Replies are
+Four cancellable CLI reads run at most, one per computer, including children
+of a retired query until they exit. Other computers can use free lanes while a
+replacement query waits for the previous read on its computer. Replies are
 limited to 8 MiB and 100 hits per computer, with 32 computers, 200 retained
 content hits and 500 visible metadata/content rows overall, plus one selected
 archive/excerpt. Exceeding coverage shows “Limited history searched”; offline,

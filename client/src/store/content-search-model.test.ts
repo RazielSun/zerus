@@ -73,7 +73,52 @@ describe("bounded public-content search", () => {
     expect(searchTooltip(rows[1])).toBe("claude/demo/sample\nDemo\nworkstation\nSession ID: conversation-one\nRun ID: run-one\nneedle");
     expect(searchTooltip({ session: row, matched: "Child session ID: child-one" })).toBe("claude/demo/sample\nDemo\nworkstation\nSession ID: conversation-one\nRun ID: run-one\nChild session ID: child-one");
   });
-  it("waits 350 ms and two characters, then runs four computers at most", async () => {
+  it("starts local content early and keeps its hits and notices while waiting for remote reads", async () => {
+    const f = fixture(), local = { ...host(0), computer: "" };
+    const hosts = [host(1), local, host(2, false)];
+    f.search.configure("a", hosts, true); await vi.advanceTimersByTimeAsync(500);
+    f.search.configure("ab", hosts, true); await vi.advanceTimersByTimeAsync(100);
+    f.search.configure("abc", hosts, true); await vi.advanceTimersByTimeAsync(149);
+    expect(f.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls).toMatchObject([{ computer: "", query: "abc" }]);
+    f.answer(0, [hit("early")], { contents_unavailable: true, search_notice: "partial" });
+    await vi.advanceTimersByTimeAsync(199);
+    expect(f.calls).toHaveLength(1);
+    expect(f.search.busy()).toBe(true);
+    expect(f.search.hits()[0].hit.message_id).toBe("early");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls[1].computer).toBe("host-1");
+    expect(f.calls[1].generation).toBe(f.calls[0].generation);
+    f.answer(1); await tick();
+    expect(f.search.errors()).toEqual(["machine-2: machine offline; contents unavailable", "machine-0: some history unavailable"]);
+    expect(f.search.hits().map((h) => h.computer)).toEqual(["", "host-1"]);
+    expect(f.search.busy()).toBe(false);
+    f.search.dispose();
+  });
+  it("cancels the remote timer on edits and shares four lanes with earlier local reads", async () => {
+    const f = fixture(), hosts = [{ ...host(0), computer: "" }, ...[1, 2, 3, 4].map((n) => host(n))];
+    f.search.configure("older", hosts, true); await vi.advanceTimersByTimeAsync(200);
+    f.search.configure("newer", hosts, true); await vi.advanceTimersByTimeAsync(350);
+    expect(f.calls.map((c) => [c.query, c.computer])).toEqual([["older", ""], ["newer", "host-1"], ["newer", "host-2"], ["newer", "host-3"]]);
+    f.answer(0); await tick();
+    expect(f.search.hits()).toHaveLength(0);
+    expect(f.calls[4]).toMatchObject({ query: "newer", computer: "" });
+    f.search.dispose();
+  });
+  it("does not refresh an incomplete local zero while a remote reply can still supply hits", async () => {
+    const f = fixture();
+    f.search.configure("needle", [{ ...host(0), computer: "" }, host(1)], true);
+    await vi.advanceTimersByTimeAsync(150);
+    f.answer(0, [], { truncated: true, contents_unavailable: true });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(f.calls).toHaveLength(2);
+    f.answer(1); await vi.advanceTimersByTimeAsync(1000);
+    expect(f.calls).toHaveLength(2);
+    expect(f.search.busy()).toBe(false);
+    f.search.dispose();
+  });
+  it("waits 350 ms and two characters for remote computers, then runs four at most", async () => {
     const f = fixture(); const hosts = Array.from({ length: 8 }, (_, n) => host(n));
     f.search.configure("a", hosts, true); await vi.advanceTimersByTimeAsync(1000); expect(f.calls).toHaveLength(0);
     f.search.configure("needle", hosts, true); await vi.advanceTimersByTimeAsync(349); expect(f.calls).toHaveLength(0);

@@ -7,7 +7,10 @@ use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Take};
 
+mod bundle;
+
 const MIN_WINDOW: u64 = 4 << 20;
+const MIN_SHARED_WINDOW: u64 = 512 << 10;
 const MIN_GAP: u64 = 8 << 10;
 const MAX_RANGES: usize = 2048;
 const MAP_BYTES: usize = 32 + MAX_RANGES * 16;
@@ -49,6 +52,7 @@ fn version(file: &File) -> Option<String> {
 pub(super) struct Cache {
     directory: Option<Directory>,
     probes: usize,
+    bundle: Option<bundle::Bundle>,
     pub skipped: u64,
 }
 
@@ -66,11 +70,10 @@ impl Cache {
     }
 
     pub fn plan(&mut self, file: &File, record: &Value, size: u64, budget: u64) -> Option<Plan> {
-        if budget < MIN_WINDOW || self.probes >= 8 || record["agent"] != "codex" {
+        if budget < MIN_SHARED_WINDOW || record["agent"] != "codex" {
             return None;
         }
         let dir = self.directory.as_ref()?;
-        self.probes += 1;
         let stamp = version(file)?;
         if file.metadata().ok()?.len() != size {
             return None;
@@ -90,16 +93,26 @@ impl Cache {
         }
         // Direct-mapped slots cap the cache at 256 small files across all
         // sessions. Check the full identity inside the checksum on every hit.
-        let name = format!("codex-scan-{:02x}", key.clone().finalize()[0]);
+        let name = (budget >= MIN_WINDOW && self.probes < 8).then(|| {
+            self.probes += 1;
+            format!("codex-scan-{:02x}", key.clone().finalize()[0])
+        });
         key.update(stamp.as_bytes());
-        let mut ranges = Vec::new();
-        if let Some(map) = dir.read_private_optional(&name).ok()? {
-            let mut raw = Vec::new();
-            map.take(MAP_BYTES as u64 + 1).read_to_end(&mut raw).ok()?;
-            if let Some(saved) = decode(&raw, &key, size) {
-                ranges = saved;
+        let ranges = if let Some(name) = &name {
+            match dir.read_private_optional(name).ok()? {
+                Some(map) => {
+                    let mut raw = Vec::new();
+                    map.take(MAP_BYTES as u64 + 1).read_to_end(&mut raw).ok()?;
+                    decode(&raw, &key, size)
+                }
+                None => None,
             }
+        } else {
+            self.bundle
+                .get_or_insert_with(|| bundle::Bundle::open(dir))
+                .lookup(&key, size)
         }
+        .unwrap_or_default();
         Some(Plan {
             name,
             key,
@@ -122,10 +135,24 @@ impl Cache {
         if !plan.ranges.is_empty() {
             return true;
         }
-        if let Some(dir) = self.directory.as_ref() {
-            let _ = plan.save(dir);
+        let name = plan.name.clone();
+        let id = plan.key.clone().finalize();
+        if let Some(raw) = plan.encode() {
+            if let Some(name) = name {
+                if let Some(dir) = self.directory.as_ref() {
+                    let _ = save(dir, &name, &raw);
+                }
+            } else if let Some(bundle) = &mut self.bundle {
+                bundle.add(id.into(), &raw);
+            }
         }
         true
+    }
+
+    pub fn publish(&mut self) {
+        if let (Some(dir), Some(bundle)) = (&self.directory, self.bundle.take()) {
+            bundle.publish(dir);
+        }
     }
 }
 
@@ -152,7 +179,7 @@ fn decode(raw: &[u8], key: &Sha256, size: u64) -> Option<Vec<(u64, u64)>> {
 }
 
 pub(super) struct Plan {
-    name: String,
+    name: Option<String>,
     key: Sha256,
     stamp: String,
     size: u64,
@@ -226,7 +253,7 @@ impl Plan {
         }
     }
 
-    fn save(mut self, dir: &Directory) -> Option<()> {
+    fn encode(mut self) -> Option<Vec<u8>> {
         self.flush();
         if self.built.is_empty() {
             return None;
@@ -238,11 +265,15 @@ impl Plan {
         }
         let digest = self.key.chain_update(&raw).finalize();
         raw.extend_from_slice(&digest);
-        // Never block a query on another publisher or the FTS writer.
-        let lock = dir.open_private_lock("codex-scan.lock").ok()?;
-        lock.try_lock_exclusive().ok()?;
-        dir.replace_file(&self.name, &raw).ok()
+        Some(raw)
     }
+}
+
+// Never block a query on another publisher or the FTS writer.
+fn save(dir: &Directory, name: &str, raw: &[u8]) -> Option<()> {
+    let lock = dir.open_private_lock("codex-scan.lock").ok()?;
+    lock.try_lock_exclusive().ok()?;
+    dir.replace_file(name, raw).ok()
 }
 
 #[cfg(test)]
@@ -304,6 +335,37 @@ mod tests {
         let file = reader.into_inner().into_inner();
         file.set_len(MIN_WINDOW + 1).unwrap();
         assert!(!cache.finish(saved, &file));
+    }
+
+    #[test]
+    fn ninth_large_window_uses_the_shared_map_and_tiny_reads_do_not_probe() {
+        let (home, mut cache, record, file) = fixture();
+        assert!(cache
+            .plan(&file, &record, MIN_WINDOW, MIN_SHARED_WINDOW - 1)
+            .is_none());
+        assert!(cache.bundle.is_none());
+        for _ in 0..8 {
+            assert!(cache
+                .plan(&file, &record, MIN_WINDOW, MIN_WINDOW)
+                .unwrap()
+                .name
+                .is_some());
+        }
+        let mut plan = cache.plan(&file, &record, MIN_WINDOW, MIN_WINDOW).unwrap();
+        assert!(plan.name.is_none());
+        plan.built.push((0, MIN_WINDOW - 5));
+        assert!(cache.finish(plan, &file));
+        cache.publish();
+        let mut fresh = Cache::open(home.path());
+        let mut warm = fresh
+            .plan(&file, &record, MIN_WINDOW, MIN_SHARED_WINDOW)
+            .unwrap();
+        assert!(warm.warm());
+        let mut reader = BufReader::new(file.take(MIN_WINDOW));
+        assert_eq!(warm.skip(&mut reader).unwrap(), MIN_WINDOW - 5);
+        let file = reader.into_inner().into_inner();
+        file.set_len(MIN_WINDOW + 1).unwrap();
+        assert!(!fresh.finish(warm, &file));
     }
 
     #[test]
