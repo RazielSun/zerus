@@ -328,7 +328,7 @@ fn extension_owns_the_existing_store_only_while_enabled() {
         ..Store::default()
     })
     .unwrap();
-    std::fs::write(&path, &saved).unwrap();
+    fsx::write_private_durable(&path, &saved).unwrap();
     for _ in 0..2 {
         settings.set(KEY, json!(true)).unwrap();
         assert_eq!(
