@@ -31,6 +31,8 @@ const CANONICAL_GUI_NAME: &str = "hgs-tray";
 pub enum Activation {
     Show,
     Sessions,
+    #[cfg(feature = "live")]
+    Extension(crate::extension_link::Link),
     /// Public UI navigation only; never carries a callback token or permission.
     #[cfg(all(feature = "live", target_os = "linux"))]
     Navigation(zerus_client_core::desktop::activation::Target),
@@ -41,6 +43,8 @@ impl Activation {
         match self {
             Self::Show => b"show\n".to_vec(),
             Self::Sessions => b"sessions\n".to_vec(),
+            #[cfg(feature = "live")]
+            Self::Extension(link) => link.line(),
             #[cfg(all(feature = "live", target_os = "linux"))]
             Self::Navigation(target) => format!(
                 "target {}\n",
@@ -65,6 +69,13 @@ impl Activation {
             .iter()
             .rposition(|byte| !blank(byte))
             .map_or(start, |last| last + 1);
+        #[cfg(feature = "live")]
+        if line.starts_with(b"zerus:") {
+            return crate::extension_link::Link::parse(
+                std::str::from_utf8(line.strip_suffix(b"\n").unwrap_or(line)).ok()?,
+            )
+            .map(Self::Extension);
+        }
         match &line[start..end] {
             b"sessions" => Some(Self::Sessions),
             b"show" => Some(Self::Show),
@@ -1569,6 +1580,12 @@ fn listen(
                     let cap = zerus_client_core::desktop::activation::NAVIGATION_BYTES + 8;
                     #[cfg(not(all(feature = "live", target_os = "linux")))]
                     let cap = 64;
+                    #[cfg(feature = "live")]
+                    let cap = if line.starts_with(b"zerus:") {
+                        crate::extension_link::LIMIT + 1
+                    } else {
+                        cap
+                    };
                     if line.len() >= cap || left.is_zero() {
                         break false;
                     }
@@ -2969,5 +2986,20 @@ fn unix_spawn_cost_pidfd() {
         serde_json::json!({"family":"tauri-pidfd", "samples":samples.len(),
         "median_us":samples[samples.len()/2], "p95_us":samples[samples.len()*95/100],
         "min_us":samples[0], "phase":std::env::var("ZERUS_SPAWN_COST_PHASE").unwrap_or_default()})
+    );
+}
+
+#[cfg(all(test, feature = "live"))]
+#[test]
+fn extension_link_instance_roundtrip() {
+    let url = format!(
+        "zerus://extension/install?id=kiln.batch-watch&digest={}",
+        "ab".repeat(32)
+    );
+    let activation = Activation::Extension(crate::extension_link::Link::parse(&url).unwrap());
+    assert_eq!(Activation::parse(&activation.line()), Some(activation));
+    assert_eq!(
+        Activation::parse(format!("{url}&enable=1").as_bytes()),
+        None
     );
 }

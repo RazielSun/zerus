@@ -199,7 +199,14 @@ const params = new URLSearchParams(typeof location === "undefined" ? "" : locati
 export const [section, setSection] = createSignal<SectionId>(resolveSection(params.get("section") === "priority" ? null : params.get("section")), { equals: false });
 
 export let settingsDestination = 0;
-export function openSettings(id: SectionId = section()) {
+let requestedReview: string | undefined;
+export function takeRequestedReview() {
+  const anchor = requestedReview;
+  requestedReview = undefined;
+  return anchor;
+}
+export function openSettings(id: SectionId = section(), anchor?: string) {
+  requestedReview = id === "extensions" ? anchor : undefined;
   if (id === "priority") { openPriority({ from: "settings" }); return; }
   settingsDestination++;
   setSection(resolveSection(id));

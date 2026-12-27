@@ -15,6 +15,7 @@ export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overvi
 export type PackageContribution = { id: string; scope: "selection" } & (
   | { slot: "overview.metric/1"; query: MetricQuery }
   | { slot: "sessions.view/1"; query: "sessions.background/1" }
+  | { slot: "teams.phase/1"; query: "teams.progress/1" }
   | { slot: "session.inspector/1"; query: Exclude<InspectorQuery, "activity.groups/1"> }
   | { slot: "session.inspector/1"; query: "activity.groups/1"; rules: ActivityRules }
 );
@@ -98,7 +99,7 @@ const capabilityList = (value: unknown, limit: number) => Array.isArray(value) &
 export const validMinor = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff;
 export const validPackageSlot = (value: unknown): value is PackageContribution["slot"] =>
-  value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1";
+  value === "overview.metric/1" || value === "session.inspector/1" || value === "sessions.view/1" || value === "teams.phase/1";
 export function isSlotMismatch(value: unknown): value is SlotMismatch {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3 ||
       !["slot", "required", "supported"].every(key => Object.hasOwn(value, key))) return false;
@@ -117,6 +118,7 @@ export function projectionPermission(slot: string, query: string): string | unde
   if (typeof query !== "string") return;
   if (slot === "overview.metric/1" && metricLabel(query as MetricQuery)) return query.replace("/1", ".read/1");
   if (slot === "session.inspector/1" && inspectorLabel(query as InspectorQuery)) return query.replace("/1", ".render/1");
+  if (slot === "teams.phase/1" && query === "teams.progress/1") return "teams.progress.render/1";
   if (slot === "sessions.view/1" && query === "sessions.background/1") return "sessions.view.render/1";
 }
 
@@ -150,7 +152,9 @@ function validProjection(c: PackageContribution, manifest: PackageManifest) {
       manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
   }
   if ("rules" in c) return false;
-  return projectionPermission(c.slot, c.query) !== undefined;
+  const grant = projectionPermission(c.slot, c.query);
+  return grant !== undefined && manifest.permissions.includes(grant) &&
+    manifest.requires.features.includes(c.slot) && manifest.requires.features.includes(c.query);
 }
 
 export function checkPreview(value: PackagePreview) {

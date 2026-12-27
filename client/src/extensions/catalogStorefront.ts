@@ -19,6 +19,7 @@ const slots = {
   "overview.metric/1": trNoop("Overview metrics"),
   "sessions.view/1": trNoop("Session views"),
   "session.inspector/1": trNoop("Session side panel"),
+  "teams.phase/1": trNoop("Team phases"),
 };
 
 export const typeLabels = {

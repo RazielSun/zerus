@@ -2,8 +2,8 @@
 
 Open **Settings → Extensions** to manage this computer's providers,
 optional features and installed packages. Browse the offline **Catalog**
-to add views. A package selects supported metrics, filters or side panel
-cards. Zerus owns the data and operations and never runs package code.
+to add views. A package selects supported metrics, filters, side panel cards or
+team phase summaries. Zerus owns the data and operations and never runs package code.
 
 [Create your first package](extension-author.md) with the installed
 `hgs extension` commands. Use `create` for a starter, `dev` for a synthetic
@@ -16,6 +16,12 @@ to an agent using a separate signer and destination.
 
 For safety decisions and private reporting see [Extension incidents](extension-incidents.md).
 For release checks see [Public launch qualification](../catalog/QUALIFICATION.md).
+
+[Browse the official catalog online](https://ufna.github.io/zerus-extensions/).
+See [Teams workflows and extension links](extension-workflows.md) for phase
+drafts, [offline executable metrics](executable-extensions.md) and desktop
+activation. The [manager design review](extension-manager-ux.md) describes
+the discovery and permission changes.
 
 ## What a person can change
 
@@ -263,6 +269,7 @@ uses. Three separate decisions apply.
 | --- | --- | --- |
 | Overview metrics, `overview.metric/1` | 1.0 | All four counters use 1.0 |
 | Session views, `sessions.view/1` | 1.0 | The Background filter uses 1.0 |
+| Team phases, `teams.phase/1` | 1.0 | The phase progress card requires Agent Teams preview |
 | Session side panel, `session.inspector/1` | 1.3 | Progress and subagents use 1.0, Activity breakdown 1.1, group bars and counts 1.2, and the tool failure rate 1.3 |
 
 For example, a package with plan progress and grouped Activity counts
@@ -1245,7 +1252,9 @@ scope is `selection`. The `overview.metric/1` slot uses the current
 window's Overview across all computers, including local marks.
 The `sessions.view/1` slot selects a host-defined filter in the current
 window. The `session.inspector/1` slot selects host-rendered counters
-for the selected session in that window. The package receives no rows,
+for the selected session in that window. The `teams.phase/1` slot shows
+[phase progress](extension-author.md#add-a-teams-phase-card) for a single
+published phase in **Teams → Layers**. The package receives no rows,
 paths, task titles, subagent names or computer identities.
 
 | Query | Required permission | Contribution |
@@ -1255,6 +1264,7 @@ paths, task titles, subagent names or computer identities.
 | `overview.all/1` | `overview.all.read/1` | All sessions |
 | `overview.offline/1` | `overview.offline.read/1` | Sessions without current data |
 | `sessions.background/1` | `sessions.view.render/1` | Background view in Sessions |
+| `teams.progress/1` | `teams.progress.render/1` | Accepted, remaining and cancelled tasks and checks in the selected team phase |
 | `session.progress/1` | `session.progress.render/1` | Plan progress in the side panel |
 | `session.subagents/1` | `session.subagents.render/1` | Subagent activity in the side panel |
 | `activity.breakdown/1` | `activity.breakdown.render/1` | Activity breakdown in the side panel |

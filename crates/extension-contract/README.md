@@ -73,7 +73,9 @@ The Background view respects the existing filters in Sessions.
 Inspector cards show counts from the selected session's already loaded plan,
 subagents and Activity. Each card needs its own render permission. Adding a card
 does not load session details or expose plan text, agent names or messages
-to the package.
+to the package. [Phase progress](examples/phase-progress.json) counts tasks
+and checks in the selected team's complete live phase snapshot. The person
+must turn on Agent Teams preview separately.
 
 | Slot | Query | Required permission |
 | --- | --- | --- |
@@ -82,6 +84,7 @@ to the package.
 | `overview.metric/1` | `overview.all/1` | `overview.all.read/1` |
 | `overview.metric/1` | `overview.offline/1` | `overview.offline.read/1` |
 | `sessions.view/1` | `sessions.background/1` | `sessions.view.render/1` |
+| `teams.phase/1` | `teams.progress/1` | `teams.progress.render/1` |
 | `session.inspector/1` | `session.progress/1` | `session.progress.render/1` |
 | `session.inspector/1` | `session.subagents/1` | `session.subagents.render/1` |
 | `session.inspector/1` | `activity.breakdown/1` | `activity.breakdown.render/1` |
@@ -261,6 +264,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d \
   crates/extension-contract/examples/tool-outcomes.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224 \
+  crates/extension-contract/examples/phase-progress.json
 ```
 
 ## Share an offline catalog

@@ -5,7 +5,8 @@ GenericName=Agent development environment
 Comment=Manage persistent local and remote terminal agents
 # install.sh replaces this home placeholder with the absolute user path.
 # It is not a Desktop Entry field code and must be rendered before validation.
-Exec=%h/.local/bin/hgs-tray --sessions
+Exec=%h/.local/bin/hgs-tray --sessions %u
+MimeType=x-scheme-handler/zerus;
 Icon=hgs-zerus-swarm-symbolic
 Terminal=false
 Categories=Development;System;

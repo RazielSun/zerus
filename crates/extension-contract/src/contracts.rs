@@ -55,6 +55,11 @@ pub fn slot_contracts() -> &'static [SlotContract] {
                 query(GROUPS, 2, "activity.groups.render/1"),
             ],
         },
+        SlotContract {
+            slot: "teams.phase/1",
+            minor: 0,
+            queries: &[query("teams.progress/1", 0, "teams.progress.render/1")],
+        },
     ];
     SLOTS
 }

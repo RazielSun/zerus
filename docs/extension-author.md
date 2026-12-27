@@ -55,6 +55,7 @@ Keep these discovery fields out of drafts and manifests.
 | `allComputers` | Overview totals across all computers in the window, independent of filters in Sessions. |
 | `filteredSessions` | The current Sessions list. The Background filter respects the other filters and requires fresh status data. |
 | `selectedSession` | Already loaded data for the session shown in the inspector. Activity counts cover a bounded window without a guaranteed time range. |
+| `selectedTeamPhase` | Complete live task and check counts in the selected phase in **Teams → Layers**. Requires the Agent Teams preview. |
 
 The two Overview totals in this example count sessions separately.
 `overview.offline/1` counts known sessions on computers without fresh status
@@ -142,6 +143,7 @@ Pass a starter after the ID or omit it for `overview`.
 | `overview` | Two Overview counters |
 | `background` | A Background filter in Sessions |
 | `inspector` | Tool outcomes grouped by event kind and plan progress in the side panel |
+| `teams` | Accepted, remaining and cancelled counts in the selected team phase |
 
 `dev` runs one preview on synthetic data. Changing a group changes which
 sample events it counts. `validate` checks the manifest, prints the preview,
@@ -157,6 +159,34 @@ your manifests in the editor. Keep the schema reference outside the manifest.
 `hgs extension check --contracts` lists the available slots and queries.
 Run the native check even if your editor is happy. It also checks limits,
 duplicates, feature order and permissions across entries.
+
+## Add a Teams phase card
+
+Create the [phase progress example](../crates/extension-contract/examples/phase-progress.json) in an empty directory.
+
+```sh
+hgs extension create ember.phase-progress teams > phase.json
+hgs extension dev phase.json
+hgs extension validate phase.json
+```
+
+The example requires `teams.phase/1` at 1.0. Its `teams.progress/1` query
+uses the single permission `teams.progress.render/1`. On the synthetic
+preview, three items are accepted, two remain and one was cancelled.
+The progress bar shows three of five. Each task or check counts once.
+A review or test stage of an existing task contributes no extra item.
+
+After installing and enabling the package, open an existing team in
+**Layers** and select a published phase. [Agent Teams preview](agent-teams.md#switching-the-preview-on)
+must already be on. The package cannot activate the preview or send
+commands. The host shows one card for all enabled packages that request
+this metric. It hides the card for a draft, a stale read or an incomplete
+live snapshot. Counts cover the phase before local view filters.
+They do not determine acceptance of the phase or completion of the team.
+
+For phase templates and dependency graphs see [Propose a phase](extension-workflows.md#propose-a-phase).
+A [local executable metric](executable-extensions.md) can also calculate
+a percentage from counts you supply. Neither command modifies a team.
 
 ## Make a second version
 

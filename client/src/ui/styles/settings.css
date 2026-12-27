@@ -301,10 +301,8 @@
   .extension-tools .extension-filters[hidden] { display: none; }
   .extension-tools .extension-filters button { min-height: 32px; color: var(--z-color-text-2); border-radius: 18px; }
   .extension-tools .extension-filters [aria-pressed=true] { color: var(--z-color-accent); }
-  .extension-tools .extension-filters .extension-update-link {
-    margin-inline-start: auto; font-weight: 500; color: var(--z-color-accent);
-  }
-  .extension-update-link span { background: var(--z-color-segment-on); border-radius: 12px; padding: 2px 7px; }
+  .extension-actions .extension-update-link[hidden] { display: none; }
+  .extension-update-link span { background: var(--z-color-segment-on); color: var(--z-color-accent); border-radius: 12px; padding: 2px 7px; }
   @container (width < 690px) {
     .extension-navigation { flex-direction: column; align-items: stretch; border: 0; }
     .extension-areas { border-bottom: 1px solid var(--z-color-border); gap: 10px; }

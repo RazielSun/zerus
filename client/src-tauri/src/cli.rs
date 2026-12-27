@@ -12,6 +12,8 @@ pub struct Options {
     pub hgs: Option<PathBuf>,
     /// `--sessions`: open the window, here or in the running instance.
     pub sessions: bool,
+    #[cfg(feature = "live")]
+    pub extension_review: Option<crate::extension_link::Link>,
     /// Exact UI navigation data, never a notification callback/permission.
     #[cfg(all(feature = "live", any(target_os = "linux", windows)))]
     pub target: Option<zerus_client_core::desktop::activation::Target>,
@@ -58,7 +60,7 @@ pub fn take_navigation_environment(options: &mut Options) -> Result<(), String> 
     let Some(raw) = raw else {
         return Ok(());
     };
-    if options.target.is_some() || options.background {
+    if options.target.is_some() || options.extension_review.is_some() || options.background {
         return Err("Conflicting desktop navigation inputs".into());
     }
     let value = raw
@@ -100,6 +102,23 @@ const IGNORED_WITH_VALUE: [&str; 5] = [
 /// Qt's `AppConfig::load` (`AppConfig.cpp:486-587`): options in order, the
 /// first help, version or error answers.
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    #[cfg(feature = "live")]
+    if args.first().is_some_and(|s| s == "--extension-url")
+        || args.iter().any(|arg| arg.starts_with("zerus:"))
+    {
+        let [flag, url] = args else {
+            return Err("Invalid extension link arguments".into());
+        };
+        if !matches!(flag.as_str(), "--sessions" | "--extension-url") {
+            return Err("Invalid extension link option".into());
+        }
+        let link = crate::extension_link::Link::parse(url).ok_or("Invalid extension link")?;
+        return Ok(Command::Run(Options {
+            sessions: true,
+            extension_review: Some(link),
+            ..Options::default()
+        }));
+    }
     let mut options = Options::default();
     let mut login_item = None;
     let mut index = 0;

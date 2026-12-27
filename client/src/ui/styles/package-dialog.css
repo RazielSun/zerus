@@ -4,6 +4,10 @@
   .pkg-dialog .pkg-pick > svg,
   .pkg-dialog .pkg-grants svg { flex: none; color: var(--z-color-accent); }
   .pkg-dialog .dlg-body { padding-block: 6px 16px; }
+  .pkg-dialog .dlg-foot > .btn { min-height: 36px; }
+  @media (pointer: coarse) {
+    .pkg-dialog .dlg-foot > .btn { min-height: 44px; }
+  }
   .pkg-dialog .pkg-required { margin-bottom: 10px; color: var(--z-color-text-2); }
   .pkg-dialog .pkg-pick, .pkg-dialog .pkg-identity > div {
     display: flex;

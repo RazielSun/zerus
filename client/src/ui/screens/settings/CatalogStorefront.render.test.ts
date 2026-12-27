@@ -114,11 +114,11 @@ it("compares visible offers without actions, hides stale results and drops the o
   expect(comparison()?.textContent).toContain("requires API 1.2");
   expect(comparison()?.querySelectorAll('button:not([role="combobox"])')).toHaveLength(0);
   comparison()?.querySelector("button")?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-  expect(comparison()?.textContent).toContain("Shift Handoff");
+  expect(comparison()?.textContent).toContain("studio.groups");
   click("Filters");
   move("publisher", "End");
   expect(host.querySelectorAll(".ec-card")).toHaveLength(2);
-  expect(comparison()?.textContent).not.toContain("Shift Handoff");
+  expect(comparison()?.textContent).not.toContain("studio.groups");
   move("compatibility", "End");
   expect(host.querySelectorAll(".ec-card")).toHaveLength(1);
   expect(host.querySelector(".ec-card")?.getAttribute("data-incompatible-package")).toBe("orbit.next");

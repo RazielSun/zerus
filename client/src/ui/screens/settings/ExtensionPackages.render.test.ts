@@ -11,6 +11,7 @@ import { catalogPackageFor, extensionCatalog, type CatalogPackage } from "../../
 import activity from "../../../extensions/examples/activity.json";
 import groups from "../../../extensions/examples/activity-groups.json";
 import outcomes from "../../../../../crates/extension-contract/examples/tool-outcomes.json";
+import phaseProgress from "../../../../../crates/extension-contract/examples/phase-progress.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -27,7 +28,8 @@ const cards = { manifest: inspector as PackageManifest, digest: "d".repeat(64) }
 const counts = { manifest: activity as PackageManifest, digest: "e".repeat(64) };
 const grouped = { manifest: groups as PackageManifest, digest: "f".repeat(64) };
 const editedDigest = "9".repeat(64);
-const examples = [cards, counts, grouped];
+const phase = { manifest: phaseProgress as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" };
+const examples = [cards, counts, grouped, phase];
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -492,6 +494,22 @@ it("shows shared reader costs without new subscriptions, commands or raw session
   expect(ipc.invoke).toHaveBeenCalledOnce();
   dispose();
   expect(packages.diagnostics()).toMatchObject({ viewers: 0, subscribed: false, pending: 0 });
+});
+
+it("reviews the gated team phase card separately from the session inspector", async () => {
+  const { mutations } = await mount();
+  button("Import JSON…").click();
+  write(JSON.stringify(phaseProgress));
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Install")).toBeTruthy());
+  const dialog = host.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Team phases");
+  expect(dialog.textContent).toContain("Phase progress");
+  expect(dialog.textContent).toContain("In Agent Teams preview");
+  expect(dialog.textContent).toContain("Show progress for the selected team phase");
+  expect(dialog.textContent).toContain("teams.progress.render/1");
+  expect(dialog.textContent).not.toContain("Session side panel");
+  expect(mutations).toEqual([]);
 });
 
 it("reviews exactly the selected-session counts, installs disabled and shows the same grants in the list", async () => {

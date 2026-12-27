@@ -1,6 +1,6 @@
 import { blockedCopy, safetyBlock } from "../../../extensions/incidentDecisions";
 import { blockedMessage, PrivateReport, SafetyWarning } from "./ExtensionSafety";
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { catalogBlockReason, type CatalogEdition, type CatalogFile, type CatalogFileEntry } from "../../../extensions/catalogFile";
 import { extensionsPaused } from "../../../extensions/diagnostics";
@@ -77,6 +77,7 @@ function contributionSummary(manifest: PackageManifest) {
     switch (c.slot) {
       case "overview.metric/1": return metricLabel(c.query);
       case "sessions.view/1": return tr("Background sessions");
+      case "teams.phase/1": return tr("Phase progress");
       case "session.inspector/1": return inspectorLabel(c.query);
     }
   }).join(", ");
@@ -95,6 +96,9 @@ function Capabilities(props: { item: PackagePreview }) {
     <Show when={manifest().contributes.some(c => c.slot === "sessions.view/1")}>
       <p>{tr("Session views in the current selection")}</p>
       <ul class="pkg-capabilities"><li>{tr("Background sessions on connected computers")}</li></ul>
+    </Show>
+    <Show when={manifest().contributes.some(c => c.slot === "teams.phase/1")}>
+      <p>{tr("In Agent Teams preview, Zerus counts accepted, remaining and cancelled tasks in the selected phase. The package receives no task text.")}</p>
     </Show>
     <Show when={manifest().contributes.some(c => c.slot === "session.inspector/1")}>
       <p>{tr("Zerus shows counts for the selected session in the side panel. The package receives no session text.")}</p>
@@ -165,13 +169,14 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
 }
 
 function Details(props: {
-  item: PackagePreview; inCard?: boolean; replacing?: InstalledPackage; origin: PackageOrigin;
+  item: PackagePreview; children?: JSX.Element; inCard?: boolean; replacing?: InstalledPackage; origin: PackageOrigin;
   impact?: ReturnType<typeof packageImpact>; publisherKey?: string;
 }) {
   const manifest = () => props.item.manifest;
   return <div class="pkg-details">
     <Show when={props.inCard} fallback={<>
       <ReviewSummary item={props.item} origin={props.origin} replacing={props.replacing} publisherKey={props.publisherKey} />
+      {props.children}
       <Show when={props.impact}>{info => <ImpactDetails impact={info()} />}</Show>
       <details class="pkg-explanation">
         <summary><Icon name="chevron-right" />{tr("How it works")}</summary>
@@ -438,7 +443,24 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
           <Show when={r().change.action === "update" && r().edition && r().replacing && withdrawn(r().replacing!)}>
             <p class="notice pkg-version-warning">{tr("The rollback copy is withdrawn. Its warning will stay on this device. Earlier clients cannot open a package list with saved warnings.")}</p>
           </Show>
-          <Details item={r().item} replacing={r().replacing} origin={r().origin} impact={impact()} publisherKey={r().publisherKey} />
+          <Details item={r().item} replacing={r().replacing} origin={r().origin} impact={impact()} publisherKey={r().publisherKey}>
+            <p class="notice pkg-outcome" classList={{ danger: intent.action === "remove" }}>{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
+              intent.action === "disable" ? tr("The package stays installed. Its rollback copy and saved data are kept.") :
+              intent.action === "enable" ? (intent.requirement
+                ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
+                : tr("This enables the installed package on this device.")) :
+              tr("Starts disabled. Enable it separately in My extensions. This package cannot run code or read messages.")}
+              <Show when={intent.action === "remove"}>
+                {" "}{tr("Saved profiles and Activity snapshots stay on this computer. Reinstalling requires a new review.")}
+              </Show>
+              <Show when={intent.action === "rollback"}>
+                {" "}{tr("This uses the only rollback copy. The version it replaces will no longer be available here.")}
+              </Show>
+              <Show when={r().change.action === "update" && r().replacing?.previous}>
+                {" "}{tr("The current package replaces the previous rollback copy.")}
+              </Show>
+            </p>
+          </Details>
           <Show when={["install", "update"].includes(r().change.action)}>
             <Switch>
               <Match when={groupRules(r().item.manifest)?.display === "percentage"}>
@@ -471,22 +493,6 @@ function PackageDialog(props: { intent: Intent; close(changedId?: string): void 
               <p>{tr("Removing this package also forgets its publisher key.")}</p>
             </Show>
           </div>}</Show>
-          <p class="notice pkg-outcome" classList={{ danger: intent.action === "remove" }}>{intent.action === "remove" ? tr("This removes the package and its saved version from this device.") :
-            intent.action === "disable" ? tr("The package stays installed. Its rollback copy and saved data are kept.") :
-            intent.action === "enable" ? (intent.requirement
-              ? tr("This enables the installed package on this device. The profile settings stay unchanged.")
-              : tr("This enables the installed package on this device.")) :
-            tr("Starts disabled. Zerus displays the selected views and totals. Packages cannot run code or read messages.")}
-            <Show when={intent.action === "remove"}>
-              {" "}{tr("Saved profiles and Activity snapshots stay on this computer. Reinstalling requires a new review.")}
-            </Show>
-            <Show when={intent.action === "rollback"}>
-              {" "}{tr("This uses the only rollback copy. The version it replaces will no longer be available here.")}
-            </Show>
-            <Show when={r().change.action === "update" && r().replacing?.previous}>
-              {" "}{tr("The current package replaces the previous rollback copy.")}
-            </Show>
-          </p>
         </>}</Match>
       </Switch>
       <Show when={error() || (stale() && !busy())}>
@@ -568,6 +574,7 @@ export function ProfilePackageAction(props: { reference: ProfilePackage; bundled
 type Listing = CatalogPackage | CatalogFileEntry;
 export function CatalogPackageAction(props: {
   entry: Listing; catalog?: CatalogFile; claimReview?(): () => boolean; repositoryFailed?(error: string): void;
+  linked?: boolean;
 }) {
   const [intent, open] = createSignal<Intent>();
   const [checking, setChecking] = createSignal(false);
@@ -587,11 +594,28 @@ export function CatalogPackageAction(props: {
       status === "disabled" ? tr("Review and enable…") : undefined;
     if (label) return { label, entry, status, installed, revision: snapshot.revision };
   };
-  async function review(origin: HTMLElement) {
+  // Only a freshly mounted, digest-matched website request can open a
+  // preview by itself. A later refresh or a cancellation never reopens it.
+  let trigger: HTMLButtonElement | undefined;
+  if (props.linked) {
+    let consumed = false;
+    createEffect(() => {
+      if (consumed || (!packages.snapshot() && !packages.failed())) return;
+      consumed = true;
+      const selected = action();
+      if (!selected || selected.status === "disabled") return;
+      queueMicrotask(() => {
+        if (alive && trigger?.isConnected && !document.querySelector("dialog[open]") &&
+            packages.snapshot()?.revision === selected.revision) void review(trigger, true);
+      });
+    });
+  }
+  async function review(origin: HTMLElement, fromLink = false) {
     if (!alive || locked()) return;
     const selected = action();
     if (!selected) return;
     const { entry, revision, status, installed } = selected;
+    if (fromLink && (!("kind" in entry) || !entry.official || (status !== "missing" && status !== "older"))) return;
     const catalog = props.catalog;
     const edition = "kind" in entry ? undefined : entry.edition;
     const current = props.claimReview?.();
@@ -615,6 +639,7 @@ export function CatalogPackageAction(props: {
       const { item, text } = "kind" in entry ? await verifyCatalogPackage(entry)
         : { text: entry.text, item: await packages.preview(entry.text) };
       if (!available()) return;
+      if (fromLink && document.querySelector("dialog[open]")) return;
       if (packages.saving() || revision !== packages.snapshot()?.revision) {
         setError({ entry, text: message("stale") });
         return;
@@ -631,7 +656,7 @@ export function CatalogPackageAction(props: {
   return <>
     <Show when={safetyBlock(packages.snapshot()?.incidents, props.entry.reference)}><p class="ec-warning">{blockedMessage()}</p></Show>
     <Show when={action()}>{next =>
-      <button class="btn small" type="button" disabled={locked()} aria-busy={checking()}
+      <button ref={trigger} class="btn small ec-review" type="button" disabled={locked()} aria-busy={checking()}
         onClick={event => void review(event.currentTarget)}>
         {checking() ? tr("Checking…") : next().label}
       </button>

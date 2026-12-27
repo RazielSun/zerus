@@ -14,7 +14,13 @@ const VERSION: u32 = 1;
 fn sdk() -> Value {
     json!({
         "apiVersion":1,"offline":true,"writesFiles":false,
-        "starters":["overview","background","inspector"],"defaultStarter":"overview",
+        "starters":["overview","background","inspector","teams"],"defaultStarter":"overview",
+        "teamPlan":{"api":"teams.plan/1","describe":["hgs","extension","plan","--describe"],"writes":false},
+        "executableMetrics":{
+            "describe":["hgs","extension","run","--describe"],
+            "offline":true,"automaticReads":false,
+            "availability":"Check supported in the run description before using a local module."
+        },
         "commands":{
             "create":{"args":["create","ID"],"optional":["STARTER"],"result":"manifest"},
             "dev":{"args":["dev","FILE"],"result":"preview"},
@@ -63,6 +69,10 @@ fn query_usage(query: &str) -> Result<(&'static str, &'static str)> {
         "sessions.background/1" => (
             "filteredSessions",
             "Filters Sessions to show current background work within the existing machine, project and other filters.",
+        ),
+        "teams.progress/1" => (
+            "selectedTeamPhase",
+            "Counts accepted, remaining and cancelled tasks and checks in the selected phase's complete live snapshot. Excludes pipeline stages. Requires Agent Teams preview.",
         ),
         "session.progress/1" => (
             "selectedSession",

@@ -7,6 +7,7 @@ import { PhaseDraftEditor, type DraftSnapshot } from "./PhaseDraftEditor";
 import { phaseHeader } from "./phaseHeader";
 import { PlanningNotice } from "./PlanningStart";
 import { TeamPhasePanels } from "../../extensions/teamPhases";
+import { PhasePackageProgress } from "../../extensions/phasePackageProgress";
 import { PhaseMetrics } from "./PhaseMetrics";
 import { PhaseActions } from "./PhaseActions";
 import { PhaseLiveLayers } from "./PhaseLiveLayers";
@@ -110,6 +111,11 @@ export function PhasePane(props: {
           <PhaseControls draft={d()} view={props.view} busy={props.busy} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
           </Show>
         </header>
+        <Show when={!props.profile && teams.available() === true && !teams.readFailureFor(`team:${team.id}`) &&
+          !failed() && !pane()?.list_failure && !pane()?.draft_failure && pane()?.selected === selected() &&
+          metadata().team === team.id && metadata().revision === d().revision && props.view.bar.revision === d().revision && d().live}>
+          <PhasePackageProgress draft={d()} />
+        </Show>
         <TeamPhasePanels team={team.id} phase={d().phase.n} pane={pane()?.observed} estimates={pane()?.estimates} readFailed={!!failed()} />
         <Show when={!props.profile}>
         <PhaseActions draft={d()} view={props.view} busy={props.busy} available={!!metadata().approval_available} readFailed={!!failed()} onChanged={() => follower.select(selected())} />

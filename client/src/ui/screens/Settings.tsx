@@ -4,7 +4,7 @@ import { Dynamic } from "solid-js/web";
 import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { Icon } from "../lib/icons";
-import { available, openSettings, section, setSection, settingsDestination, type SectionId } from "./settings/sections";
+import { available, openSettings, section, setSection, settingsDestination, takeRequestedReview, type SectionId } from "./settings/sections";
 import { settingsIndex, type SettingsResult } from "./settings/search";
 import { tr } from "../../i18n";
 import { teams } from "../../store/teams";
@@ -63,10 +63,11 @@ export function SettingsScreen() {
   // Also handle direct opens from the rail, shortcuts and other pages. Each
   // component owns its first read, including when returning from another page.
   createEffect(on(section, (id, previous) => {
-    if (previous === undefined && returning) return;
+    const anchor = takeRequestedReview();
+    if (previous === undefined && returning && !anchor) return;
     if (previous === id) current().refresh?.();
     setFocused(undefined);
-    setDestination(undefined);
+    setDestination(id === "extensions" && anchor ? { section: current(), anchor } : undefined);
     leaveSearch();
     reset();
     queueMicrotask(reveal);

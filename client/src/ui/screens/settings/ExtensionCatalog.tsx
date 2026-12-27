@@ -1,6 +1,6 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { catalogBlockReason, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "../../../extensions/catalogFile";
-import { acceptsOffer, allOffers, offerState } from "../../../extensions/catalogStorefront";
+import { acceptsOffer, allOffers, offerState, typeLabels } from "../../../extensions/catalogStorefront";
 import { catalogText, type CatalogEntry, type CatalogKit, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { MAX_INSTALLED_PACKAGES, packages } from "../../../extensions/packages";
@@ -35,6 +35,7 @@ function icon(manifest: CatalogPackage["manifest"]) {
     case "activity.groups/1": return "list-tree";
     case "activity.breakdown/1": return "activity";
     case "session.progress/1": return "list-todo";
+    case "teams.progress/1": return "users";
     default: return manifest.contributes.some(c => c.slot === "sessions.view/1") ? "terminal" : "layout-dashboard";
   }
 }
@@ -139,6 +140,7 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
 
 function PackageCard(props: {
   entry: CatalogPackage | CatalogFileEntry; catalog?: CatalogFile; claimReview: ClaimReview; manage(id: string): void; repositoryFailed?(error: string): void;
+  linked?: boolean;
 }) {
   const entry = props.entry;
   const bundled = "kind" in entry;
@@ -172,25 +174,39 @@ function PackageCard(props: {
     }
   };
 
-  const glyph = icon(bundled ? entry.manifest : entry.item.manifest);
+  const manifest = bundled ? entry.manifest : entry.item.manifest;
+  const glyph = icon(manifest);
+  const slots = [...new Set(manifest.contributes.map(item => item.slot))];
   return <>
     <header>
       <span class="ec-mark" data-icon={glyph}><Icon name={glyph} size={20} /></span>
-      <h4>{bundled ? catalogText(entry, "title") : <bdi dir="ltr">{id}</bdi>}</h4>
+      <div class="ec-card-name">
+        <h4>{bundled ? catalogText(entry, "title") : <bdi dir="ltr">{id}</bdi>}</h4>
+        <span class="ec-byline">
+          <Show when={bundled}>
+            {bundled && entry.official ? <span>{tr("Publisher")} <bdi dir="ltr">{entry.official.namespace}</bdi></span>
+              : <span>{tr("Bundled example")}</span>}
+          </Show>
+          <bdi class="tabular" dir="ltr">{entry.reference.version}</bdi>
+        </span>
+      </div>
       <Show when={packages.snapshot() && (comparison().status !== "missing" || conflict())}>
         <span class="ec-state" data-status={conflict() ? "different" : comparison().status}
           classList={{ "ec-on": !conflict() && comparison().status === "ready" }} role="status">{label()}</span>
       </Show>
     </header>
-    <Show when={!bundled}><span class="chip tabular">{entry.reference.version}</span></Show>
     <p>{bundled ? catalogText(entry, "description") : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
+    <div class="ec-placements">
+      <For each={slots}>{slot => <span>{tr(typeLabels[slot])}</span>}</For>
+    </div>
     <Show when={conflict()}><p class="ec-warning">{warning()}</p></Show>
     <Show when={!conflict() && comparison().status === "missing" && packages.snapshot()?.packages.length === MAX_INSTALLED_PACKAGES}>
       <p class="ec-warning">{capacityHint()}</p>
     </Show>
     <Show when={packages.supported()}>
       <footer>
-        <CatalogPackageAction entry={entry} catalog={props.catalog} claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
+        <CatalogPackageAction entry={entry} linked={props.linked} catalog={props.catalog}
+          claimReview={props.claimReview} repositoryFailed={props.repositoryFailed} />
         <Show when={comparison().installed}>
           <button type="button" class="btn small" onClick={() => props.manage(id)}>{tr("Manage")}</button>
         </Show>
@@ -198,6 +214,42 @@ function PackageCard(props: {
     </Show>
     <Permissions references={[entry.reference]} official={bundled ? entry.official : undefined} />
   </>;
+}
+
+function CatalogStatus() {
+  return <>
+    <Show when={!packages.supported()}><p>{tr("Open the desktop app to manage local packages.")}</p></Show>
+    <Show when={packages.supported() && packages.failed()}>
+      <div class="ec-contents" role="alert">{tr("Package list unavailable")}
+        <button type="button" class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
+      </div>
+    </Show>
+  </>;
+}
+
+// Keep website requests separate from local search, file offers and filters.
+// The parent keys this view by the request, even when the link is repeated.
+export function LinkedCatalogPackage(props: {
+  entry?: CatalogPackage; claimReview: ClaimReview; manage(id: string): void; back(): void;
+}) {
+  let panel!: HTMLElement;
+  onMount(() => panel.focus());
+  return <section class="extension-catalog ec-linked" ref={panel} tabindex="-1" aria-label={tr("Extension catalog")}>
+    <button type="button" class="btn small" onClick={props.back}>
+      <Icon name="chevron-left" size={14} />{tr("Back to Catalog")}
+    </button>
+    <Show when={props.entry} fallback={
+      <p role="alert">{tr("This version is unavailable in your catalog. Update Zerus or choose another extension.")}</p>
+    }>{entry => <>
+      <CatalogStatus />
+      <div class="ec-grid">
+        <article class="ec-card" tabindex="-1" aria-label={catalogText(entry(), "title")}
+          data-kind="package" data-setting={"catalog-" + entry().id}>
+          <PackageCard entry={entry()} linked manage={props.manage} claimReview={props.claimReview} />
+        </article>
+      </div>
+    </>}</Show>
+  </section>;
 }
 
 export function ExtensionCatalog(props: {
@@ -212,7 +264,9 @@ export function ExtensionCatalog(props: {
   const filtered = createMemo(() => {
     const snapshot = packages.snapshot(), facets = filters();
     const accept = (item: CatalogEntry | CatalogFileEntry | UnavailablePackage) => acceptsOffer(item, facets, snapshot);
-    const entries = props.entries.filter(accept), listings = props.listings.filter(accept);
+    const rank = (entry: CatalogEntry) => entry.kind === "kit" ? 0 : entry.official ? 1 : 2;
+    const entries = props.entries.filter(accept).sort((a, b) => rank(a) - rank(b));
+    const listings = props.listings.filter(accept);
     const unavailable = props.unavailable.filter(accept);
     return { entries, listings, unavailable, offers: [...listings, ...unavailable, ...entries] };
   });
@@ -233,12 +287,7 @@ export function ExtensionCatalog(props: {
   }
   onCleanup(source.cancelRepository);
   return <section class="extension-catalog" ref={catalog} aria-label={tr("Extension catalog")}>
-    <Show when={!packages.supported()}><p>{tr("Open the desktop app to manage local packages.")}</p></Show>
-    <Show when={packages.supported() && packages.failed()}>
-      <div class="ec-contents" role="alert">{tr("Package list unavailable")}
-        <button type="button" class="btn small" onClick={() => void packages.refresh()}>{tr("Retry")}</button>
-      </div>
-    </Show>
+    <CatalogStatus />
     <Show when={source.managedFailure()}>{failure => <p role="alert">{failure()}</p>}</Show>
     <Show when={total()}>
       <CatalogStorefront file={source.file()} filters={filters()} set={setFilters} advanced={props.advanced}

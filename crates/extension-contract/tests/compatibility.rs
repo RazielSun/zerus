@@ -69,7 +69,7 @@ fn advertised_queries_match_host_admission_and_grants() {
             Preview::parse(&text).unwrap();
         }
     }
-    assert_eq!(seen.len(), 9);
+    assert_eq!(seen.len(), 10);
 }
 
 fn minimum(text: &str, value: Value) -> String {

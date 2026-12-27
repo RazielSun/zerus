@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createHash } from "node:crypto";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import exampleText from "../../../extensions/examples/catalogs/kiln.json?raw";
@@ -93,7 +93,10 @@ function choose(file: File) {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-async function mount(initial: InstalledPackage[] = [], incidents?: PackageSnapshot["incidents"]) {
+let reveal: (anchor: string) => void;
+const link = (id: string) => "install-" + id + "@" + entry(id).reference.digest;
+
+async function mount(initial: InstalledPackage[] = [], incidents?: PackageSnapshot["incidents"], anchor?: string) {
   await settingsReady;
   vi.spyOn(bridge, "inTauri").mockReturnValue(true);
   let snapshot: PackageSnapshot = { packages: initial, revision: 1, ...(incidents && { incidents }) };
@@ -126,7 +129,9 @@ async function mount(initial: InstalledPackage[] = [], incidents?: PackageSnapsh
     return snapshot;
   });
   document.body.append(host);
-  dispose = render(() => createComponent(ExtensionsSection, {}), host);
+  const [destination, next] = createSignal(anchor ? { anchor } : undefined);
+  reveal = anchor => next({ anchor });
+  dispose = render(() => createComponent(ExtensionsSection, { get reveal() { return destination(); } }), host);
   await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
   return writes;
 }
@@ -195,7 +200,7 @@ it("returns from the update count to the same installed filter in one step", asy
   const item = installed("studio.inspector");
   const writes = await mount([{ ...item, manifest: { ...item.manifest, version: "0.0.1" }, digest: "ab".repeat(32) }]);
   filter("providers").click();
-  const action = host.querySelector<HTMLButtonElement>(".extension-filters .extension-update-link")!;
+  const action = host.querySelector<HTMLButtonElement>(".extension-actions .extension-update-link")!;
   expect(action.querySelector("span")?.textContent).toBe("1");
   action.click();
   expect(host.querySelector(".eu-panel")).toBeTruthy();
@@ -204,6 +209,105 @@ it("returns from the update count to the same installed filter in one step", asy
   expect(filter("providers").getAttribute("aria-pressed")).toBe("true");
   expect(host.querySelector(".adapter-row")).toBeTruthy();
   expect(host.querySelector(".eu-panel")).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it("offers catalog matches from an empty category and identifies examples separately from publishers", async () => {
+  const writes = await mount();
+  filter("providers").click();
+  type("kiln.batch-watch");
+  expect(host.querySelector(".ec-matches")?.textContent).toContain("No matches in this view.");
+  click(host, "View catalog matches (1)");
+  expect(card("kiln.batch-watch").querySelector(".ec-byline")?.textContent).toContain("Publisher kiln");
+  expect(card("kiln.batch-watch").querySelector(".ec-placements")?.textContent).toContain("Session side panel");
+  type("");
+  expect(host.querySelector(".ec-card")).toBe(card("kiln.batch-watch"));
+  expect(card("studio.groups").querySelector(".ec-byline")?.textContent).toContain("Bundled example");
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  expect(writes).toEqual([]);
+});
+
+it("opens only the linked listing on start, checks its manifest once and waits for confirmation", async () => {
+  const id = "kiln.batch-watch";
+  const writes = await mount([], undefined, link(id));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(entry(id).reference.digest));
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(1);
+  expect(card(id)).toBeTruthy();
+  expect(writes).toEqual([]);
+  reveal(link("kiln.shift-handoff"));
+  expect(dialog().textContent).toContain(entry(id).reference.digest);
+  click(dialog(), "Cancel");
+  await packages.refresh();
+  expect(dialog()).toBeNull();
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_package_preview")).toHaveLength(1);
+  click(host, "Back to Catalog");
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(bundled.length);
+  expect(writes).toEqual([]);
+});
+
+it("opens an update review despite local filters, keeps installed copies disabled and never auto-enables", async () => {
+  const id = "kiln.batch-watch", current = installed(id);
+  const writes = await mount([{ ...current, manifest: { ...current.manifest, version: "0.9.9" }, digest: "ab".repeat(32) }]);
+  filter("catalog").click();
+  type("studio.groups");
+  expect(card(id)).toBeNull();
+  reveal(link(id));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(entry(id).reference.digest));
+  expect(writes).toEqual([]);
+  click(dialog(), "Update");
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ action: "update", current: "ab".repeat(32), digest: current.digest });
+  reveal(link(id));
+  await Promise.resolve();
+  expect(dialog()).toBeNull();
+  expect(card(id).textContent).toContain("Installed, disabled");
+  expect(writes).toHaveLength(1);
+});
+
+it("refuses unknown, modified and example links without offering another package", async () => {
+  const writes = await mount();
+  const exact = link("kiln.batch-watch");
+  for (const anchor of [link("studio.groups"), exact + "x", exact.replace("kiln.batch-watch", "orbit.local"),
+    "install-kiln.batch-watch@" + "0".repeat(64), "install-"]) {
+    reveal(anchor);
+    expect(host.querySelector(".ec-linked [role=alert]")?.textContent).toContain("Update Zerus");
+    expect(host.querySelector(".ec-card")).toBeNull();
+    expect(dialog()).toBeNull();
+  }
+  expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
+  expect(writes).toEqual([]);
+});
+
+it("isolates linked reviews from a matching file and restores the local file on Back", async () => {
+  const writes = await mount();
+  more("developer").click();
+  ipc.invoke.mockResolvedValueOnce(JSON.parse(exampleText));
+  click(host, "Open example catalog");
+  await vi.waitFor(() => expect(host.querySelector(".ec-file")).toBeTruthy());
+  const id = "kiln.batch-watch";
+  expect(card(id)).toBeNull();
+  reveal(link(id));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Included with Zerus"));
+  expect(host.querySelector(".ec-file")).toBeNull();
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(1);
+  click(dialog(), "Cancel");
+  click(host, "Back to Catalog");
+  expect(host.querySelector(".ec-file")).toBeTruthy();
+  expect(writes).toEqual([]);
+});
+
+it("discards a late linked preview and blocks a mismatched native result", async () => {
+  const writes = await mount();
+  let finish!: (value: PackagePreview) => void;
+  ipc.invoke.mockReturnValueOnce(new Promise<PackagePreview>(resolve => { finish = resolve; }));
+  reveal(link("kiln.batch-watch"));
+  await vi.waitFor(() => expect(card("kiln.batch-watch").textContent).toContain("Checking…"));
+  ipc.invoke.mockResolvedValueOnce(batchWatch);
+  reveal(link("kiln.fleet-pulse"));
+  finish(batchWatch);
+  await vi.waitFor(() => expect(card("kiln.fleet-pulse").textContent).toContain("Could not verify"));
+  expect(dialog()).toBeNull();
   expect(writes).toEqual([]);
 });
 
