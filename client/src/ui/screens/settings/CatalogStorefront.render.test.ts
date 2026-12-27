@@ -44,7 +44,8 @@ async function mount(initial: InstalledPackage[] = []) {
   document.body.append(host);
   dispose = render(() => createComponent(ExtensionsSection, { get reveal() { return reveal(); } }), host);
   await vi.waitFor(() => expect(packages.snapshot()?.revision).toBe(1));
-  host.querySelector<HTMLButtonElement>('[data-filter="catalog"]')!.click();
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
+  host.querySelector<HTMLButtonElement>('[role=option][data-value="developer"]')!.click();
   return next;
 }
 
@@ -60,7 +61,7 @@ it("finds English and localized tasks across a kit and its member without loadin
   await mount();
   for (const term of ["show subagent activity", "Показывать активность субагентов"]) {
     search(term);
-    expect(host.querySelectorAll(".ec-card")).toHaveLength(2);
+    expect(host.querySelectorAll(".ec-card")).toHaveLength(3);
     expect(host.querySelector('[data-setting="catalog-studio.inspector"]')).toBeTruthy();
     expect(host.querySelector('[data-setting="catalog-studio-kit"]')).toBeTruthy();
   }
@@ -79,16 +80,16 @@ it("combines type and installation status, clears empty results and respects sid
   expect(host.querySelector(".ec-no-results")).toBeTruthy();
   expect(host.querySelector(".ec-card")).toBeNull();
   click("Clear filters");
-  expect(host.querySelectorAll(".ec-card")).toHaveLength(6);
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(extensionCatalog.length);
   move("type");
   move("type");
   expect(host.querySelectorAll(".ec-card")).toHaveLength(1);
   reveal({ anchor: "catalog-studio.groups" });
-  expect(host.querySelectorAll(".ec-card")).toHaveLength(6);
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(extensionCatalog.length - 1);
   move("type");
   search("nothing matches here");
   click("Clear filters");
-  expect(host.querySelectorAll(".ec-card")).toHaveLength(6);
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(extensionCatalog.length - 1);
   expect(ipc.invoke.mock.calls).toEqual([["extension_packages_list"]]);
 });
 
@@ -113,17 +114,17 @@ it("compares visible offers without actions, hides stale results and drops the o
   expect(comparison()?.textContent).toContain("requires API 1.2");
   expect(comparison()?.querySelectorAll('button:not([role="combobox"])')).toHaveLength(0);
   comparison()?.querySelector("button")?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-  expect(comparison()?.textContent).toContain("Activity groups");
+  expect(comparison()?.textContent).toContain("Shift Handoff");
   click("Filters");
   move("publisher", "End");
   expect(host.querySelectorAll(".ec-card")).toHaveLength(2);
-  expect(comparison()?.textContent).not.toContain("Activity groups");
+  expect(comparison()?.textContent).not.toContain("Shift Handoff");
   move("compatibility", "End");
   expect(host.querySelectorAll(".ec-card")).toHaveLength(1);
   expect(host.querySelector(".ec-card")?.getAttribute("data-incompatible-package")).toBe("orbit.next");
   expect(comparison()).toBeNull();
   click("Close catalog");
-  expect(host.querySelectorAll(".ec-card")).toHaveLength(6);
+  expect(host.querySelectorAll(".ec-card")).toHaveLength(extensionCatalog.length);
   expect(host.textContent).not.toContain("orbit.next");
   expect(ipc.invoke.mock.calls.map(([name]) => name)).toEqual(["extension_packages_list", "extension_catalog_preview"]);
 });

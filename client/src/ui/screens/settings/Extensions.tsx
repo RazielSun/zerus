@@ -9,13 +9,15 @@ import { tr, trNoop } from "../../../i18n";
 import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
 import { Group, Row, SectionHead, Select, Switch, ToggleRow } from "./ui";
 import { CatalogSearch } from "../../components/CatalogSearch";
-import { catalogFields, catalogPackageFor, extensionCatalog } from "../../../extensions/extensionCatalog";
+import { catalogFields, extensionCatalog } from "../../../extensions/extensionCatalog";
+import { reviewListing } from "../../../extensions/packageImpact";
 import { featureDetails } from "../../../extensions/featureDetails";
 import { activityDisplayNames } from "../../../extensions/inspectorSlots";
 import { capabilities, providerAdapters } from "../../../extensions/providerAdapters";
 import { inspectorLabel, metricLabel, packages, validPackageId, type PackagePreview } from "../../../extensions/packages";
 import { launcherVisible, setLauncherVisible, type LauncherId } from "../../../extensions/providerVisibility";
 import { launcherOrder, type LayoutKind } from "../../../extensions/layouts";
+import { Dropdown } from "../../lib/Dropdown";
 import { Icon } from "../../lib/icons";
 import { ExtensionOrder } from "./ExtensionOrder";
 import { ExtensionProfiles } from "./ExtensionProfiles";
@@ -168,6 +170,11 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const updating = () => filter() === "updates";
   const managing = () => !updating() && !publishing() && !sources() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
+  const [diagnosing, setDiagnosing] = createSignal(false);
+  const [developer, setDeveloper] = createSignal(false);
+  const [replaceFile, setReplaceFile] = createSignal(false);
+  const [packageTools, setPackageTools] = createSignal(false);
+  const [returnTo, setReturnTo] = createSignal<Filter>("all");
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
   // Only the most recently requested review may open after a native check.
@@ -178,6 +185,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   };
   const source = useCatalogFile(claimReview);
   const { file, expired, repository } = source;
+  createEffect(on(file, () => setReplaceFile(false)));
   const updates = usePackageUpdates(file);
   const words = createMemo(() => normalize(query()).split(" ").filter(Boolean));
   // Match a whole registration before splitting punctuation. A personal
@@ -219,9 +227,9 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       names(filters.providers), names(trNoop("Provider adapters")), ...entry.capabilities.flatMap(key =>
         [key, names(capabilities[key].label), names(capabilities[key].hint)])));
   });
-  const matchPackage = (item: PackagePreview, extra: string[] = []) => {
+  const matchPackage = (item: PackagePreview, origin: "installed" | "catalog", extra: string[] = []) => {
     const manifest = item.manifest;
-    const registered = catalogPackageFor(item);
+    const registered = reviewListing(item, origin);
     return matches(manifest.id, manifest.version, ...extra, ...manifest.requires.features, ...manifest.permissions,
       ...(registered ? catalogFields(registered) : []),
       ...manifest.contributes.flatMap(c => {
@@ -244,19 +252,31 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const local = createMemo(() => {
     const id = exactId();
     return packages.snapshot()?.packages.filter(item =>
-      id ? item.manifest.id === id : localGroup() || matchPackage(item)) ?? [];
+      id ? item.manifest.id === id : localGroup() || matchPackage(item, "installed")) ?? [];
   });
   // Discovery is separate from the inventory. No native previews on search.
   const listings = createMemo(() => file()?.packages.filter(entry =>
-    exactId() ? entry.reference.id === exactId() : matchPackage(entry.item, storefrontFields(entry))) ?? []);
+    exactId() ? entry.reference.id === exactId() : matchPackage(entry.item, "catalog", storefrontFields(entry))) ?? []);
   const unavailable = createMemo(() => file()?.unavailable?.filter(entry =>
     exactId() ? entry.id === exactId() : matches(entry.id, entry.version, entry.slot, ...storefrontFields(entry))) ?? []);
   const catalog = createMemo(() => {
     const id = exactId();
-    if (id) return extensionCatalog.filter(entry => entry.kind === "kit"
-      ? entry.references.some(ref => ref.id === id) : entry.id === id);
-    return !words().length ? extensionCatalog : extensionCatalog.filter(entry =>
-      matches(...catalogFields(entry), ...storefrontFields(entry), names(filters.catalog), names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages)));
+    const opened = file();
+    return extensionCatalog.filter(entry => {
+      // Show kits in developer tools or in an explicit kit search.
+      if (entry.kind === "kit" && !developer() && !(words().length &&
+        matches(names(entry.title), names(trNoop("Extension kit"))))) return false;
+      if (id) {
+        if (!(entry.kind === "kit" ? entry.references.some(ref => ref.id === id) : entry.id === id)) return false;
+      } else if (words().length && !matches(...catalogFields(entry), ...storefrontFields(entry), names(filters.catalog),
+        names(entry.kind === "kit" ? trNoop("Extension kit") : filters.packages))) return false;
+      // Preserve source-specific trust and withdrawal reviews. Only collapse
+      // an identical unsigned offer when the file row is actually visible.
+      return entry.kind === "kit" || !opened || !!opened.publisherKey ||
+        opened.withdrawn.some(w => w.id === entry.id && w.digest === entry.reference.digest) ||
+        !listings().some(row => !row.proof && row.reference.id === entry.id &&
+          row.reference.version === entry.reference.version && row.reference.digest === entry.reference.digest);
+    });
   });
   const disabled = (id: ExtensionId) => settingsAvailable() && !extensionConfigured(id);
   const launcherStatus = saveStatus();
@@ -271,15 +291,24 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   }));
   const showing = (kind: Filter) => filter() === "all" || filter() === kind;
   const visibleAdapters = createMemo(() => showing("providers") ? adapters() : filter() === "disabled" ? hidden() : []);
-  const showPackages = () => showing("packages") ? localGroup() || activityTools() || !!local().length :
-    filter() === "disabled" && local().some(p => !p.enabled);
+  const toolsMatch = () => words().length > 0 && (localGroup() || activityTools());
+  const showPackages = () => showing("packages") ? toolsMatch() || !!local().length || packages.failed() ||
+    (filter() === "packages" && !words().length) : filter() === "disabled" && local().some(p => !p.enabled);
   const visible = (id: ExtensionId) => features().includes(id)
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const noMatches = () => {
     const key = filter();
     return key !== "publishers" && key !== "sources" && key !== "updates" && !counts()[key];
   };
-  const reset = () => batch(() => { setFilter("all"); setQuery(""); });
+  function select(key: Filter) {
+    batch(() => {
+      setDeveloper(false);
+      setReplaceFile(false);
+      setPackageTools(false);
+      setFilter(key);
+    });
+  }
+  const reset = () => batch(() => { select("all"); setQuery(""); });
   // Match local tools without inflating the listing count or opening them.
   const searchTools = () => showing("catalog") && words().length > 0 && !exactId() && packages.supported();
   const developerMatch = createMemo(() => searchTools() && matches(names(trNoop("For developers")),
@@ -289,7 +318,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     names(trNoop("Paste catalog JSON…")), names(trNoop("Signed catalog"))));
   const catalogMatches = () => filter() === "all" && words().length > 0 && (counts().catalog > 0 || importMatch());
   function manage(id: string) {
-    batch(() => { setFilter("packages"); setQuery(id); });
+    batch(() => { select("packages"); setQuery(id); });
     queueMicrotask(() => {
       if (!tools.isConnected) return;
       const row = tools.parentElement?.querySelector<HTMLElement>(`[data-package-id="${id}"]`);
@@ -304,10 +333,20 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     claimReview();
     reset();
     setPublisherQuery("");
+    setReturnTo("all");
+    setDiagnosing(destination.anchor === "extension-diagnostics");
+    if (destination.anchor === "extension-packages" || destination.anchor === "extension-package-tools"
+      || optionIds.some(id => destination.anchor === id && extensionOptions[id].owner === "local-packages")) {
+      setFilter("packages");
+      setPackageTools(true);
+    }
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-sources") setFilter("sources");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
+    setDeveloper(destination.anchor === "catalog-versions" || destination.anchor === "catalog-import" ||
+      extensionCatalog.some(item => item.kind === "kit" && destination.anchor === "catalog-" + item.id));
+    if (destination.anchor === "catalog-import") browse("import");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
     const option = optionIds.find(id => id === destination.anchor);
@@ -316,7 +355,15 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   let tools!: HTMLDivElement;
   function browse(view: "bundled" | "file" | "import") {
     claimReview();
-    batch(() => { setQuery(""); setFilter("catalog"); });
+    batch(() => {
+      if (view !== "import" || filter() !== "catalog") setQuery("");
+      select("catalog");
+      setDeveloper(view === "import");
+      if (view === "import") {
+        source.cancelRepository();
+        setReplaceFile(!!file());
+      }
+    });
     queueMicrotask(() => {
       if (!tools.isConnected || filter() !== "catalog") return;
       const root = tools.parentElement;
@@ -326,6 +373,47 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         root?.querySelector<HTMLElement>(view === "bundled" ? ".ec-card[data-kind]" : ".ec-file");
       target?.focus();
     });
+  }
+  function auxiliary(key: "updates" | "publishers" | "sources") {
+    claimReview();
+    const current = filter();
+    if (current !== "updates" && current !== "publishers" && current !== "sources") setReturnTo(current);
+    setFilter(key);
+  }
+  const secondary = () => publishing() || sources() || updating();
+  const catalogSide = () => (secondary() ? returnTo() : filter()) === "catalog";
+  const moreOptions = () => [
+    { value: "profiles", label: tr("Profiles…") },
+    { value: "order", label: tr("Customize order") },
+    { value: "diagnostics", label: tr("Troubleshoot extensions") },
+    { value: "publishers", label: tr("Publishers") },
+    { value: "sources", label: tr("Sources") },
+    ...(packages.supported() ? [
+      { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
+      { value: "packages", label: tr("Package tools") },
+      { value: "developer", label: tr("Developer tools") },
+    ] : []),
+  ];
+  function more(key: string) {
+    if (key === "import") return browse("import");
+    if (key === "publishers" || key === "sources") return auxiliary(key);
+    claimReview();
+    if (key === "profiles") setProfiles(true);
+    if (key === "order") setLayout("launchers");
+    if (key === "diagnostics") setDiagnosing(true);
+    if (key === "developer" || key === "packages") {
+      batch(() => {
+        setQuery("");
+        select(key === "developer" ? "catalog" : "packages");
+        setDeveloper(key === "developer");
+        setPackageTools(key === "packages");
+      });
+    }
+  }
+  function back() {
+    if (secondary()) setFilter(returnTo());
+    else select(catalogSide() ? "catalog" : "all");
+    queueMicrotask(() => tools.querySelector<HTMLButtonElement>('.extension-areas [aria-pressed="true"]')?.focus());
   }
   const focusFirst = () => {
     const root = tools.parentElement;
@@ -343,17 +431,17 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <div class="extension-heading">
         <SectionHead title={trNoop("Extensions")} />
         <div class="extension-actions">
-          <button type="button" class="btn small" aria-expanded={!!layout()}
-            onClick={() => setLayout(layout() ? undefined : "launchers")}>
-            <Icon name={layout() ? "check" : "rows-3"} size={14} />
-            {layout() ? tr("Close order editor") : tr("Customize order")}
-          </button>
-          <button type="button" class="btn small" data-setting="extension-profiles" aria-haspopup="dialog"
-            onClick={() => { claimReview(); setProfiles(true); }}>
-            <Icon name="layers" size={14} />{tr("Profiles…")}
-          </button>
+          <Show when={layout()}>
+            <button type="button" class="btn small" onClick={() => setLayout(undefined)}>
+              <Icon name="check" size={14} />{tr("Close order editor")}
+            </button>
+          </Show>
+          <Dropdown class="field extension-more" actionLabel={tr("More")} aria-label={tr("More")}
+            data-setting="extension-profiles" value={null} options={moreOptions()} onChange={more} />
         </div>
-        <ExtensionDiagnostics />
+        <Show when={diagnosing() || extensionsPaused()}>
+          <ExtensionDiagnostics expanded={diagnosing()} toggle={setDiagnosing} />
+        </Show>
       </div>
       <Show when={profiles()}><ExtensionProfiles close={() => setProfiles(false)} /></Show>
       <Show when={layout()}>{kind =>
@@ -362,26 +450,13 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <div class="extension-tools" ref={tools}>
         <div class="extension-navigation">
           <div class="extension-areas" role="group" aria-label={tr("Extensions")}>
-            <button type="button" aria-pressed={managing()} data-area="manage"
-              onClick={() => { if (!managing()) setFilter("all"); }}>
+            <button type="button" aria-pressed={!catalogSide()} data-area="manage"
+              onClick={() => { if (!managing() || packageTools()) select("all"); }}>
               <Icon name="layers" size={17} />{tr("My extensions")}<span>{counts().all}</span>
             </button>
-            <button type="button" aria-pressed={filter() === "catalog"} data-filter="catalog"
-              data-setting="extension-catalog" onClick={() => setFilter("catalog")}>
+            <button type="button" aria-pressed={catalogSide()} data-filter="catalog"
+              data-setting="extension-catalog" onClick={() => select("catalog")}>
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
-            </button>
-            <button type="button" aria-pressed={updating()} data-area="updates"
-              data-setting="extension-updates" onClick={() => { if (!updating()) { claimReview(); setFilter("updates"); } }}>
-              <Icon name="download" size={17} />{tr("Updates")}
-              <Show when={updates.ready().length}>{count => <span>{count()}</span>}</Show>
-            </button>
-            <button type="button" aria-pressed={publishing()} data-area="publishers"
-              data-setting="extension-publishers" onClick={() => { claimReview(); setFilter("publishers"); }}>
-              <Icon name="users" size={17} />{tr("Publishers")}
-            </button>
-            <button type="button" aria-pressed={sources()} data-area="sources"
-              data-setting="extension-sources" onClick={() => { if (!sources()) { claimReview(); setFilter("sources"); } }}>
-              <Icon name="hard-drive" size={17} />{tr("Sources")}
             </button>
           </div>
           <Show when={!sources() && !updating()}>
@@ -392,15 +467,28 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
         </div>
         <div class="extension-filters" hidden={!managing()} role="group" aria-label={tr("Filter extensions")}>
           <For each={(Object.keys(filters) as Filter[]).filter(key => key !== "catalog")}>{key =>
-            <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => setFilter(key)}>
+            <button type="button" aria-pressed={filter() === key} data-filter={key} onClick={() => select(key)}>
               {tr(filters[key])} <span>{counts()[key]}</span>
             </button>
           }</For>
+          <button type="button" class="extension-update-link" data-setting={managing() ? "extension-updates" : undefined}
+            onClick={() => auxiliary("updates")}>
+            <Icon name="download" size={15} />{tr("Updates")}
+            <Show when={updates.ready().length}>{count => <span>{count()}</span>}</Show>
+          </button>
         </div>
+        <Show when={secondary() || developer() || packageTools()}>
+          <div class="extension-context" data-setting={secondary() ? "extension-" + filter() : packageTools() ? "extension-package-tools" : undefined}>
+            <button type="button" class="btn small" onClick={back}>
+              <Icon name="chevron-left" size={14} />{catalogSide() ? tr("Back to Catalog") : tr("Back to My extensions")}
+            </button>
+            <Show when={!secondary()}><strong>{developer() ? tr("Developer tools") : tr("Package tools")}</strong></Show>
+          </div>
+        </Show>
       </div>
       <Show when={updating()}>
         <ExtensionUpdates updates={updates} file={file()} claimReview={claimReview} manage={manage}
-          sources={() => { claimReview(); setFilter("sources"); }}
+          sources={() => auxiliary("sources")}
           repositoryFailed={error => { void source.showRepository(error); setFilter("catalog"); }}
           browse={() => browse(file() ? "file" : "bundled")} />
       </Show>
@@ -418,7 +506,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       </Show>
       {launcherStatus.error}
       <Show when={catalogMatches()}>
-        <button type="button" class="btn small ec-discover" onClick={() => setFilter("catalog")}>
+        <button type="button" class="btn small ec-discover" onClick={() => select("catalog")}>
           <Icon name="box" size={14} />
           {counts().catalog ? tr("View catalog matches (%1)", counts().catalog) : tr("Import in Catalog")}
           <Icon name="arrow-right" size={14} />
@@ -427,13 +515,15 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={filter() === "all" && developerMatch()}><PackageCompatibility /></Show>
       <Show when={filter() === "catalog"}>
         <ExtensionCatalog clearSearch={() => setQuery("")} resetKey={props.reveal} entries={catalog()} manage={manage} claimReview={claimReview}
-          showDeveloper={!words().length || developerMatch()} source={source} listings={listings()} unavailable={unavailable()} />
+          advanced={developer()} showImport={(developer() || importMatch()) && (!file() || replaceFile())}
+          showDeveloper={(developer() && !words().length) || developerMatch()}
+          source={source} listings={listings()} unavailable={unavailable()} />
       </Show>
       <Show when={visibleAdapters().length}>
         <ProviderAdapters entries={visibleAdapters()} selected={expanded()} select={setExpanded}
           disabled={launcherStatus.disabled()} onChange={(id, on) => launcherStatus.save(() => setLauncherVisible(id, on))} />
       </Show>
-      <LocalPackages visible={showPackages()} matches={p => local().includes(p) && (filter() !== "disabled" || !p.enabled)}>
+      <LocalPackages visible={showPackages()} tools={packageTools() || toolsMatch()} browse={() => browse("bundled")} matches={p => local().includes(p) && (filter() !== "disabled" || !p.enabled)}>
         <Options owner="local-packages" />
       </LocalPackages>
       <For each={sections}>{section => {

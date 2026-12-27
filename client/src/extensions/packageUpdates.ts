@@ -1,5 +1,6 @@
 import { blockedCopy, safetyBlock } from "./incidentDecisions";
 import { catalogBlockReason, withdrawalMatches, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "./catalogFile";
+import { officialCatalog } from "./officialCatalog";
 import { extensionCatalog, type CatalogPackage } from "./extensionCatalog";
 import type { InstalledPackage, PackageSnapshot } from "./packages";
 import { comparePackage } from "./profilePackages";
@@ -40,7 +41,7 @@ export function packageUpdates(snapshot: PackageSnapshot | undefined, file?: Cat
   const result: Update[] = [];
   const byId = new Map(snapshot.packages.map(p => [p.manifest.id, p]));
   const warned = (p: InstalledPackage) => !!blockedCopy(snapshot.incidents, p) || !!p.advisories?.some(n => n.digest === p.digest) ||
-    !!file?.withdrawn.some(w => withdrawalMatches(w, p));
+    officialCatalog.notices.some(w => withdrawalMatches(w, p)) || !!file?.withdrawn.some(w => withdrawalMatches(w, p));
   function offer(entry: Listing, source?: CatalogFile) {
     const current = byId.get(entry.reference.id);
     if (!current) return;

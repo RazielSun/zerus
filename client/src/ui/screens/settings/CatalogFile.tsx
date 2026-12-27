@@ -9,6 +9,7 @@ import type { ManagedConfig } from "../../../extensions/managedSource";
 import { packages, validPublisherKey, type PackagePreview, type CatalogProof } from "../../../extensions/packages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { tr } from "../../../i18n";
+import { officialCatalog } from "../../../extensions/officialCatalog";
 import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
 import { TextArea, TextInput } from "../../lib/TextField";
@@ -25,16 +26,21 @@ function savedNotice(item: PackagePreview) {
 export function useWithdrawalCheck() {
   const entries = useContext(CatalogWithdrawals);
   return (item: PackagePreview, key?: string, sequence?: number) =>
-    !!savedNotice(item) || !!entries?.()?.some(ref => withdrawalMatches(ref, item, key, sequence));
+    !!savedNotice(item) || officialCatalog.notices.some(w => withdrawalMatches(w, item, key, sequence)) || !!entries?.()?.some(ref => withdrawalMatches(ref, item, key, sequence));
 }
 
 export function WithdrawalNote(props: { item: PackagePreview; rollback?: boolean; publisherKey?: string; publisherSequence?: number }) {
   const entries = useContext(CatalogWithdrawals);
   return <Show when={savedNotice(props.item)} fallback={
-    <Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey, props.publisherSequence))}>
+    <Show when={officialCatalog.notices.some(w => withdrawalMatches(w, props.item, props.publisherKey, props.publisherSequence))}
+      fallback={<Show when={entries?.()?.some(ref => withdrawalMatches(ref, props.item, props.publisherKey, props.publisherSequence))}>
       <span class="ec-warning">{props.rollback
         ? tr("The open catalog marks rollback copy %1 as withdrawn.", props.item.manifest.version)
         : tr("The open catalog marks version %1 as withdrawn.", props.item.manifest.version)}</span>
+    </Show>}>
+      <span class="ec-warning">{props.rollback
+        ? tr("The Zerus catalog withdrew rollback copy %1.", props.item.manifest.version)
+        : tr("The Zerus catalog withdrew version %1.", props.item.manifest.version)}</span>
     </Show>
   }>{notice => <span class="ec-warning">{props.rollback
     ? tr("The publisher withdrew rollback copy %1 in edition %2.", props.item.manifest.version, notice().sequence)

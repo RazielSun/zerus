@@ -1,4 +1,5 @@
 import { tr, trNoop } from "../i18n";
+import { officialCatalog } from "./officialCatalog";
 import activity from "./examples/activity.json";
 import groups from "./examples/activity-groups.json";
 import background from "./examples/background.json";
@@ -10,7 +11,10 @@ import { packages, type PackageManifest, type PackagePreview } from "./packages"
 import { matchesPackage, packageReference, type ProfilePackage } from "./profilePackages";
 
 type Listing = { id: string; title: string; description: string };
-export type CatalogPackage = Listing & { kind: "package"; reference: ProfilePackage; manifest: PackageManifest };
+export type CatalogPackage = Listing & {
+  kind: "package"; reference: ProfilePackage; manifest: PackageManifest;
+  official?: { namespace: string; license: string; support: string; dataUse: string };
+};
 export type CatalogKit = Listing & { kind: "kit"; references: readonly ProfilePackage[]; text: string };
 export type CatalogEntry = CatalogPackage | CatalogKit;
 
@@ -21,7 +25,7 @@ function bundled(manifest: PackageManifest, digest: string, title: string, descr
 
 // These are the canonical digests published by the native contract tests.
 // Listing and searching the shipped examples needs no package store access.
-const examples = [
+const offers = [
   bundled(fleet as PackageManifest, "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
     trNoop("Fleet review"), trNoop("Count sessions that need attention or lack current data in Overview.")),
   bundled(background as PackageManifest, "aac578756b6af8d72e9d99bc7a5bdfd8aa2ae826bedb2b6a2eebdb10087a93fe",
@@ -32,6 +36,7 @@ const examples = [
     trNoop("Activity breakdown"), trNoop("Count prompts, replies, tool events and other events in loaded Activity.")),
   bundled(groups as PackageManifest, "ec4d78f6d39bcdbc9fbbd20be7d3e89bb75ced6e4bb61e90b5c0bb4e5f02fef6",
     trNoop("Activity groups"), trNoop("Compare messages, tool events and errors in loaded Activity.")),
+  ...officialCatalog.packages,
 ];
 
 export const extensionCatalog: readonly CatalogEntry[] = Object.freeze([
@@ -40,13 +45,13 @@ export const extensionCatalog: readonly CatalogEntry[] = Object.freeze([
     title: trNoop("Studio kit"),
     description: trNoop("Combine the Studio profile with Activity groups, plan progress and subagent activity."),
   },
-  ...examples,
+  ...offers,
 ]);
 
 // A local edit can keep the shipped ID. Only an exact match may borrow
 // the catalog title and description in installed cards and search results.
 export function catalogPackageFor(item: PackagePreview): CatalogPackage | undefined {
-  return examples.find(entry => matchesPackage(entry.reference, item));
+  return offers.find(entry => matchesPackage(entry.reference, item));
 }
 
 // A profile can claim any ID and fingerprint. Only a native-verified kit
@@ -54,17 +59,24 @@ export function catalogPackageFor(item: PackagePreview): CatalogPackage | undefi
 export function catalogPackageTitle(item?: PackagePreview, claim?: ProfilePackage): string | undefined {
   if (!item || (claim && !matchesPackage(claim, item))) return;
   const entry = catalogPackageFor(item);
-  return entry && tr(entry.title);
+  return entry && catalogText(entry, "title");
+}
+
+// Publisher-supplied text is already localized. Never treat a listing as
+// a host translation key, even when it happens to match a button label.
+export function catalogText(entry: CatalogEntry, field: "title" | "description"): string {
+  return entry.kind === "package" && entry.official ? entry[field] : tr(entry[field]);
 }
 
 const labels = (entry: CatalogEntry) =>
-  [entry.id, entry.title, tr(entry.title), entry.description, tr(entry.description)];
+  [entry.id, entry.title, catalogText(entry, "title"), entry.description, catalogText(entry, "description")];
 
 export function catalogFields(entry: CatalogEntry): string[] {
   const fields = labels(entry);
-  const members = entry.kind === "package" ? [entry] : examples.filter(p => entry.references.some(ref => ref.id === p.id));
+  const members = entry.kind === "package" ? [entry] : offers.filter(p => entry.references.some(ref => ref.id === p.id));
   for (const member of members) {
     if (member !== entry) fields.push(...labels(member));
+    if (member.official) fields.push(member.official.namespace, member.official.license, member.official.dataUse);
     const { manifest } = member;
     fields.push(manifest.version, ...manifest.permissions, ...manifest.requires.features);
     for (const c of manifest.contributes) {
@@ -78,7 +90,7 @@ export function catalogFields(entry: CatalogEntry): string[] {
 }
 
 export async function verifyCatalogPackage(entry: CatalogPackage): Promise<{ text: string; item: PackagePreview }> {
-  if (!examples.includes(entry)) throw new Error("Unknown catalog package");
+  if (!offers.includes(entry)) throw new Error("Unknown catalog package");
   const text = JSON.stringify(entry.manifest);
   const item = await packages.preview(text);
   if (!matchesPackage(entry.reference, item)) throw new Error("Catalog package mismatch");

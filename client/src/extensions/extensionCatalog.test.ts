@@ -27,6 +27,7 @@ it("lists the kit first and searches offline without a package subscription, pre
   const { extensionCatalog, catalogFields } = await import("./extensionCatalog");
   expect(extensionCatalog.map(e => e.id)).toEqual([
     "studio-kit", "studio.fleet-review", "studio.background", "studio.inspector", "studio.activity", "studio.groups",
+    "kiln.batch-watch", "kiln.fleet-pulse", "kiln.shift-handoff",
   ]);
   expect(extensionCatalog[0].kind).toBe("kit");
   expect(extensionCatalog.slice(1).every(entry => entry.kind === "package")).toBe(true);
@@ -42,9 +43,12 @@ it("indexes both languages and the member contributions without mixing in unrela
   const kitFields = catalogFields(kit);
   for (const entry of extensionCatalog) {
     const fields = catalogFields(entry);
-    expect(fields).toEqual(expect.arrayContaining([
-      entry.title, localized(entry.title), entry.description, localized(entry.description),
-    ]));
+    expect(fields).toEqual(expect.arrayContaining([entry.title, entry.description]));
+    if (entry.kind === "package" && entry.official) {
+      expect(fields).not.toContain(localized(entry.title));
+    } else {
+      expect(fields).toEqual(expect.arrayContaining([localized(entry.title), localized(entry.description)]));
+    }
     if (entry.kind === "kit") continue;
     const { manifest } = entry;
     expect(fields).toEqual(expect.arrayContaining([
@@ -57,7 +61,7 @@ it("indexes both languages and the member contributions without mixing in unrela
   expect(kitFields).not.toContain("overview.offline/1");
 });
 
-it("pins the content of all five shipped manifests and previews only the selected entry", async () => {
+it("pins the content of all shipped manifests and previews only the selected entry", async () => {
   const { extensionCatalog, verifyCatalogPackage } = await import("./extensionCatalog");
   const invoke = vi.fn(async (command: string, args: { text: string }) => {
     expect(command).toBe("extension_package_preview");

@@ -5,13 +5,13 @@ machine connection settings local. `AGENTS.md` describes the Beads workflow.
 
 ## Extension submissions
 
-Start with the [author guide](docs/extension-author.md). Open a PR using the
-[extension template](docs/PULL_REQUEST_TEMPLATE/extension.md) by adding
-`?template=extension.md` to the PR creation URL or copying the template.
-For a repository listing, [register the namespace](catalog/PUBLISHERS.md)
-first. Include the manifests, [listing cards](catalog/LISTINGS.md) and
-the two reproducible files for each [release](catalog/README.md).
-Keep changes to validation, CI and signing infrastructure in separate reviews.
+Start with the [author guide](docs/extension-author.md). Submit publisher
+registrations, packages and updates to [Zerus Extensions](https://github.com/ufna/zerus-extensions).
+Register the namespace first and use the [catalog review process](https://github.com/ufna/zerus-extensions/blob/main/catalog/README.md#review-a-submission).
+The app repository accepts [reviewed snapshots](catalog/OFFICIAL.md) and
+API proposals. Use the [extension template](docs/PULL_REQUEST_TEMPLATE/extension.md)
+to explain any missing API. Keep changes to validation, CI and signing
+infrastructure in separate reviews.
 
 The triaging maintainer records the reviewer and next action on the PR,
 uses `extensions` and applies the [existing queue rules](#pull-request-queue).
@@ -20,7 +20,7 @@ Reply with the corrected commit and a fresh diff. The reviewer removes the
 hold on resumption, rechecks the exact revision against current main and
 records the decision. Verify the publisher separately, compare the grants,
 review changes to old files and reproduce each release using trusted tools.
-Run the [protected-base and independent review checks](catalog/README.md#review-a-submission)
+Run the [independent review checks](https://github.com/ufna/zerus-extensions/blob/main/catalog/README.md#review-a-submission)
 before merging, including after any correction or appeal.
 External workflow approval remains a separate maintainer action. Acceptance
 records a reviewed snapshot only. It grants no publisher key, automatic

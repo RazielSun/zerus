@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { catalogBlockReason, type CatalogFile, type CatalogFileEntry, type UnavailablePackage } from "../../../extensions/catalogFile";
 import { acceptsOffer, allOffers, offerState } from "../../../extensions/catalogStorefront";
-import type { CatalogEntry, CatalogKit, CatalogPackage } from "../../../extensions/extensionCatalog";
+import { catalogText, type CatalogEntry, type CatalogKit, type CatalogPackage } from "../../../extensions/extensionCatalog";
 import { readExtensionKit, type ExtensionKit } from "../../../extensions/extensionKits";
 import { MAX_INSTALLED_PACKAGES, packages } from "../../../extensions/packages";
 import { comparePackage, type ProfilePackage } from "../../../extensions/profilePackages";
@@ -15,6 +15,7 @@ import {
 import { CatalogStorefront } from "./CatalogStorefront";
 import { capacityHint, CatalogPackageAction, PackageImport } from "./ExtensionPackages";
 import { PackageCompatibility, mismatchLabel } from "./PackageCompatibility";
+import { ListingDetails } from "./PackageImpact";
 import { ExtensionProfiles } from "./ExtensionProfiles";
 import { permissionLabel, statusLabel } from "./ProfilePackages";
 import "../../styles/extension-catalog.css";
@@ -38,9 +39,12 @@ function icon(manifest: CatalogPackage["manifest"]) {
   }
 }
 
-function Permissions(props: { references: readonly ProfilePackage[] }) {
+function Permissions(props: { references: readonly ProfilePackage[]; official?: CatalogPackage["official"] }) {
   return <details class="ec-details">
     <summary>{tr("Details")}</summary>
+    <Show when={props.official}>{metadata =>
+      <div class="ec-listing"><dl><ListingDetails metadata={metadata()} /></dl></div>
+    }</Show>
     <For each={props.references}>{ref =>
       <div>
         <strong><bdi dir="ltr">{ref.id}</bdi> <span class="tabular">{ref.version}</span></strong>
@@ -103,14 +107,14 @@ function KitCard(props: { entry: CatalogKit; claimReview: ClaimReview }) {
     <StudioArt />
     <header>
       <span class="ec-mark"><Icon name="layers" size={20} /></span>
-      <h4>{tr(entry.title)}</h4>
+      <h4>{catalogText(entry, "title")}</h4>
       <Show when={packages.snapshot()}>
         <span class="ec-state" classList={{ "ec-on": ready() === entry.references.length }} role="status">
           {tr("%1 of %2 ready", ready(), entry.references.length)}
         </span>
       </Show>
     </header>
-    <p>{tr(entry.description)}</p>
+    <p>{catalogText(entry, "description")}</p>
     <Show when={offerState(entry, packages.snapshot()).overLimitTotal}>{total =>
       <p class="ec-warning">{tr("Installing all packages in this kit would bring the total to %1. The limit on this computer is %2.",
         total(), MAX_INSTALLED_PACKAGES)}</p>
@@ -172,14 +176,14 @@ function PackageCard(props: {
   return <>
     <header>
       <span class="ec-mark" data-icon={glyph}><Icon name={glyph} size={20} /></span>
-      <h4>{bundled ? tr(entry.title) : <bdi dir="ltr">{id}</bdi>}</h4>
+      <h4>{bundled ? catalogText(entry, "title") : <bdi dir="ltr">{id}</bdi>}</h4>
       <Show when={packages.snapshot() && (comparison().status !== "missing" || conflict())}>
         <span class="ec-state" data-status={conflict() ? "different" : comparison().status}
           classList={{ "ec-on": !conflict() && comparison().status === "ready" }} role="status">{label()}</span>
       </Show>
     </header>
     <Show when={!bundled}><span class="chip tabular">{entry.reference.version}</span></Show>
-    <p>{bundled ? tr(entry.description) : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
+    <p>{bundled ? catalogText(entry, "description") : entry.reference.permissions.map(permissionLabel).join(", ")}</p>
     <Show when={conflict()}><p class="ec-warning">{warning()}</p></Show>
     <Show when={!conflict() && comparison().status === "missing" && packages.snapshot()?.packages.length === MAX_INSTALLED_PACKAGES}>
       <p class="ec-warning">{capacityHint()}</p>
@@ -192,12 +196,13 @@ function PackageCard(props: {
         </Show>
       </footer>
     </Show>
-    <Permissions references={[entry.reference]} />
+    <Permissions references={[entry.reference]} official={bundled ? entry.official : undefined} />
   </>;
 }
 
 export function ExtensionCatalog(props: {
   clearSearch(): void; resetKey?: { anchor?: string };
+  advanced: boolean; showImport: boolean;
   entries: readonly CatalogEntry[]; showDeveloper: boolean; manage(id: string): void; claimReview: ClaimReview;
   source: ReturnType<typeof useCatalogFile>; listings: readonly CatalogFileEntry[]; unavailable: readonly UnavailablePackage[];
 }) {
@@ -214,7 +219,7 @@ export function ExtensionCatalog(props: {
   const total = () => props.entries.length + props.listings.length + props.unavailable.length;
   // The global empty-state action clears the search text. Do not retain
   // hidden facets after all search hits (including files) have vanished.
-  createEffect(on([source.file, () => props.resetKey], () => setFilters(allOffers)));
+  createEffect(on([source.file, () => props.resetKey, () => props.advanced], () => setFilters(allOffers)));
   createEffect(() => { if (!total()) setFilters(allOffers); });
 
   let catalog!: HTMLElement;
@@ -236,30 +241,27 @@ export function ExtensionCatalog(props: {
     </Show>
     <Show when={source.managedFailure()}>{failure => <p role="alert">{failure()}</p>}</Show>
     <Show when={total()}>
-      <CatalogStorefront file={source.file()} filters={filters()} set={setFilters}
+      <CatalogStorefront file={source.file()} filters={filters()} set={setFilters} advanced={props.advanced}
         clearSearch={props.clearSearch} offers={filtered().offers} total={total()} />
     </Show>
+    <Show when={packages.supported() && props.showImport && !source.repository()}>
+      <details class="ec-import" data-setting="catalog-import">
+        <summary><Icon name="plus" size={16} />{tr("Import…")}<Icon name="chevron-down" size={14} /></summary>
+        <div class="ec-import-body">
+          <strong>{tr("Package, profile or kit")}</strong>
+          <p>{tr("Open a package, profile or kit from another computer. Review its contents before making changes.")}</p>
+          <footer>
+            <PackageImport label={tr("Import package…")} before={props.claimReview} installed={props.manage} />
+            <button type="button" class="btn small" disabled={!settingsAvailable()}
+              onClick={() => { props.claimReview(); setImporting(true); }}>{tr("Import profile or kit…")}</button>
+          </footer>
+          <Show when={importing()}><ExtensionProfiles initial="import" close={() => setImporting(false)} /></Show>
+          <CatalogFilePicker open={showFile} claimReview={props.claimReview} testRepository={() => source.showRepository()} />
+        </div>
+      </details>
+    </Show>
     <Show when={source.file()} keyed fallback={
-      <Show when={source.repository()} fallback={
-        <Show when={packages.supported()}>
-          <details class="ec-import">
-            <summary><Icon name="plus" size={16} />{tr("Import…")}<Icon name="chevron-down" size={14} /></summary>
-            <div class="ec-import-body">
-              <strong>{tr("Package, profile or kit")}</strong>
-              <p>{tr("Open a package, profile or kit from another computer. Review its contents before making changes.")}</p>
-              <footer>
-                <PackageImport label={tr("Import package…")} before={props.claimReview} installed={props.manage} />
-                <button type="button" class="btn small" disabled={!settingsAvailable()}
-                  onClick={() => { props.claimReview(); setImporting(true); }}>{tr("Import profile or kit…")}</button>
-              </footer>
-              <Show when={importing()}><ExtensionProfiles initial="import" close={() => setImporting(false)} /></Show>
-              <CatalogFilePicker open={showFile} claimReview={props.claimReview} testRepository={() => source.showRepository()} />
-            </div>
-          </details>
-        </Show>
-      }>
-        <RepositoryPanel source={source} />
-      </Show>
+      <Show when={source.repository()}><RepositoryPanel source={source} /></Show>
     }>{file =>
       <section class="ec-file" tabindex="-1" aria-label={catalogTitle(file)}>
         <header class="ec-contents">
@@ -323,7 +325,8 @@ export function ExtensionCatalog(props: {
         <Show when={filtered().listings.length}>
           <div class="ec-grid">
             <For each={filtered().listings}>{entry =>
-              <article class="ec-card" tabindex="-1" aria-label={entry.reference.id} data-file-package={entry.reference.id}>
+              <article class="ec-card" tabindex="-1" aria-label={entry.reference.id} data-file-package={entry.reference.id}
+                data-setting={props.entries.some(e => e.id === entry.reference.id) ? undefined : "catalog-" + entry.reference.id}>
                 <PackageCard entry={entry} catalog={file} manage={props.manage} claimReview={props.claimReview} repositoryFailed={source.showRepository} />
               </article>
             }</For>
@@ -331,15 +334,14 @@ export function ExtensionCatalog(props: {
         </Show>
       </section>
     }</Show>
-    <Show when={filtered().entries.length}>
+    <Show when={filtered().entries.length && source.file()}>
       <div class="ec-intro">
         <h3>{tr("Available offline")}</h3>
-        <p>{tr("These examples come with Zerus and work offline. Review permissions before installing. New packages start disabled.")}</p>
       </div>
     </Show>
     <div class="ec-grid">
       <For each={filtered().entries}>{entry =>
-        <article class="ec-card" tabindex="-1" aria-label={tr(entry.title)} data-kind={entry.kind} data-setting={"catalog-" + entry.id}>
+        <article class="ec-card" tabindex="-1" aria-label={catalogText(entry, "title")} data-kind={entry.kind} data-setting={"catalog-" + entry.id}>
           {entry.kind === "kit" ? <KitCard entry={entry} claimReview={props.claimReview} />
             : <PackageCard entry={entry} manage={props.manage} claimReview={props.claimReview} />}
         </article>

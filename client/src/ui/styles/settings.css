@@ -257,6 +257,8 @@
   .extension-heading, .extension-actions, .extension-order-caption { display: flex; align-items: center; justify-content: space-between;
     flex-wrap: wrap; gap: 8px; }
   .extension-heading .extension-actions { margin-inline-start: auto; }
+  .extension-heading .extension-more { width: auto; min-width: 0; height: 32px; font-size: var(--fs-sm); }
+  .extension-context { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: var(--fs-sm); }
   .extension-heading .extension-diagnostics:is([data-open="true"], [data-paused="true"]) { flex: 1 1 100%; }
   .extension-order { container-type: inline-size; padding-block: 12px; }
   .extension-order .set-group-hint { padding-block: 9px; }
@@ -299,21 +301,24 @@
   .extension-tools .extension-filters[hidden] { display: none; }
   .extension-tools .extension-filters button { min-height: 32px; color: var(--z-color-text-2); border-radius: 18px; }
   .extension-tools .extension-filters [aria-pressed=true] { color: var(--z-color-accent); }
-  @container (width < 1080px) {
+  .extension-tools .extension-filters .extension-update-link {
+    margin-inline-start: auto; font-weight: 500; color: var(--z-color-accent);
+  }
+  .extension-update-link span { background: var(--z-color-segment-on); border-radius: 12px; padding: 2px 7px; }
+  @container (width < 690px) {
     .extension-navigation { flex-direction: column; align-items: stretch; border: 0; }
     .extension-areas { border-bottom: 1px solid var(--z-color-border); gap: 10px; }
     .extension-areas button { flex: 1 1 auto; }
     .extension-tools .catalog-search { width: 100%; }
   }
-  @container (width < 745px) {
+  @container (width < 440px) {
     .extension-areas button { gap: 4px; font-size: var(--fs-sm); }
     .extension-areas button svg { display: none; }
     .extension-areas { gap: 5px; }
   }
-  @container (width < 580px) {
+  @container (width < 350px) {
     .extension-areas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; }
-    .extension-areas button:first-child { grid-column: 1 / -1; }
-    .extension-areas button:not([data-area="updates"]) span { display: none; }
+    .extension-areas button span { display: none; }
     .extension-areas button { min-width: 0; min-height: 36px; overflow-wrap: anywhere; }
   }
   .extension-filters { display: flex; flex-wrap: wrap; gap: 5px; }

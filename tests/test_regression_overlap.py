@@ -27,7 +27,7 @@ REGRESSION_PREFIX = 'Main regression tests / '
 FULL_CHECKS = yaml.load((ROOT / '.github/workflows/checks.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
 OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encrypted-runtime',
                   'windows-desktop', 'windows-host', 'cli-parallel'}
-CATALOG_PREFLIGHT = 'Check extension proposals against the base registry'
+CATALOG_PREFLIGHT = 'Check extension data against the reviewed catalog'
 
 
 def run(workflow='ci-regression.yml', **changes):
@@ -142,7 +142,10 @@ class OverlapTests(unittest.TestCase):
     def test_catalog_preflight_is_pr_only_and_can_be_skipped_on_main(self):
         preflight, = [s for s in FULL_CHECKS['quick']['steps'] if s.get('name') == CATALOG_PREFLIGHT]
         self.assertEqual(preflight['if'], "github.event_name == 'pull_request'")
-        self.assertIn('catalog/review.py --head "$PROPOSAL"', preflight['run'])
+        self.assertIn('scripts/extensions/sync.py "$sandbox/catalog" --revision "$revision"', preflight['run'])
+        self.assertIn('merge-base --is-ancestor "$revision" origin/main', preflight['run'])
+        self.assertIn('cd "$sandbox/base"', preflight['run'])
+        self.assertIn('--app "$GITHUB_WORKSPACE" --check', preflight['run'])
         jobs = [pin(), *suite()]
         quick = next(j for j in jobs if '/ Quick checks' in j['name'])
         quick['steps'].append(step(CATALOG_PREFLIGHT, 'skipped'))

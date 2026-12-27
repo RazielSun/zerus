@@ -92,15 +92,9 @@ impl Bulletin {
             let scope = (&row.id, &row.version, row.case);
             match (row.action.as_str(), row.reason.as_str()) {
                 ("block", "privacy" | "integrity" | "safety")
-                    if active.insert(&row.digest, scope).is_none() =>
-                {
-                    ()
-                }
+                    if active.insert(&row.digest, scope).is_none() => {}
                 ("clear", "false-alarm" | "resolved")
-                    if active.remove(&row.digest) == Some(scope) =>
-                {
-                    ()
-                }
+                    if active.remove(&row.digest) == Some(scope) => {}
                 _ => return Err(Error::Invalid),
             }
         }

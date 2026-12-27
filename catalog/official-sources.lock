@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "catalogVersion": "1.0.0",
+      "listingSha256": {
+        "kiln.batch-watch": "bf91cfc2ee2fc6c31048af171c62fe46430c235cbd1f83161d7ca8826f3fd184",
+        "kiln.fleet-pulse": "189e8ae2db36f672b148ee6191d567555a0b5911332765434a1966b1a835269a",
+        "kiln.shift-handoff": "8bf9bc75d1721f689da1efae3ff9443a340462bca42d0dc4414135a103121536"
+      },
+      "namespace": "kiln",
+      "reviewSha256": "4e39c13309e8cc31467a43d45f7868824c370a5e4d570ff495b0619348854a3f"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { sessionFileExternal } from "../../../bridge";
-import { matchesExample, type PackageOrigin, type packageImpact } from "../../../extensions/packageImpact";
+import type { CatalogPackage } from "../../../extensions/extensionCatalog";
+import { matchesExample, reviewListing, type PackageOrigin, type packageImpact } from "../../../extensions/packageImpact";
 import { inspectorLabel, metricLabel, type PackageContribution, type PackagePreview } from "../../../extensions/packages";
 import { tr } from "../../../i18n";
 import { Icon } from "../../lib/icons";
@@ -31,8 +32,19 @@ function label(part: PackageContribution) {
   }
 }
 
-export function PackageSource(props: { item: PackagePreview; origin: PackageOrigin }) {
+// Listing fields are text. A publisher cannot add links or trigger an opener.
+export function ListingDetails(props: { metadata: NonNullable<CatalogPackage["official"]> }) {
+  return <>
+    <div><dt>{tr("Publisher")}</dt><dd><bdi dir="ltr">{props.metadata.namespace}</bdi></dd></div>
+    <div><dt>{tr("License")}</dt><dd><bdi dir="ltr">{props.metadata.license}</bdi></dd></div>
+    <div><dt>{tr("Support")}</dt><dd><bdi dir="ltr">{props.metadata.support}</bdi></dd></div>
+    <div><dt>{tr("Data use")}</dt><dd><bdi>{props.metadata.dataUse}</bdi></dd></div>
+  </>;
+}
+
+export function PackageSource(props: { item: PackagePreview; origin: PackageOrigin; publisherKey?: string }) {
   const example = createMemo(() => matchesExample(props.item, props.origin));
+  const listing = createMemo(() => reviewListing(props.item, props.origin, props.publisherKey)?.official);
   const [failed, setFailed] = createSignal(false);
   async function support() {
     setFailed(false);
@@ -42,24 +54,32 @@ export function PackageSource(props: { item: PackagePreview; origin: PackageOrig
   return <section class="pkg-origin">
     <dl>
       <div><dt>{tr("Source")}</dt><dd>{origins[props.origin]()}</dd></div>
-      <Show when={example()} fallback={
+      <Switch fallback={
         <div><dt>{tr("Author and license")}</dt><dd>{tr("Unverified")}</dd></div>
       }>
-        <div><dt>{tr("Example copyright")}</dt><dd>{tr("Zerus contributors")}</dd></div>
-        <div><dt>{tr("License")}</dt><dd>MIT</dd></div>
-      </Show>
+        <Match when={listing()}>{metadata => <ListingDetails metadata={metadata()} />}</Match>
+        <Match when={example()}>
+          <div><dt>{tr("Example copyright")}</dt><dd>{tr("Zerus contributors")}</dd></div>
+          <div><dt>{tr("License")}</dt><dd>MIT</dd></div>
+        </Match>
+      </Switch>
     </dl>
-    <Show when={example()} fallback={
+    <Switch fallback={
       <p>{props.origin === "https" ? tr("Contact your repository operator for support.") :
         tr("Ask the sender for license terms and a support contact.")}</p>
     }>
-      <a class="pkg-support" href={supportUrl} draggable={false}
-        onAuxClick={event => event.preventDefault()} onDragStart={event => event.preventDefault()}
-        onClick={event => { event.preventDefault(); void support(); }}>
-        {tr("Example support on GitHub")}<Icon name="external-link" size={13} />
-      </a>
-      <Show when={failed()}><span role="alert">{tr("Could not open GitHub.")}</span></Show>
-    </Show>
+      <Match when={listing()}>
+        <Show when={props.origin !== "bundled"}><p>{tr("Matches the version in the Zerus catalog.")}</p></Show>
+      </Match>
+      <Match when={example()}>
+        <a class="pkg-support" href={supportUrl} draggable={false}
+          onAuxClick={event => event.preventDefault()} onDragStart={event => event.preventDefault()}
+          onClick={event => { event.preventDefault(); void support(); }}>
+          {tr("Example support on GitHub")}<Icon name="external-link" size={13} />
+        </a>
+        <Show when={failed()}><span role="alert">{tr("Could not open GitHub.")}</span></Show>
+      </Match>
+    </Switch>
   </section>;
 }
 

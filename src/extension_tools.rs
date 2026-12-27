@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+mod author_sdk;
 mod delivery;
 mod desktop;
 mod fleet;
@@ -22,6 +23,11 @@ mod input;
 mod schema;
 
 const HELP: &str = "hgs guide extension                                  author workflow for agents
+hgs extension create ID [starter]                    write a starter (overview, background, inspector)
+hgs extension dev FILE                               preview synthetic results locally
+hgs extension validate FILE                          check APIs, grants and package digest
+hgs extension submit FILE [--previous FILE]          prepare a local catalog proposal on stdout
+hgs guide extension-submit                           register a publisher and submit a catalog PR
 hgs extension describe                               machine-readable author API and drafts
 hgs extension compose DRAFT                          derive a complete manifest from queries
 hgs extension draft FILE                             edit a validated manifest as a draft
@@ -114,6 +120,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let output = match args.as_slice() {
         [] => HELP.to_owned(),
         [flag] if flag == "-h" || flag == "--help" || flag == "help" => HELP.to_owned(),
+        [cmd, ..] if matches!(cmd.to_str(), Some("create" | "dev" | "validate" | "submit")) => {
+            return author_sdk::run(&args);
+        }
         [cmd, flag]
             if matches!(
                 cmd.to_str(),

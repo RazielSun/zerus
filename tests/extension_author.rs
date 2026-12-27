@@ -27,11 +27,120 @@ fn run(root: &Path, args: &[&str], code: i32) -> Value {
         .unwrap();
     assert_eq!(output.status.code(), Some(code), "{args:?} {output:?}");
     let bytes = if matches!(code, 1 | 2) {
+        assert!(output.stdout.is_empty(), "{args:?}");
         &output.stderr
     } else {
         &output.stdout
     };
     serde_json::from_slice(bytes).unwrap()
+}
+
+#[test]
+fn sdk_discovers_creates_previews_and_prepares_an_offline_catalog_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let api = run(dir, &["describe"], 0);
+    let sdk = &api["sdk"];
+    assert_eq!(sdk["apiVersion"], 1);
+    assert_eq!(sdk["offline"], true);
+    assert_eq!(sdk["writesFiles"], false);
+    assert_eq!(sdk["defaultStarter"], "overview");
+    assert_eq!(api["submission"]["repository"], "ufna/zerus-extensions");
+    assert_eq!(api["submission"]["prepare"][2], "tools/submit.py");
+    let id = "ember.team.watch";
+    for starter in sdk["starters"].as_array().unwrap() {
+        let starter = starter.as_str().unwrap();
+        assert_eq!(
+            run(dir, &["create", id, starter], 0),
+            run(dir, &["init", id, starter], 0)
+        );
+    }
+    let first = run(dir, &["create", id], 0);
+    assert_eq!(first, run(dir, &["init", id, "overview"], 0));
+    fs::write(dir.join("first"), first.to_string()).unwrap();
+    let preview = run(dir, &["dev", "first"], 0);
+    assert_eq!(preview, run(dir, &["preview", "first"], 0));
+    assert_eq!(preview["synthetic"], true);
+    let review = run(dir, &["validate", "first"], 0);
+    assert_eq!(review, run(dir, &["review", "first"], 0));
+    let first_proposal = run(dir, &["submit", "first"], 0);
+    assert_eq!(
+        first_proposal,
+        json!({
+            "apiVersion":1,"kind":"zerus-extension-proposal","namespace":"ember",
+            "manifestPath":"catalog/ember/manifests/team.watch-1.0.0.json",
+            "manifest":first,"review":review,"previous":null
+        })
+    );
+    assert_eq!(first_proposal["kind"], sdk["proposal"]["kind"]);
+    let mut next = run(dir, &["create", id, "background"], 0);
+    next["version"] = json!("1.1.0");
+    fs::write(dir.join("next"), next.to_string()).unwrap();
+    let proposal = run(dir, &["submit", "next", "--previous", "first"], 0);
+    assert_eq!(
+        proposal["review"],
+        run(dir, &["review", "first", "next"], 0)
+    );
+    assert_eq!(
+        proposal["previous"],
+        json!({"version":"1.0.0","digest":preview["digest"]})
+    );
+    assert_eq!(proposal["manifest"], next);
+    assert_eq!(
+        proposal["manifestPath"],
+        "catalog/ember/manifests/team.watch-1.1.0.json"
+    );
+    assert_eq!(
+        proposal["review"]["update"]["permissionsAdded"],
+        json!(["sessions.view.render/1"])
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[test]
+fn sdk_rejects_invalid_submissions_and_emits_only_a_review_for_newer_apis() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut package = run(dir, &["create", "ember.watch"], 0);
+    fs::write(dir.join("old"), package.to_string()).unwrap();
+    let submit = &["submit", "new", "--previous", "old"];
+    fs::write(dir.join("new"), package.to_string()).unwrap();
+    let error = run(dir, submit, 1);
+    assert_eq!(error["path"], "$.version");
+    assert_eq!(error["input"], "new");
+    package["version"] = json!("2.0.0");
+    package["id"] = json!("other.watch");
+    fs::write(dir.join("new"), package.to_string()).unwrap();
+    assert_eq!(run(dir, submit, 1)["path"], "$.id");
+    package["id"] = json!("ember.watch");
+    package["requires"]["minimum"] = json!([{"slot":"overview.metric/1","minor":65535}]);
+    fs::write(dir.join("new"), package.to_string()).unwrap();
+    assert_eq!(run(dir, &["dev", "new"], 3)["compatible"], false);
+    assert_eq!(
+        run(dir, &["submit", "new"], 3),
+        run(dir, &["validate", "new"], 3)
+    );
+    let report = run(dir, submit, 3);
+    assert_eq!(report, run(dir, &["review", "old", "new"], 3));
+    assert!(report.get("kind").is_none() && report.get("manifest").is_none());
+    fs::write(dir.join("old"), "private-unreviewed-value").unwrap();
+    let error = run(dir, submit, 1);
+    assert_eq!(error["input"], "old");
+    assert!(!error.to_string().contains("private-unreviewed-value"));
+    assert_eq!(run(dir, &["create", "ember../watch"], 1)["path"], "$.id");
+    for args in [
+        &["create", "ember.watch", "unknown"][..],
+        &["submit", "-", "--previous", "-"],
+        &["submit", "old", "--previous"],
+        &["submit", "old", "--publish", "new"],
+        &["submit", "https://example.org/package"],
+        &["validate", "old", "new"],
+        &["dev"],
+    ] {
+        let error = run(dir, args, 2);
+        assert_eq!(error["error"], "usage");
+        assert!(error["hint"].as_str().unwrap().contains("submit FILE"));
+    }
 }
 
 #[test]
@@ -317,6 +426,17 @@ fn guide_and_pipes_ignore_a_broken_profile() {
     );
     let draft = pipe(&["extension", "draft", "-"], &manifest);
     assert_eq!(pipe(&["extension", "compose", "-"], &draft), manifest);
+    let submit = |input: &[u8]| pipe(&["extension", "submit", "-"], input);
+    let output = submit(&manifest);
+    let compact = serde_json::from_slice::<Value>(&manifest)
+        .unwrap()
+        .to_string();
+    assert_eq!(output, submit(compact.as_bytes()));
+    let manifest = zerus_extension_contract::Preview::parse(&compact).unwrap();
+    let canonical = String::from_utf8(manifest.manifest.canonical_json().unwrap()).unwrap();
+    assert!(String::from_utf8(output)
+        .unwrap()
+        .contains(&format!("\"manifest\":{canonical},")));
     assert!(!temp.path().join("state").exists());
 }
 

@@ -61,8 +61,10 @@ function Findings() {
 
 // Keep diagnostics reachable even when settings or the native reader fail.
 // The manager already owns the package subscription. No probes on disclosure.
-export function ExtensionDiagnostics() {
-  const [open, setOpen] = createSignal(false);
+export function ExtensionDiagnostics(props: { expanded?: boolean; toggle?(open: boolean): void }) {
+  const [local, setLocal] = createSignal(false);
+  const open = () => props.expanded ?? local();
+  const setOpen = (next: boolean) => props.toggle ? props.toggle(next) : setLocal(next);
   const panel = createUniqueId();
   return <section class="extension-diagnostics" data-setting="extension-diagnostics" data-paused={extensionsPaused()} data-open={open()}>
     <header>

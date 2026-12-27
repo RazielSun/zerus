@@ -455,7 +455,32 @@ fn diff(old: &Preview, new: &Preview) -> Result<Value> {
     Ok(report)
 }
 
-fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
+fn update(old: &OsStr, new: &OsStr) -> Result<(Preview, Value)> {
+    if old == "-" && new == "-" {
+        return Err(usage());
+    }
+    let input = |name: &str, mut error: Value| {
+        error["input"] = json!(name);
+        error
+    };
+    let old = load(old).map_err(|err| input("old", err))?;
+    let new = load(new).map_err(|err| input("new", err))?;
+    let changes = diff(&old, &new).map_err(|err| input("new", err))?;
+    Ok((new, changes))
+}
+
+/// Keep the same validated manifest for review and proposal generation.
+/// Reading the input a second time could describe a different package.
+pub(super) fn reviewed(file: &OsStr, previous: Option<&OsStr>) -> Result<(Preview, Value)> {
+    let (new, changes) = match previous {
+        Some(old) => update(old, file)?,
+        None => (load(file)?, Value::Null),
+    };
+    let report = api::review(&new, changes)?;
+    Ok((new, report))
+}
+
+pub(super) fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
     if args.iter().take(3).any(|arg| arg.len() > 4096) {
         return Err(usage());
     }
@@ -477,32 +502,21 @@ fn evaluate(args: &[OsString]) -> Result<(String, bool)> {
                 slots.iter().all(SlotRequirement::compatible),
             ))
         }
-        [command, file] if matches!(command.to_str(), Some("draft" | "preview" | "review")) => {
+        [command, file] if matches!(command.to_str(), Some("draft" | "preview")) => {
             let new = load(file)?;
             let report = if command == "draft" {
                 compose::draft(&new.manifest)
-            } else if command == "preview" {
-                preview(&new)?
             } else {
-                api::review(&new, Value::Null)?
+                preview(&new)?
             };
             Ok((format!("{report:#}"), summary(&new)?.compatible))
         }
-        [command, old, new]
-            if (command == "diff" || command == "review") && !(old == "-" && new == "-") =>
-        {
-            let input = |name: &str, mut error: Value| {
-                error["input"] = json!(name);
-                error
-            };
-            let old = load(old).map_err(|err| input("old", err))?;
-            let new = load(new).map_err(|err| input("new", err))?;
-            let changes = diff(&old, &new).map_err(|err| input("new", err))?;
-            let report = if command == "review" {
-                api::review(&new, changes)?
-            } else {
-                changes
-            };
+        [command, previous @ .., file] if command == "review" && previous.len() <= 1 => {
+            let (new, report) = reviewed(file, previous.first().map(OsString::as_os_str))?;
+            Ok((format!("{report:#}"), summary(&new)?.compatible))
+        }
+        [command, old, new] if command == "diff" => {
+            let (new, report) = update(old, new)?;
             Ok((format!("{report:#}"), summary(&new)?.compatible))
         }
         _ => Err(usage()),
@@ -526,7 +540,11 @@ pub fn print_output(report: &str, compatible: bool) -> ExitCode {
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
-    match evaluate(args) {
+    print_result(evaluate(args))
+}
+
+pub(super) fn print_result(result: Result<(String, bool)>) -> ExitCode {
+    match result {
         Ok((report, compatible)) => print_output(&report, compatible),
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "{error}");
