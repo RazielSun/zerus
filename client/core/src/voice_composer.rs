@@ -444,6 +444,21 @@ enum AfterRecording {
     AskDiscard,
 }
 
+// A finish during capture can arm the undo window. Sending a saved
+// preview is already an explicit choice, even if it needs confirmation.
+enum SendTiming {
+    Automatic,
+    Reviewed,
+}
+
+enum Confirmation {
+    Send {
+        chosen: Map<String, Value>,
+        timing: SendTiming,
+    },
+    Discard,
+}
+
 // Never serialized. Restoring a saved recording always requires a fresh action.
 struct Countdown {
     ticket: u64,
@@ -495,7 +510,7 @@ pub struct VoiceComposer {
     profile_generation: u64,
     tokens: u64,
     pending: HashMap<u64, Pending>,
-    asks: HashMap<u64, (u64, String, Target, Map<String, Value>)>,
+    asks: HashMap<u64, (u64, String, Target, Confirmation)>,
     effects: Vec<Effect>,
     ids: Box<dyn FnMut() -> String + Send>,
 }
@@ -1546,12 +1561,12 @@ impl VoiceComposer {
         if self.state == State::Uncertain {
             self.check();
         } else {
-            self.send_now();
+            self.prepare_send(SendTiming::Reviewed);
         }
         self.take()
     }
 
-    fn send_now(&mut self) {
+    fn prepare_send(&mut self, timing: SendTiming) {
         if self.countdown.is_some() {
             return;
         }
@@ -1609,7 +1624,7 @@ impl VoiceComposer {
                     self.generation,
                     self.id.clone(),
                     self.current.clone(),
-                    chosen,
+                    Confirmation::Send { chosen, timing },
                 ),
             );
             let warning = self.current.warning.clone();
@@ -1632,13 +1647,14 @@ impl VoiceComposer {
             }));
             return;
         }
-        self.start_countdown(chosen);
+        self.schedule_send(chosen, timing);
     }
 
-    /// The cold-cache question's answer: sends only if nothing changed while
-    /// it was open.
+    /// Keep the original action and recheck the draft after either send prompt.
     pub fn send_confirmed(&mut self, ticket: u64, confirmed: bool) -> Vec<Effect> {
-        let Some((generation, id, target, chosen)) = self.asks.remove(&ticket) else {
+        let Some((generation, id, target, Confirmation::Send { chosen, timing })) =
+            self.asks.remove(&ticket)
+        else {
             return Vec::new();
         };
         if !confirmed
@@ -1646,19 +1662,21 @@ impl VoiceComposer {
             || id != self.id
             || self.state != State::Preview
             || !self.target.same_conversation(&target)
-            || !self.current.available
-            || !self.current.same_conversation(&target)
-            || self.current.draft_revision != target.draft_revision
+            || !self.current.permits_send_to(&target)
             || self.selected_profile() != chosen
         {
             return self.take();
         }
-        self.start_countdown(chosen);
+        self.schedule_send(chosen, timing);
         self.take()
     }
 
-    fn start_countdown(&mut self, chosen: Map<String, Value>) {
+    fn schedule_send(&mut self, chosen: Map<String, Value>, timing: SendTiming) {
         if self.countdown.is_some() {
+            return;
+        }
+        if matches!(timing, SendTiming::Reviewed) {
+            self.dispatch_recording(chosen);
             return;
         }
         self.effects.push(Effect::StopPlayback);
@@ -1695,16 +1713,19 @@ impl VoiceComposer {
             && self.current.permits_send_to(&send.target)
             && self.selected_profile() == send.chosen
         {
-            if !self.has_send_capacity() {
-                self.notice =
-                    "Other recordings are still sending. Try again when they finish.".into();
-            } else if self.combined() {
-                self.begin_clips(None);
-            } else {
-                self.submit(send.chosen);
-            }
+            self.dispatch_recording(send.chosen);
         }
         self.take()
+    }
+
+    fn dispatch_recording(&mut self, chosen: Map<String, Value>) {
+        if !self.has_send_capacity() {
+            self.notice = "Other recordings are still sending. Try again when they finish.".into();
+        } else if self.combined() {
+            self.begin_clips(None);
+        } else {
+            self.submit(chosen);
+        }
     }
 
     /// Listening and Stop never discard the draft or arm a future send.
@@ -1830,7 +1851,12 @@ impl VoiceComposer {
             let ticket = self.tokens;
             self.asks.insert(
                 ticket,
-                (self.generation, id, self.target.clone(), Map::new()),
+                (
+                    self.generation,
+                    id,
+                    self.target.clone(),
+                    Confirmation::Discard,
+                ),
             );
             self.effects.push(Effect::Ask(Ask::Discard {
                 session: self.target.session.clone(),
@@ -1859,7 +1885,8 @@ impl VoiceComposer {
     /// The discard question's answer: deletes only the recording it asked
     /// about.
     pub fn discard_confirmed(&mut self, ticket: u64, confirmed: bool) -> Vec<Effect> {
-        let Some((generation, id, target, _)) = self.asks.remove(&ticket) else {
+        let Some((generation, id, target, Confirmation::Discard)) = self.asks.remove(&ticket)
+        else {
             return Vec::new();
         };
         let dictation_check =
@@ -1928,7 +1955,9 @@ impl VoiceComposer {
                     self.notice = SAVE_RECORDING_FAILED.into();
                 }
                 match after {
-                    AfterRecording::Send if ok && !self.combined() => self.send_now(),
+                    AfterRecording::Send if ok && !self.combined() => {
+                        self.prepare_send(SendTiming::Automatic)
+                    }
                     AfterRecording::Verify
                         if ok
                             && !self.combined()
@@ -1936,9 +1965,12 @@ impl VoiceComposer {
                             && self.current.permits_send_to(&self.target) =>
                     {
                         if self.profiles_loading {
-                            self.start_countdown(self.selected_profile.clone());
+                            self.schedule_send(
+                                self.selected_profile.clone(),
+                                SendTiming::Automatic,
+                            );
                         } else {
-                            self.send_now();
+                            self.prepare_send(SendTiming::Automatic);
                         }
                     }
                     AfterRecording::AskDiscard => return self.discard(),
@@ -2110,8 +2142,7 @@ impl VoiceComposer {
                     } else {
                         "request_id"
                     };
-                    if message.get("id") == request.get(id_key)
-                        && target.matches_message(&message)
+                    if message.get("id") == request.get(id_key) && target.matches_message(&message)
                     {
                         self.effects.push(Effect::Message {
                             key: target.key.clone(),

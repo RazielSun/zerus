@@ -4212,7 +4212,7 @@ it("refreshes Voice when a new Codex run becomes ready before its first conversa
   expect(commands.mock.calls.filter(([, , input]) => input.kind === "press")).toHaveLength(1);
 });
 
-it("sends a composed draft only through the voice controller and cancels its countdown on edits", async () => {
+it("sends a composed draft through the voice controller without waiting and cancels a stale countdown on edits", async () => {
   let emit!: Parameters<typeof bridge.voiceOpen>[1];
   const connect = vi.spyOn(bridge,"voiceOpen").mockImplementation(async (_, receive) => { emit=receive; });
   const commands = vi.spyOn(bridge,"voiceInput").mockResolvedValue();
@@ -4224,10 +4224,10 @@ it("sends a composed draft only through the voice controller and cancels its cou
   vi.mocked(bridge.composerOpen).mockResolvedValue(view);
   await open(row);
   const clips=[1,2].map(n=>({id:uuid(n),waveform:[],duration_ms:n*1000,transcript:"Note "+n}));
-  const show=(countdown?:number) => {
+  const show=(countdown?:number, state:"preview"|"submitting"="preview") => {
     const shown: Partial<import("../../store/voice").VoiceShown> = {
-    key:view.key,state:"preview",id:clips[1].id,preview:"Voice 0:02",provider:0,providers:[{label:"Local", profile:{machine_id:"test",profile_id:"one"}}],voice_enabled:true,
-    play_enabled:true,discard_enabled:true,clips,send_enabled:!countdown,countdown,
+    key:view.key,state,id:clips[1].id,preview:"Voice 0:02",provider:0,providers:[{label:"Local", profile:{machine_id:"test",profile_id:"one"}}],voice_enabled:true,
+    play_enabled:true,discard_enabled:true,clips,send_enabled:state==="preview" && !countdown,countdown,
     };
     emit({kind:"shown",shown:shown as import("../../store/voice").VoiceShown});
   };
@@ -4268,8 +4268,7 @@ it("sends a composed draft only through the voice controller and cancels its cou
   expect(host.querySelector(".cmp-editor")).toBe(fieldBefore);
   const field=host.querySelector<HTMLTextAreaElement>(".cmp-editor")!;
   commands.mockClear();
-  field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
-  await vi.waitFor(()=>expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"send"}));
+  // An older automatic timer may still arrive while the user is editing.
   show(33);
   expect(host.querySelector(".voice-feedback")?.textContent).toContain("Recordings attached. Sending in 3 s");
   const edit = vi.fn();
@@ -4287,6 +4286,12 @@ it("sends a composed draft only through the voice controller and cancels its cou
   host.querySelectorAll<HTMLButtonElement>(".cmp-recordings .vm-trash")[0].click();
   await flush();
   expect(commands).toHaveBeenCalledWith(expect.any(String),view.handle,{kind:"discard_clip",id:clips[0].id});
+  commands.mockClear();
+  field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  await vi.waitFor(()=>expect(commands).toHaveBeenCalledExactlyOnceWith(expect.any(String),view.handle,{kind:"send"}));
+  show(undefined,"submitting");
+  expect(host.querySelector(".cmp-send .vm-clock")).toBeNull();
+  expect(host.querySelector(".voice-feedback")?.textContent).toContain("Sending…");
 });
 
 it("keeps the recordings list open through discard decisions until the last clip is removed", async () => {
