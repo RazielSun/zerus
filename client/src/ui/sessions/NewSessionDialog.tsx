@@ -417,12 +417,21 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
         <LaunchAccounts state={s} filter={accounts} enabled={editable()}
           open={opened("agents")} toggle={toggle("agents")} choose={act.chooseAccount}
           submit={() => formEl.requestSubmit()} refresh={act.refreshAccounts}>
-          <Show when={s().priorityHint}>
-            <div class="row ns-acc-status"><span class="grow ns-status">{s().priorityHint}</span>
-              <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
+          <Show when={s().accountNotices || s().priorityHint || s().service.visible}>
+            <div class="row ns-notices" classList={{ "has-warning": s().accountNotices === "agent-change" }}>
+              <Show when={s().priorityHint}>
+                <span class="ns-status">{s().priorityHint}</span>
+                <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
+                <Show when={s().manualPriority}><button type="button" class="btn small" disabled={!fields()} onClick={() => act.resetAccount()}>{tr("Return to automatic")}</button></Show>
+              </Show>
+              <Show when={s().service.visible}>
+                <span class="grow ns-status">{s().service.reason}</span>
+                <Show when={s().service.offer}>
+                  <button type="button" class="btn small" data-keys="button" title={s().service.tooltip} disabled={!s().service.enabled} onClick={() => act.startOpenCode()}>{s().service.text}</button>
+                </Show>
+              </Show>
             </div>
           </Show>
-          <Show when={s().agentChange}><div class="priority-warn agent-change-note" role="note"><Icon name="triangle-alert" size={15} />{s().agentChange}</div></Show>
           <Show when={s().accountStatus || s().hiddenAgents}>
             <div class="row ns-acc-status">
               <span class="grow ns-status">{s().accountStatus}</span>
@@ -434,36 +443,6 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
           </Show>
         </LaunchAccounts>
 
-        <LaunchOptions state={s} disabled={!fields()} onChange={act.setLaunchOptions} />
-        <Show when={s().optionsError}><div class="form-row"><span/><span class="hint" role="status">{s().optionsError}</span></div></Show>
-        <Show when={s().modelVisible || s().effortVisible}>
-          <div class="form-row ns-model-pair">
-            <Show when={s().modelVisible}>
-              <label for="ns-model">{tr("Model")}</label>
-              <button type="button" id="ns-model" class="field ns-model-btn" data-keys="button" aria-label={tr("Model")} aria-haspopup="dialog" aria-expanded={s().pickerOpen}
-                title={tr("Models OpenCode offers on this computer. Native default uses OpenCode's configuration.")} disabled={!s().modelEnabled}
-                onClick={() => (s().pickerOpen ? act.closeModelPicker() : act.openModelPicker())}>
-                <span class="ell">{s().modelButton}</span><Icon name="chevron-down" size={14} class="ns-choice-chevron" />
-              </button>
-            </Show>
-            <Show when={s().effortVisible}>
-              <label for="ns-effort">{tr("Effort")}</label>
-              <Dropdown id="ns-effort" class="field ns-effort" data-keys="select" aria-label={tr("Effort")} title={tr("Variants of the selected model. Default uses the model's own setting.")}
-                disabled={!fields()} value={s().effort} onChange={(value) => act.chooseEffort(value)} options={[...((s().efforts) ?? []).map((effort) => ({ value: effort.value, label: effort.label }))]} />
-            </Show>
-          </div>
-        </Show>
-        <Show when={s().service.visible}>
-          <div class="form-row">
-            <span />
-            <div class="row ns-service">
-              <span class="grow ns-status">{s().service.reason}</span>
-              <Show when={s().service.offer}>
-                <button type="button" class="btn small" data-keys="button" title={s().service.tooltip} disabled={!s().service.enabled} onClick={() => act.startOpenCode()}>{s().service.text}</button>
-              </Show>
-            </div>
-          </div>
-        </Show>
         <div class="form-row">
           <label for="ns-name">{tr("Session name")}</label>
           <TextInput id="ns-name" class="field mono" data-keys="text" value={s().name} disabled={!fields()} aria-invalid={!!form()?.name_problem}
@@ -472,6 +451,33 @@ function NewSessionForm(props: { s: () => NewSessionState; popup: () => string |
         <Show when={form()?.name_problem}>
           <div class="form-row"><span /><span id="ns-name-problem" class="ns-status">{form()?.name_problem ? trText(form()!.name_problem!) : ""}</span></div>
         </Show>
+        <div class="ns-model-slot" classList={{ "has-models": accounts.counts().has("codex") || accounts.counts().has("opencode") }}>
+          <Show when={s().agent === "codex" && s().optionsLoading}>
+            <div class="form-row ns-model-pair" role="status">
+              <span class="ns-status">{tr("Model")}</span>
+              <span class="field ns-model-loading">{tr("Loading…")}</span>
+            </div>
+          </Show>
+          <LaunchOptions state={s} disabled={!fields()} onChange={act.setLaunchOptions} />
+          <Show when={s().optionsError}><div class="form-row"><span/><span class="hint" role="status">{s().optionsError}</span></div></Show>
+          <Show when={s().modelVisible || s().effortVisible}>
+            <div class="form-row ns-model-pair">
+              <Show when={s().modelVisible}>
+                <label for="ns-model">{tr("Model")}</label>
+                <button type="button" id="ns-model" class="field ns-model-btn" data-keys="button" aria-label={tr("Model")} aria-haspopup="dialog" aria-expanded={s().pickerOpen}
+                  title={tr("Models OpenCode offers on this computer. Native default uses OpenCode's configuration.")} disabled={!s().modelEnabled}
+                  onClick={() => (s().pickerOpen ? act.closeModelPicker() : act.openModelPicker())}>
+                  <span class="ell">{s().modelButton}</span><Icon name="chevron-down" size={14} class="ns-choice-chevron" />
+                </button>
+              </Show>
+              <Show when={s().effortVisible}>
+                <label for="ns-effort">{tr("Effort")}</label>
+                <Dropdown id="ns-effort" class="field ns-effort" data-keys="select" aria-label={tr("Effort")} title={tr("Variants of the selected model. Default uses the model's own setting.")}
+                  disabled={!fields()} value={s().effort} onChange={(value) => act.chooseEffort(value)} options={[...((s().efforts) ?? []).map((effort) => ({ value: effort.value, label: effort.label }))]} />
+              </Show>
+            </div>
+          </Show>
+        </div>
       </div>
       {/* The error line, on its own line between the form and the buttons (264-265). */}
       <div class="ns-error" role="status">{s().error}</div>

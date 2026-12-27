@@ -140,6 +140,36 @@ describe("New session account picker", () => {
   };
   const buttons = (selector: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(selector));
 
+  it("reserves the model row through pending, empty, failed and filtered account choices", async () => {
+    const accounts = [account, row("codex", "Other"), row("claude", "Review"), shell];
+    const base = { ...state(), accounts, account: 0 };
+    fixture.write({ ...base, launchCatalog: {
+      models: [{ id: "original", label: "Original", effort_options: ["high"] }],
+      defaults: { model: "original", effort: "high" }, provider_defaults: { model: "", effort: "" }, effort_supported: true,
+    } });
+    await settle();
+    const slot = () => document.querySelector(".ns-model-slot.has-models");
+    const reserved = slot();
+    expect(reserved?.contains(input("ns-codex-model"))).toBe(true);
+    const name = input("ns-name");
+    fixture.write({ ...base, account: 1, optionsLoading: true });
+    await settle();
+    expect(input("ns-codex-model")).toBeNull();
+    expect(input("ns-codex-effort")).toBeNull();
+    expect(reserved?.textContent).toContain("Loading");
+    expect(reserved?.querySelector("button")).toBeNull();
+    fixture.write({ ...base, account: 1, optionsError: "Unavailable" });
+    expect(reserved?.textContent).toBe("Unavailable");
+    fixture.write({ ...base, account: 2, agent: "claude" });
+    text("ns-find", "Review");
+    await settle();
+    expect(slot()).toBe(reserved);
+    expect(reserved?.textContent).toBe("");
+    expect(input("ns-name")).toBe(name);
+    fixture.write({ ...base, accounts: [shell], agent: "sh" });
+    expect(slot()).toBeNull();
+  });
+
   it("filters only the visible catalog and resolves clicks and keyboard choices against the original rows", async () => {
     const accounts = [account, row("claude", "Review"), row("codex", "Other"), row("claude", "Review lab"), shell];
     fixture.write({ ...state(), accounts, account: 0, form: { ...state().form!, start_enabled: true } });

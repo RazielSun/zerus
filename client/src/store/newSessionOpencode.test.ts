@@ -79,8 +79,10 @@ describe("OpenCode (NewSessionDialog.cpp 1145-1313)", () => {
     t.act.refreshAccounts();
     await settle();
     expect(t.state().service.offer).toBe(true);
+    expect(t.state().accountNotices).toBe("standard");
     await t.choose("work");
     expect(t.state().service).toMatchObject({ visible: false, offer: false });
+    expect(t.state().accountNotices).toBe("standard");
   });
 
   it("openCodeStartNeedsOnlineComputer", async () => {

@@ -18,7 +18,7 @@ import { createFolderLaunch, type FolderLaunchState, type LaunchFolder } from ".
 import { folderLaunches, onlineOf } from "../ui/sessions/newsession-view";
 import { markFavorite } from "../ui/sessions/opencode-models";
 import { array, object, string, type Json } from "../ui/lib/json";
-import { createOpenCode, type OpenCodeView } from "./newSessionOpencode";
+import { createOpenCode, serviceNotice, type OpenCodeView } from "./newSessionOpencode";
 import { absolute, clean, matchingProjectFolder, native, selectedStyle, prefillTarget, restoredFolder } from "../ui/sessions/paths";
 import { catalog } from "./catalog";
 import { machineCards, requestMachine } from "./machines";
@@ -140,6 +140,8 @@ export interface NewSessionState extends OpenCodeView {
   account: number;
   /** "Loading accounts…", "Could not load accounts: …", "Could not start OpenCode: …" or "". */
   accountStatus: string;
+  /** Notices possible anywhere in this computer's picker, independent of the current selection. */
+  accountNotices?: "standard" | "agent-change";
   priorityHint?: string;
   agentChange?: string;
   manualPriority?: boolean;
@@ -147,6 +149,7 @@ export interface NewSessionState extends OpenCodeView {
   /** The selected row's agent, else the intended one; its account, "" for none. */
   agent: string;
   accountId: string;
+  optionsLoading?: boolean;
   launchCatalog?: bridge.AccountModelCatalog;
   launchOptions: AgentOptions;
   optionsError: string;
@@ -317,6 +320,15 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
     const order = overrides && Object.hasOwn(overrides, preferredAgent)
       ? overrides[preferredAgent] : accountChoices.global[preferredAgent];
     return order ? order[0] ?? "" : undefined;
+  }
+  function accountNotices(): NewSessionState["accountNotices"] {
+    const project = accountChoices?.projects[projectId()];
+    const changes = accountChoices?.agent_changes;
+    if (changes && ["codex", "claude", "kimi"].some(provider => {
+      const rules = project && Object.hasOwn(project, provider) ? changes.projects?.[projectId()] : changes.global;
+      return Object.keys(rules?.[provider] ?? {}).length > 0;
+    })) return "agent-change";
+    if (accountChoices || accounts.some(p => p.provider === "opencode" && serviceNotice(p).visible)) return "standard";
   }
   function accountHints() {
     if (hiddenSelection || !accountChoices || !accountLoaded || accountRequest || !["codex", "claude", "kimi"].includes(agent())) return {};
@@ -1106,12 +1118,13 @@ function createDialog(deps: NewSessionDeps, context: NewSessionContext, init: { 
       repository: repositorySource, url, destination: field, repositoryParent: repository?.fields?.parent ?? "", focusUrl,
       folders, folder: folderIndex, folderPath: native(path(), style(host())), autoPreferred,
       worktrees: { catalog: worktreeCatalog, chooseVisible: array(worktreeCatalog.worktrees).length > 0, createVisible: worktreeCatalog.state === "ok" },
-      ...accountHints(),
+      accountNotices: accountNotices(), ...accountHints(),
       accounts: rows, account: accountIndex, hiddenAgents,
       accountStatus: accountStatus || (hiddenSelection ? tr("The preferred agent is hidden. Choose an account or show hidden agents.")
         : priorityChoice() != null && accountIndex < 0
         ? tr("No account in this order is available. Choose an account or refresh.") : ""), refreshEnabled: machines.length > 0 && !accountRequest,
       agent: agent(), accountId: account(), launchCatalog, launchOptions, optionsError,
+      optionsLoading: !!loadedOptions && !launchCatalog && !optionsError,
       ...oc.view(),
       name, branch, openTerminal, form: formView?.shown,
       error: notice && !(error && errorAt >= formAt) ? trText(notice) : error,
