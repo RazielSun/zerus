@@ -58,6 +58,10 @@ pub trait Capture: Send {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Out {
+    BackgroundFailure {
+        session: String,
+        detail: String,
+    },
     /// The controls changed.
     Shown {
         shown: Box<Shown>,
@@ -117,6 +121,7 @@ pub enum Input {
     Press,
     FinishRecording,
     CountdownElapsed(u64),
+    LeavingSession(Box<Target>),
     /// Stop and preview. Backgrounding the app alone never requests a stop.
     Stop {
         forget_send: bool,
@@ -406,6 +411,7 @@ impl Loop {
                 }
                 Input::Press => composer.press(),
                 Input::FinishRecording => composer.finish_recording(),
+                Input::LeavingSession(current) => composer.leaving_session(&current),
                 Input::CountdownElapsed(ticket) => {
                     composer.countdown_elapsed(ticket, Instant::now())
                 }
@@ -564,6 +570,9 @@ impl Loop {
                 Effect::PollLater { token } => self
                     .timers
                     .push((Instant::now() + Duration::from_secs(1), token)),
+                Effect::BackgroundFailure { session, detail } => {
+                    (self.sink)(Out::BackgroundFailure { session, detail })
+                }
                 Effect::PermissionRecovery => (self.sink)(Out::PermissionRecovery),
                 Effect::Ask(ask) => {
                     let (ticket, cold) = match &ask {

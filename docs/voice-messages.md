@@ -21,7 +21,7 @@ Use `status` to inspect the preference and `disable` to remove it. It starts
 off. Changing this setting does not restart a session. Start a fresh tracked
 Codex session on Linux or macOS and complete its normal startup and hook
 review. At the first prompt or later, use **Stop and preview** and choose
-**Codex / Direct audio** from the recording menu in Activity. Check the
+**Codex / Direct audio** from the recording menu in the editor. Check the
 computer, account and model in the confirmation for each recording.
 
 An existing speech choice remains selected. With no saved selection, direct
@@ -79,11 +79,17 @@ keep a preview. The trash button stops capture or the countdown before asking
 for confirmation. **Keep draft** retains a preview without restarting
 the timer. The time limit always keeps a preview.
 
-A countdown belongs to one send attempt. It never survives a restart, follows
-a different conversation or authorizes a different provider. Expiry rechecks
-the current composer before checkpointing the send. Status checks and local
-draft saves never start a countdown. Key repeat cannot start another capture
-or submit a saved preview.
+A countdown belongs to one send attempt. Selecting another session finishes
+an active countdown immediately. Zerus rechecks the original conversation,
+draft and provider before sending. If transcription is still running, the
+original session keeps the whole message. A failure identifies that session.
+Returning to it while sending does not start a second request. Up to four
+sends can run at once per editor. Further attempts keep the draft for review.
+
+Switching with a stopped timer or an ordinary preview leaves a draft.
+Changing window focus, refreshing status or saving a draft never triggers
+an early send. The countdown never survives a restart. Key repeat cannot
+start another capture or submit a saved preview.
 
 Switching applications or minimizing the desktop window leaves capture running.
 Unmodified Space and Escape stay local to Zerus. **Settings > Voice input >
@@ -102,17 +108,19 @@ Linux negotiates them through the desktop portal. A recording starts only
 in Zerus. Global commands require exactly one active recording or countdown.
 The preview shortcut also stops a countdown.
 
-A session audio draft stays beside the text in the editor, including after
-reopening the session. Use **Record another** to keep up to five clips.
-Each player has its own transcript and deletion controls. Opening a transcript
-requests recognition from the selected provider without contacting the agent.
-The menu holds provider selection, refresh and details.
+The button beside the microphone shows the number of recordings attached to
+this draft and their total duration when space permits. Open it to stop the
+countdown and review up to five clips in a list above the editor. Each has
+playback, transcript and deletion controls. Only one transcript expands at
+a time. Opening a transcript requests recognition from the selected service
+without contacting the agent. Closing the list stops playback. The recording
+menu holds provider selection, refresh and details.
 
-Adding text, files or another recording stops the countdown. Press **Send**
+Editing text, adding files or recording another clip stops the countdown. Press **Send**
 or Enter to send the combined message. After the countdown Zerus obtains
 missing transcripts in recording order. An interrupted speech job is checked
 by its saved job ID. A failed transcription keeps all clips, text and files.
-Changing the editor or target invalidates the pending send. Direct audio and
+Changing the original draft or its recipient invalidates the pending send. Direct audio and
 round video remain standalone modes.
 
 The desktop gives the regular guarded message queue or direct send one
@@ -180,9 +188,10 @@ editing settings cannot silently change that pin: a changed profile requires
 explicit reselection. The queued voice worker passes the pin through ASR
 acceptance, where a mismatch fails before audio is sent to the provider.
 Discovery must not replace an unavailable explicit selection with another
-provider. A preview recorded before choosing a provider can be assigned one
-before sending. Only an explicit send gesture or **Send**, with a confirmed available
-provider for that conversation, authorizes submission. Refreshing providers
+provider. If recording finishes before discovery confirms the selected
+service, the draft stays in the editor. Once the service is ready, the
+editor names it and offers **Send**. Only an explicit send gesture or
+**Send** with a confirmed service authorizes submission. Refreshing services
 alone never submits the recording.
 
 ## Android recording gesture

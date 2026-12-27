@@ -233,6 +233,13 @@ impl<'a> Owner<'a> {
 }
 
 impl Composers {
+    pub(super) fn input_visible_for(&self, hub: &Hub, ctx: &Context) -> bool {
+        ctx.session.subagent.is_some()
+            || self
+                .selection(hub, ctx, 0)
+                .is_none_or(|(selection, _)| selection.input_visible())
+    }
+
     /// The open session's cards as Qt chooses them, without side effects.
     fn selection(&self, hub: &Hub, ctx: &Context, navigation: i32) -> Option<(Selection, String)> {
         let details = ctx.details.as_deref()?;

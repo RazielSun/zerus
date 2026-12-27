@@ -3246,3 +3246,114 @@ fn a_composed_direct_send_keeps_the_editor_on_refusal_and_never_replays_unknown_
         store.flush();
     }
 }
+
+#[test]
+fn a_composed_departure_rechecks_the_original_conversation_and_never_uses_the_new_editor() {
+    use crate::composer::send::tests::opened;
+    use zerus_client_core::voice_composer::Composed;
+    for route in [
+        "queue",
+        "direct",
+        "changed",
+        "failed-inspect",
+        "changed-editor",
+    ] {
+        let root = dir("composed-departure");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_on(&store);
+        let queue = route != "direct";
+        let original = if queue {
+            target_session("codex")
+        } else {
+            session()
+        };
+        let editor = if queue {
+            present(&c, &fake, &original, "codex")
+        } else {
+            opened(&c, ready())
+        };
+        c.edit(
+            editor.handle,
+            editor.rev + 1,
+            editor.text_epoch,
+            "original".into(),
+            0,
+            0,
+        );
+        let message = Composed {
+            target: c.voice_target(editor.handle).unwrap(),
+            recordings: vec![(
+                Attachment {
+                    name: "voice.wav".into(),
+                    mime: "audio/wav".into(),
+                    reference: String::new(),
+                    bytes: zerus_client_core::voice::wav(&vec![1; 3200]).into(),
+                },
+                "spoken".into(),
+            )],
+        };
+        let next = SessionRef {
+            key: "run:run-2".into(),
+            name: "codex/sample-project/second".into(),
+            run_id: "run-2".into(),
+            conversation_id: "conv-2".into(),
+            ..session()
+        };
+        assert!(c.voice_departing(editor.handle, &original).is_none());
+        assert_eq!(
+            c.voice_departing(editor.handle, &next),
+            Some(message.target.clone())
+        );
+        c.open(Some(next.clone()));
+        let other = until(&c, |view| view.loaded);
+        c.edit(
+            other.handle,
+            other.rev + 1,
+            other.text_epoch,
+            "second draft".into(),
+            0,
+            0,
+        );
+        let mut fresh = if queue {
+            details(&original, "codex", true, Some(true))
+        } else {
+            ready()
+        };
+        if route == "changed" {
+            fresh["conversation_id"] = json!("conv-2");
+        }
+        if route == "changed-editor" {
+            c.lock().composers.get_mut(&editor.key).unwrap().draft.text = "edited".into();
+        }
+        *lock(&fake.inspected) = (route != "failed-inspect").then_some(fresh);
+        let result = c.send_composed(message.clone());
+        assert_eq!(c.current().unwrap().text, "second draft");
+        assert!(c.send_composed(message).is_err());
+        let hub = c.lock();
+        let original_editor = &hub.composers[&editor.key];
+        assert!(hub.composers[&other.key].outbox.is_empty());
+        match route {
+            "queue" => {
+                assert_eq!(result.unwrap()["accepted"], true);
+                assert_eq!(original_editor.outbox.len(), 1);
+                assert_eq!(original_editor.outbox[0].target.conversation_id, "conv-1");
+                assert_eq!(
+                    original_editor.outbox[0].text,
+                    "original\n\nVoice 1\nspoken"
+                );
+            }
+            "direct" => {
+                assert_eq!(result.unwrap()["accepted"], true);
+                let calls = lock(&fake.calls);
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].0.conversation_id, "conv-1");
+            }
+            _ => {
+                assert!(result.is_err(), "{route}");
+                assert!(original_editor.outbox.is_empty());
+                assert!(lock(&fake.calls).is_empty());
+                assert!(!original_editor.draft.text.is_empty());
+            }
+        }
+    }
+}

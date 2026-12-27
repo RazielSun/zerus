@@ -499,6 +499,7 @@ pub(crate) struct Composer {
     pub(crate) sending: bool,
     pub(crate) recording_owner: Option<String>,
     composed_done: Option<voice::DeliveryWatch>,
+    voice_departure: Option<(zerus_client_core::voice_composer::Target, SessionRef)>,
     pub(crate) waiting: Option<String>,
     pub(crate) uncertain: bool,
     pub(crate) error: bool,
@@ -588,6 +589,7 @@ impl Composer {
             sending: false,
             recording_owner: None,
             composed_done: None,
+            voice_departure: None,
             waiting: None,
             uncertain: false,
             error: false,
@@ -2310,9 +2312,10 @@ use tauri::State;
 #[tauri::command]
 pub fn composer_open(
     state: State<'_, Composers>,
+    voices: State<'_, crate::voice::Voices>,
     session: Option<SessionRef>,
 ) -> Option<ComposerView> {
-    state.open(session)
+    voices.select(&state, session)
 }
 
 /// The webview's page visibility: a hidden window checks no handed-over

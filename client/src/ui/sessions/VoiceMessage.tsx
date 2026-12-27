@@ -2,7 +2,7 @@ import { Show, createMemo, createSignal, createUniqueId, onCleanup, useContext }
 import { voiceDelivery } from "../../bridge";
 import { toast } from "../../store/notices";
 import { menu, now, setMenu, type MenuEntry } from "../../store/ui";
-import { directOption, voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../store/voice";
+import { directOption, voiceNotice, voiceProviderLabel, type SessionVoice, type VoiceShown } from "../../store/voice";
 import { tr, trc } from "../../i18n";
 import { Icon } from "../lib/icons";
 import type { MediaMessage } from "./types";
@@ -18,16 +18,6 @@ function choices(v: VoiceShown) {
   });
 }
 
-function voiceNotice(detail: string) {
-  switch (detail) {
-    case "Choose a transcription provider for a combined message.": return tr("Choose a transcription provider for a combined message.");
-    case "Could not transcribe the recording. The whole draft is still here.": return tr("Could not transcribe the recording. The whole draft is still here.");
-    case "Transcription is unconfirmed. Check the recording again before sending.": return tr("Transcription is unconfirmed. Check the recording again before sending.");
-    case "The draft or session changed. Review the message and send again.": return tr("The draft or session changed. Review the message and send again.");
-    default: return detail;
-  }
-}
-
 /** Never grant retry or infer a failed provider from an elapsed timer. */
 export function draftStatus(v: VoiceShown) {
   if (v.countdown != null) return { icon:"clock", label:tr("Scheduled to send"), action:"stop" };
@@ -39,9 +29,21 @@ export function draftStatus(v: VoiceShown) {
   if (v.needs_save) return { icon:"circle-alert", tone:"error", label:tr("Could not save recording"), action:"save" };
   if (v.checking_providers) return { icon:"clock", label:tr("Checking speech services…") };
   if (v.retry_authorized) return { icon:"circle-alert", tone:"error", label:tr("Recording not accepted"), action:v.send_enabled ? "retry" : "refresh" };
-  if (v.provider_tooltip || v.provider == null || v.review_provider || (v.combined && directOption(v.providers?.[v.provider]?.profile))) {
-    if (v.provider_enabled && choices(v).length) return { icon:"circle-alert", tone:"review", label:tr("Choose a voice provider"), action:"choose" };
-    return { icon:"circle-alert", tone:"error", label:tr("No speech service available"), action:"refresh" };
+  const provider = v.provider != null ? v.providers?.[v.provider] : undefined;
+  const needsTranscription = v.combined && directOption(provider?.profile);
+  if (v.provider_tooltip || !provider || needsTranscription) {
+    if (v.provider_enabled && choices(v).length) {
+      const label = needsTranscription ? tr("This message needs a transcript. Choose a speech service.")
+        : v.provider_tooltip ? tr("The previous speech service changed or is unavailable. Choose a service.")
+        : tr("Choose how to process this recording.");
+      return { icon:"circle-alert", tone:"review", label, action:"choose" };
+    }
+    return { icon:"circle-alert", tone:"error", label:v.provider_tooltip || tr("No speech service available"), action:"refresh" };
+  }
+  // The recorder can stop before discovery finishes. If the selected route
+  // is now valid, the next gesture is Send, not another provider selection.
+  if (v.review_provider && v.send_enabled) {
+    return { icon:"info", tone:"review", label:tr("The recording finished before %1 was ready. You can send it now.", voiceProviderLabel(provider)), action:"send" };
   }
   if (v.notice_visible && v.notice_detail && !v.review_provider) {
     return { icon:"circle-alert", tone:"error", label:voiceNotice(v.notice_detail), action:v.send_enabled ? "send" : undefined };
@@ -93,8 +95,12 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
       label:state === "failed" && it.error ? it.error : voiceStateLabel(state),
       action:state === "uncertain" && delivery() ? "status" : state === "failed" && canRecord() ? "record" : undefined };
   });
-  const title = () => shown()?.notice_detail || shown()?.provider_tooltip || it.error
-    || (shown() || lost() ? status().label : voiceStateDetail(it.state));
+  const title = () => {
+    const v = shown();
+    if (v?.review_provider) return status().label;
+    return (v?.notice_detail && voiceNotice(v.notice_detail)) || v?.provider_tooltip || it.error
+      || (v || lost() ? status().label : voiceStateDetail(it.state));
+  };
   const timing = () => {
     const v = shown();
     if (v) return v.checking_providers || v.state === "submitting" || v.state === "saving";
@@ -207,5 +213,5 @@ export function voiceControls(it: MediaMessage, player: Player, editor?: { voice
       </Show>
     </button>
   }</Show>;
-  return { driver, shown, head, primary, action:act, dialog, more };
+  return { driver, shown, head, primary, action:act, dialog, more, issue:() => status().tone ? status().label : undefined };
 }

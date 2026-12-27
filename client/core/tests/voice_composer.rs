@@ -235,6 +235,10 @@ fn without_a_confirmed_provider_send_keeps_the_recording_for_review() {
         driver.composer.notice().1,
         "Review the transcription provider before sending. The recording is kept."
     );
+    driver.profiles(providers());
+    assert!(driver.shown().send_enabled);
+    assert!(driver.shown().countdown.is_none());
+    assert!(driver.calls.is_empty());
 }
 
 #[test]
@@ -734,10 +738,8 @@ fn an_answer_after_the_composer_moved_on_still_records_the_message() {
         |effect| matches!(effect, Effect::Message { key, .. } if key == "local\nclaude/p/fix")
     ));
     let (token, key, draft) = driver.saves.pop_back().unwrap();
-    assert_eq!(
-        (token, key.as_str()),
-        (0, "voice-message-draft\nlocal\nclaude/p/fix")
-    );
+    assert_eq!(key, "voice-message-draft\nlocal\nclaude/p/fix");
+    assert!(driver.composer.saved(token, true).is_empty());
     assert!(draft.draft.attachments.is_empty());
 }
 
@@ -1644,4 +1646,188 @@ fn voice_with_existing_files_or_text_never_auto_sends() {
     driver.save(true);
     assert_eq!(driver.shown().state, State::Preview);
     assert!(driver.calls.is_empty() && driver.saves.is_empty());
+}
+
+#[test]
+fn explicit_session_departure_expires_only_a_live_countdown_once() {
+    for expire_first in [false, true] {
+        let mut d = preview();
+        assert!(d.composer.leaving_session(&target()).is_empty());
+        d.composer.send();
+        let ticket = d.shown().countdown.unwrap();
+        if expire_first {
+            let effects = d.composer.countdown_elapsed(ticket, elapsed());
+            d.take(effects);
+        }
+        let effects = d.composer.leaving_session(&target());
+        d.take(effects);
+        assert!(d.composer.countdown_elapsed(ticket, elapsed()).is_empty());
+        assert!(d.composer.leaving_session(&target()).is_empty());
+        let next = Target {
+            key: "next".into(),
+            run: "run-2".into(),
+            ..target()
+        };
+        d.composer.update(next, true, preferences());
+        d.save(true);
+        assert_eq!(d.calls.len(), 1);
+        let (_, Call::Voice { payload, .. }) = d.call() else {
+            panic!()
+        };
+        assert_eq!(payload["expected_run_id"], "run-1");
+        assert_eq!(payload["expected_conversation_id"], "conv-1");
+    }
+    for cancel in [false, true] {
+        let mut d = preview();
+        d.composer.send();
+        if cancel {
+            d.composer.cancel_countdown();
+        }
+        let changed = Target {
+            draft_revision: (!cancel).then_some(99),
+            ..target()
+        };
+        let effects = d.composer.leaving_session(&changed);
+        assert_eq!(effects.is_empty(), cancel);
+        assert!(effects
+            .iter()
+            .all(|effect| matches!(effect, Effect::BackgroundFailure { .. })));
+        assert!(d.shown().countdown.is_none());
+        assert!(d.saves.is_empty() && d.calls.is_empty());
+    }
+}
+
+#[test]
+fn composed_departure_finishes_in_the_original_editor_even_across_a_quick_return() {
+    for come_back in [false, true] {
+        let mut d = preview();
+        let original = Target {
+            draft_revision: Some(5),
+            ..target()
+        };
+        d.composer.update(original.clone(), true, preferences());
+        second_clip(&mut d);
+        d.composer.send();
+        let ticket = d.shown().countdown.unwrap();
+        let effects = d.composer.leaving_session(&original);
+        d.take(effects);
+        let next = Target {
+            key: "next".into(),
+            run: "run-2".into(),
+            ..target()
+        };
+        let effects = d.composer.update(next.clone(), true, preferences());
+        d.take(effects);
+        let (load, _) = d.loads.pop_front().unwrap();
+        d.composer.loaded(load, None);
+        assert!(d.composer.countdown_elapsed(ticket, elapsed()).is_empty());
+        for i in 0..2 {
+            d.save(true);
+            let (token, Call::Clip { payload, .. }) = d.call() else {
+                panic!()
+            };
+            if come_back && i == 1 {
+                let restored = d.composer.update(original.clone(), true, preferences());
+                assert!(!restored.iter().any(|e| matches!(e, Effect::Load { .. })));
+                assert_eq!(d.shown().state, State::Submitting);
+                d.composer.update(next.clone(), true, preferences());
+            }
+            d.answer(token,Ok(json!({"schema":1,"state":"completed","text":"recording","job_id":payload["request_id"]})));
+            d.save(true);
+        }
+        d.save(true);
+        let (token, Call::Compose(message)) = d.call() else {
+            panic!()
+        };
+        assert_eq!(message.target, original);
+        assert_eq!(message.recordings.len(), 2);
+        d.answer(token, Ok(json!({"accepted":true})));
+        assert!(d.save(true).draft.attachments.is_empty());
+        assert_eq!(d.shown().key, "next");
+        assert!(d.calls.is_empty());
+    }
+}
+
+#[test]
+fn failed_send_checkpoint_reports_the_original_session_after_switching() {
+    for composed in [false, true] {
+        let mut d = preview();
+        if composed {
+            second_clip(&mut d);
+        }
+        d.composer.send();
+        let effects = d.composer.leaving_session(&target());
+        d.take(effects);
+        d.composer.update(
+            Target {
+                key: "other".into(),
+                ..target()
+            },
+            true,
+            preferences(),
+        );
+        let (token, _, _) = d.saves.pop_front().unwrap();
+        let effects = d.composer.saved(token, false);
+        assert!(effects.iter().any(|effect| matches!(effect,
+            Effect::BackgroundFailure {session, detail} if session == &target().session && !detail.is_empty())));
+        assert!(d.calls.is_empty());
+        assert_eq!(d.shown().key, "other");
+    }
+}
+
+#[test]
+fn simultaneous_departures_are_bounded_and_late_errors_follow_each_recipient() {
+    let mut d = preview();
+    let mut original = target();
+    let mut replies = Vec::new();
+    for index in 1..=4 {
+        d.composer.send();
+        let effects = d.composer.leaving_session(&original);
+        d.take(effects);
+        d.save(true);
+        let (token, Call::Voice { session, .. }) = d.call() else {
+            panic!()
+        };
+        assert_eq!(session, original.session);
+        replies.push((token, session));
+        original = Target {
+            key: format!("local\nclaude/p/other-{index}"),
+            session: format!("claude/p/other-{index}"),
+            run: format!("other-{index}"),
+            ..target()
+        };
+        let effects = d.composer.update(original.clone(), true, preferences());
+        d.take(effects);
+        let (load, _) = d.loads.pop_front().unwrap();
+        d.composer.loaded(load, None);
+        let effects = d.composer.press();
+        d.take(effects);
+        d.profiles(providers());
+        d.composer.started();
+        d.composer.stop_recording(false);
+        let effects = d.composer.recorded(pcm(1), None);
+        d.take(effects);
+        d.save(true);
+    }
+    let id = d.shown().id;
+    d.composer.send();
+    let effects = d.composer.leaving_session(&original);
+    assert!(
+        matches!(effects.as_slice(), [Effect::BackgroundFailure { session, .. }] if session == &original.session)
+    );
+    assert!(d.saves.is_empty() && d.calls.is_empty());
+    for (token, expected) in replies.into_iter().rev() {
+        let effects = d.composer.answered(token, Err("offline".into()));
+        assert!(
+            matches!(effects.as_slice(), [Effect::BackgroundFailure {session, ..}] if session == &expected)
+        );
+        assert_eq!(d.shown().id, id);
+    }
+    d.composer.send();
+    d.expire();
+    d.save(true);
+    let (_, Call::Voice { session, .. }) = d.call() else {
+        panic!()
+    };
+    assert_eq!(session, original.session);
 }

@@ -505,8 +505,18 @@ impl Composers {
 
     /// The open session as the catalog and the followed Activity show it now.
     pub(crate) fn context(&self, hub: &Hub) -> Option<Context> {
-        let session = hub.open.clone()?;
-        let key = hub.open_key.clone()?;
+        self.context_for(hub, hub.open.clone()?, hub.open_key.clone()?, None)
+    }
+
+    /// A background voice handoff gets a fresh inspection of its own
+    /// session. Never borrow the selected conversation's details or flags.
+    pub(super) fn context_for(
+        &self,
+        hub: &Hub,
+        session: SessionRef,
+        key: String,
+        inspected: Option<Arc<Value>>,
+    ) -> Option<Context> {
         let (mut row, online) = (self.0.deps.rows)(&session.computer, &session.key, &session.name)?;
         let archived = session.archived();
         if archived {
@@ -520,12 +530,13 @@ impl Composers {
             };
         }
         let followed = !archived
+            && inspected.is_none()
             && hub.followed.computer == session.computer
             && hub.followed.key == session.key;
         let details = if followed {
             hub.followed.details.clone()
         } else {
-            None
+            inspected
         };
         let write = if archived {
             None
@@ -908,6 +919,21 @@ impl Composers {
     }
 }
 
+pub(super) fn attachment_support(ctx: &Context) -> (bool, String) {
+    let details = ctx.details.as_deref().unwrap_or(&Value::Null);
+    let attachments_available = details["attachments_supported"]
+        .as_bool()
+        .unwrap_or(ctx.facts.cmd != "opencode");
+    let attachments_reason = details
+        .get("attachments_reason")
+        .and_then(Value::as_str)
+        .unwrap_or(
+            "This native adapter does not support file attachments. Your existing files remain saved; remove them to send text.",
+        )
+        .to_owned();
+    (attachments_available, attachments_reason)
+}
+
 /// The open session's part of the composer view (`renderDetails`,
 /// `SessionsWindow.cpp:3783-3791, 3982-3989`).
 pub(crate) fn session_view(composers: &Composers, hub: &Hub, composer: &Composer) -> SessionView {
@@ -976,16 +1002,7 @@ pub(crate) fn session_view(composers: &Composers, hub: &Hub, composer: &Composer
         },
         reason.is_some(),
     );
-    let attachments_available = details["attachments_supported"]
-        .as_bool()
-        .unwrap_or(ctx.facts.cmd != "opencode");
-    let attachments_reason = details
-        .get("attachments_reason")
-        .and_then(Value::as_str)
-        .unwrap_or(
-            "This native adapter does not support file attachments. Your existing files remain saved; remove them to send text.",
-        )
-        .to_owned();
+    let (attachments_available, attachments_reason) = attachment_support(&ctx);
     let recorded = ctx.recorded();
     // The expiry was formatted when the details came; local time may read
     // files, so it is never formatted under the hub lock.
