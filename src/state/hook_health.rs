@@ -149,7 +149,7 @@ fn report(
 /// Bounded per-run counters; no prompt, paths, tool inputs or payload content.
 /// Called only after the hook receiver has checked native run/conversation.
 pub(super) fn observe(record: &mut Value, event: &Value) {
-    if !string(event, "agent_id").is_empty() {
+    if !hooks::main_hook(string(record, "agent"), event) {
         return;
     }
     let kind = string(event, "hook_event_name");
@@ -522,6 +522,19 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> cli::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kimi_main_is_provider_specific_and_does_not_count_child_events() {
+        let mut record = json!({"agent":"kimi","run_id":"r","conversation_id":"c"});
+        let main = json!({"hook_event_name":"PostCompact","agent_id":"main"});
+        observe(&mut record, &main);
+        assert_eq!(record["hook_observation"]["events"]["PostCompact"]["count"], 1);
+        let before = record["hook_observation"].clone();
+        observe(&mut record, &json!({"hook_event_name":"PostCompact","agent_id":"child"}));
+        observe(&mut record, &json!({"hook_event_name":"SubagentStart","agent_id":"main"}));
+        record["agent"] = json!("claude");
+        observe(&mut record, &main);
+        assert_eq!(record["hook_observation"], before);
+    }
     #[test]
     fn observation_is_bounded_content_free_and_never_crosses_conversation() {
         let mut record = json!({"agent":"claude","run_id":"run-1","conversation_id":"one"});

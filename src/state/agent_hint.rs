@@ -100,7 +100,7 @@ fn admitted(record: &Value, event: &Value) -> bool {
     };
     supported(record)
         && string(event, "hook_event_name") == expected
-        && string(event, "agent_id").is_empty()
+        && hooks::main_hook(string(record, "agent"), event)
         && !string(event, "session_id").is_empty()
         && event["session_id"] == record["conversation_id"]
 }
@@ -360,10 +360,11 @@ mod tests {
             event
         };
         let mut run = record("kimi", "one");
-        assert_eq!(
-            decide(&mut run, &prompt("one", "startup"), true),
-            Some(HINT)
-        );
+        let mut first = prompt("one", "startup");
+        first["agent_id"] = json!("child");
+        assert_eq!(decide(&mut run, &first, true), None);
+        first["agent_id"] = json!("main");
+        assert_eq!(decide(&mut run, &first, true), Some(HINT));
         for source in ["resume", "startup", "compact", "resume"] {
             assert_eq!(decide(&mut run, &prompt("one", source), true), None);
         }

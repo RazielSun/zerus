@@ -305,9 +305,12 @@ peers inject nothing.
 
 The hint points to `hgs guide` with fixed English text, independent of session
 name, computer and hgs version. Claude Code and Codex use the existing
-SessionStart hook context. Kimi uses one UserPromptSubmit JSON `message` per
-conversation, verified on interactive Kimi 2.5.3 launches, not the separate
-`--prompt` mode. DeepSeek hosts started by hgs register the same sentence for
+SessionStart hook context. Interactive Kimi uses one UserPromptSubmit JSON
+`message` per conversation. Kimi 2.11.1 sends `agent_id=main` on the main
+prompt and compaction hooks. The hint, hook counters and manual compaction
+recognize that marker only for Kimi. Child events cannot complete the
+parent's compaction. The separate `--prompt` mode is outside this contract.
+DeepSeek hosts started by hgs register the same sentence for
 hgs-owned main agents; native subagents and sessions opened in the host's own
 UI receive no hint. An already-running host keeps its bridge until its next
 start and is never hot-reloaded. On a host that tracks named prompt sections,
