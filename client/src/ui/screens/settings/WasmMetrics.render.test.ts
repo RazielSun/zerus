@@ -11,7 +11,13 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>()
 const info = { id: "ember.phase-progress", version: "1.0.0", grant: "teams.progress/1" as const,
   digest: "a".repeat(64), sha256: "b".repeat(64) };
 const installed = { ...info, enabled: true };
-const list = (revision: number, ...packages: InstalledMetric[]) => ({ apiVersion: 1, revision, packages });
+const catalog = { apiVersion: 1, kind: "zerus-wasm-catalog", catalogSha256: "c".repeat(64), releases: [] };
+const offer = { ...info, title: "Phase completion", state: "available",
+  link: `zerus://extension/wasm?id=${info.id}&digest=${info.digest}` };
+const list = (revision: number, ...packages: InstalledMetric[]) => ({ apiVersion: 1, revision, packages, catalog });
+const bundle = (revision: number, ...packages: InstalledMetric[]) => ({
+  ...list(revision, ...packages), catalog: { ...catalog, releases: [offer] },
+});
 const calls = () => invoke.mock.calls.map(([, data]) => data.request);
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label)!;
 let dispose: () => void;
@@ -21,8 +27,8 @@ afterEach(() => {
   invoke.mockReset();
   document.body.replaceChildren();
 });
-async function mount() {
-  dispose = render(() => createComponent(WasmMetrics, {}), document.body);
+async function mount(anchor?: string) {
+  dispose = render(() => createComponent(WasmMetrics, { request: anchor ? { anchor } : undefined }), document.body);
   await vi.waitFor(() => expect(button("Refresh").disabled).toBe(false));
 }
 function choose(text: string) {
@@ -99,4 +105,61 @@ it("rejects any metric for a different digest or old grant", async () => {
     invoke.mockResolvedValueOnce({ apiVersion: 1, ...info, kind: "zerus-wasm-metric", source: "module", basisPoints: 1, ...mismatch });
     await expect(wasmMetrics.run(installed, 1, 1)).rejects.toThrow();
   }
+});
+
+it("a matching link opens only review, then installs disabled without accepting a file", async () => {
+  invoke.mockResolvedValueOnce(bundle(0)).mockResolvedValueOnce(bundle(1, { ...installed, enabled: false }));
+  await mount(`wasm-${info.id}@${info.digest}`);
+  const dialog = document.querySelector("dialog[open]");
+  expect(dialog?.textContent).toContain("Phase completion");
+  expect(dialog?.textContent).toContain(info.digest);
+  expect(dialog?.textContent).toContain(info.sha256);
+  expect(document.activeElement).toBe(button("Cancel"));
+  expect(calls()).toEqual([{ action: "list" }]);
+  button("Cancel").click();
+  expect(calls()).toHaveLength(1);
+  button("Review installation").click();
+  button("Install").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(calls()[1]).toEqual({ action: "cataloginstall", revision: 0, id: info.id, digest: info.digest });
+  expect(button("Run once")).toBeUndefined();
+  expect(document.querySelector(".wm-history")?.textContent).toContain(info.digest);
+});
+
+it("refuses a stale link and requires review of both pins on update", async () => {
+  const prior = { ...installed, version: "0.9.9", digest: "5".repeat(64), grant: "activity.tool-outcomes/1" as const };
+  invoke.mockResolvedValueOnce(bundle(3, prior)).mockResolvedValueOnce(bundle(4, { ...installed, enabled: false }));
+  await mount(`wasm-${info.id}@${prior.digest}`);
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("does not match");
+  button("Review update").click();
+  expect(document.querySelector("dialog[open]")?.textContent).toContain("Previous inputs");
+  button("Update").click();
+  await vi.waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(calls()[1]).toEqual({ action: "catalogupdate", revision: 3, id: info.id, digest: info.digest, current: prior.digest });
+  expect(button("Run once")).toBeUndefined();
+});
+
+it.each(["revoked", "withdrawn"] as const)("keeps %s entries visible without enabling or running", async blocked => {
+  const copy = { ...installed, blocked };
+  const entry = { ...offer, link: undefined, state: blocked };
+  invoke.mockResolvedValueOnce({ ...list(2, copy), catalog: { ...catalog, releases: [entry] } });
+  await mount(`wasm-${info.id}@${info.digest}`);
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(button("Enable")).toBeUndefined();
+  expect(button("Disable")).toBeTruthy();
+  expect(button("Remove")).toBeTruthy();
+  expect(button("Run once")).toBeUndefined();
+  expect(button("Review installation")).toBeUndefined();
+  expect(document.querySelector(".wm-history")?.textContent).toContain(info.digest);
+  await expect(wasmMetrics.run(copy, 1, 1)).rejects.toThrow();
+  expect(calls()).toEqual([{ action: "list" }]);
+});
+
+it("rejects a mismatched catalog or an unexpected install URL", async () => {
+  invoke.mockRejectedValueOnce("catalog-pin");
+  await mount();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("different metric catalogs");
+  invoke.mockResolvedValueOnce({ ...list(0), catalog: { ...catalog, releases: [{ ...offer, link: offer.link + "&run=1" }] } });
+  await expect(wasmMetrics.list()).rejects.toThrow();
 });

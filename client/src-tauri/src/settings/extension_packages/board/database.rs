@@ -1,13 +1,13 @@
 //! One local namespace per installation. The package lock remains held for
 //! this bounded exchange. No provider code runs and no native task is touched.
-use super::{Action, Binding, Error, Request, Result, MAX_REVISION};
+use super::{auth, jobs, Action, Binding, Error, Request, Result, MAX_REVISION};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
 
 use zerus_extension_contract::board::PAGE_SIZE as PAGE;
-const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = "
 CREATE TABLE owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1), installation TEXT NOT NULL) STRICT;
 CREATE TABLE tasks(
  task TEXT PRIMARY KEY, title TEXT NOT NULL, assignee TEXT NOT NULL, status TEXT NOT NULL,
@@ -112,7 +112,8 @@ fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
         tx.execute("INSERT INTO owner VALUES(1, ?1)", [key])?;
         tx.commit()?;
     }
-    if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? != 1 {
+    let version = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
+    if !matches!(version, 1 | 2) {
         return Err(Error::Storage);
     }
     let actual: String = connection.query_row(
@@ -122,6 +123,27 @@ fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
     )?;
     if actual != key {
         return Err(Error::Storage);
+    }
+    if version == 1 {
+        // Add constant defaults without rewriting existing history. The
+        // earlier host rejects version 2 rather than bypassing protection.
+        let tx = connection.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE owner ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE tasks ADD COLUMN stages TEXT;
+            ALTER TABLE tasks ADD COLUMN stage INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE tasks ADD COLUMN member TEXT;
+            ALTER TABLE tasks ADD COLUMN link TEXT;
+            ALTER TABLE tasks ADD COLUMN submitted_by TEXT;
+            ALTER TABLE events ADD COLUMN stage INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE events ADD COLUMN stage_name TEXT;
+            ALTER TABLE events ADD COLUMN actor TEXT NOT NULL DEFAULT 'local';
+            ALTER TABLE events ADD COLUMN member TEXT;
+            ALTER TABLE events ADD COLUMN link TEXT;
+            CREATE TABLE members(member TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('lead','member')),fingerprint TEXT NOT NULL UNIQUE) STRICT;
+            CREATE TABLE decisions(revision INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,actor TEXT NOT NULL,verb TEXT NOT NULL,member TEXT NOT NULL,role TEXT NOT NULL) STRICT;
+            PRAGMA user_version=2;")?;
+        jobs::ensure_schema(&tx)?;
+        tx.commit()?;
     }
     Ok(connection)
 }
@@ -139,6 +161,10 @@ pub(in super::super) fn provision(dir: &Path, key: &str) -> Result<()> {
     Ok(())
 }
 
+pub(in super::super) fn ensure_removable(dir: &Path, key: &str) -> Result<()> {
+    jobs::ensure_removable(&database(dir, key, false)?)
+}
+
 fn binding(row: &Row<'_>) -> rusqlite::Result<Option<Binding>> {
     match row.get::<_, Option<String>>("machine")? {
         None => Ok(None),
@@ -149,10 +175,45 @@ fn binding(row: &Row<'_>) -> rusqlite::Result<Option<Binding>> {
     }
 }
 
+fn optional_text(
+    row: &Row<'_>,
+    column: &str,
+    key: &str,
+    value: &mut Value,
+) -> rusqlite::Result<()> {
+    if let Some(s) = row.get::<_, Option<String>>(column)? {
+        value[key] = json!(s);
+    }
+    Ok(())
+}
+
+fn optional_json(row: &Row<'_>, key: &str, value: &mut Value) -> rusqlite::Result<()> {
+    if let Some(text) = row.get::<_, Option<String>>(key)? {
+        value[key] = serde_json::from_str(&text).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                row.as_ref().column_index(key).unwrap_or_default(),
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn task(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut value = json!({"task":row.get::<_,String>("task")?,"title":row.get::<_,String>("title")?,
         "assignee":row.get::<_,String>("assignee")?,"attempt":row.get::<_,i64>("attempt")?,
         "status":row.get::<_,String>("status")?});
+    value["stage"] = json!(row.get::<_, i64>("stage")?);
+    optional_json(row, "stages", &mut value)?;
+    optional_json(row, "link", &mut value)?;
+    optional_text(row, "member", "memberId", &mut value)?;
+    optional_text(row, "submitted_by", "submittedBy", &mut value)?;
+    // Version 1 recorded only local reports. Derive their author on read
+    // so migration never scans the task table under the writer lock.
+    if value["status"] == "review" && value.get("submittedBy").is_none() {
+        value["submittedBy"] = json!("local");
+    }
     if let Some(b) = binding(row)? {
         value["binding"] = json!(b)
     }
@@ -163,6 +224,11 @@ fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut value = json!({"task":row.get::<_,String>("task")?,"attempt":row.get::<_,i64>("attempt")?,
         "assignee":row.get::<_,String>("assignee")?,"revision":row.get::<_,i64>("revision")?,
         "action":row.get::<_,String>("action")?,"requestId":row.get::<_,String>("request")?});
+    value["stage"] = json!(row.get::<_, i64>("stage")?);
+    value["actor"] = json!(row.get::<_, String>("actor")?);
+    optional_text(row, "stage_name", "stageName", &mut value)?;
+    optional_text(row, "member", "memberId", &mut value)?;
+    optional_json(row, "link", &mut value)?;
     if let Some(note) = row.get::<_, Option<String>>("note")? {
         value["note"] = json!(note)
     }
@@ -196,7 +262,7 @@ fn list(db: &Connection, req: &Request, reply: &mut Value) -> Result<()> {
     // when a single conversation has few matches on a very large board.
     let (column, table, order, key) = match req.action {
         List => ("created", "tasks", "< ?1 ORDER BY created DESC", "tasks"),
-        Events => ("revision", "events", "> ?1 ORDER BY revision ASC", "events"),
+        Events | Sync => ("revision", "events", "> ?1 ORDER BY revision ASC", "events"),
         History => (
             "revision",
             "events",
@@ -240,112 +306,232 @@ fn list(db: &Connection, req: &Request, reply: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn write(db: &Connection, req: &Request, revision: u64) -> Result<()> {
+fn check_pin(req: &Request, item: &Value, required: bool) -> Result<()> {
+    if req.attempt.is_none() && !required {
+        return Ok(());
+    }
+    if item["stage"].as_u64() != req.stage || item["attempt"].as_u64() != req.attempt {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
+fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal) -> Result<()> {
     use Action::*;
     if revision > MAX_REVISION {
         return Err(Error::Limit);
     }
-    let (attempt, status, assignee, link) = if req.action == Create {
-        (
-            0,
-            "todo",
-            req.assignee.as_deref().ok_or(Error::Invalid)?.to_owned(),
-            req.binding.clone(),
-        )
+    let task = req.task.as_deref().ok_or(Error::Invalid)?;
+    if !actor.lead() && !matches!(req.action, Start | Submit) {
+        return Err(Error::Permissions);
+    }
+    if let Some(member) = &req.member_id {
+        auth::check_member(db, member)?;
+    }
+    let mut current = if req.action == Create {
+        json!({"task":task,"title":req.title,"status":"todo","attempt":0,"stage":1,
+            "assignee":req.assignee,"stages":req.stages,"memberId":req.member_id,
+            "link":req.link,"binding":req.binding})
     } else {
         let item = load(db, req)?;
-        let mut attempt = item["attempt"].as_u64().ok_or(Error::Storage)?;
-        let mut who = item["assignee"].as_str().ok_or(Error::Storage)?.to_owned();
-        let state = match (item["status"].as_str(), req.action) {
-            (Some("todo"), Start) => {
-                attempt = attempt.checked_add(1).ok_or(Error::Limit)?;
-                "working"
-            }
-            (Some("working"), Submit) => "review",
-            (Some("review"), Return) => "todo",
-            (Some("review"), Accept) => "accepted",
-            (Some("todo" | "working" | "review"), Reassign)
-                if req.assignee.as_ref() != Some(&who) =>
-            {
-                who = req.assignee.clone().ok_or(Error::Invalid)?;
-                "todo"
-            }
-            _ => return Err(Error::Conflict),
-        };
-        let link: Option<Binding> =
-            serde_json::from_value(item["binding"].clone()).map_err(|_| Error::Storage)?;
-        (attempt, state, who, link)
+        check_pin(req, &item, actor.protected() || item["stages"].is_array())?;
+        if matches!(req.action, Start | Submit) && !actor.worker(&item) {
+            return Err(Error::Permissions);
+        }
+        if matches!(req.action, Accept | Return)
+            && actor.protected()
+            && item["submittedBy"] == actor.id
+        {
+            return Err(Error::Permissions);
+        }
+        jobs::ensure_idle(db, task)?;
+        item
     };
-    let attempt = i64::try_from(attempt).map_err(|_| Error::Storage)?;
+    let stage = current["stage"].as_u64().ok_or(Error::Storage)?;
+    let names = current["stages"].as_array();
+    let total = names.map_or(1, Vec::len) as u64;
+    if !(1..=total).contains(&stage) {
+        return Err(Error::Storage);
+    }
+    let label = names
+        .and_then(|a| a[(stage - 1) as usize].as_str())
+        .map(str::to_owned);
+    let status = current["status"].as_str().ok_or(Error::Storage)?.to_owned();
+    match (status.as_str(), req.action) {
+        ("todo", Create) => (),
+        ("todo", Start) => {
+            let previous = current["attempt"].as_u64().ok_or(Error::Storage)?;
+            current["attempt"] = json!(previous.checked_add(1).ok_or(Error::Limit)?);
+            current["status"] = json!("working");
+        }
+        ("working", Submit) => {
+            current["status"] = json!("review");
+            current["submittedBy"] = json!(actor.id);
+        }
+        ("review", Return) => current["status"] = json!("todo"),
+        ("review", Accept) if stage < total => {
+            current["stage"] = json!(stage + 1);
+            current["status"] = json!("todo");
+        }
+        ("review", Accept) => current["status"] = json!("accepted"),
+        ("todo" | "working" | "review", Reassign)
+            if current["assignee"] != json!(req.assignee)
+                || current["memberId"] != json!(req.member_id) =>
+        {
+            current["assignee"] = json!(req.assignee);
+            current["memberId"] = json!(req.member_id);
+            current["status"] = json!("todo");
+        }
+        ("todo" | "working" | "review", Link) if current["link"] != json!(req.link) => {
+            current["link"] = json!(req.link)
+        }
+        ("todo" | "working" | "review", Unlink) if !current["link"].is_null() => {
+            current["link"] = Value::Null
+        }
+        _ => return Err(Error::Conflict),
+    }
+    if current["status"] != "review" {
+        current["submittedBy"] = Value::Null;
+    }
+    let assignee = current["assignee"].as_str().ok_or(Error::Storage)?;
+    let state = current["status"].as_str().ok_or(Error::Storage)?;
+    let member = current["memberId"].as_str();
+    let attempt = current["attempt"].as_i64().ok_or(Error::Storage)?;
+    let next_stage = current["stage"].as_i64().ok_or(Error::Storage)?;
+    let link = (!current["link"].is_null()).then(|| current["link"].to_string());
+    let machine = current["binding"]["machine"].as_str();
+    let conversation = current["binding"]["conversation"].as_str();
     let revision = revision as i64;
-    let machine = link.as_ref().map(|b| &b.machine);
-    let conversation = link.as_ref().map(|b| &b.conversation);
     let changed = if req.action == Create {
-        db.execute(
-            "INSERT INTO tasks(task,title,assignee,status,attempt,created,machine,conversation)
-            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(task) DO NOTHING",
-            params![
-                req.task,
-                req.title,
-                assignee,
-                status,
-                attempt,
-                revision,
-                machine,
-                conversation
-            ],
-        )?
+        let stages = req.stages.as_ref().map(|_| current["stages"].to_string());
+        db.execute("INSERT INTO tasks(task,title,assignee,status,attempt,created,machine,conversation,stages,member,link)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task) DO NOTHING",
+          params![task,req.title,assignee,state,attempt,revision,machine,conversation,stages,member,link])?
     } else {
-        db.execute(
-            "UPDATE tasks SET status=?, attempt=?, assignee=? WHERE task=?",
-            params![status, attempt, assignee, req.task],
-        )?
+        db.execute("UPDATE tasks SET status=?, attempt=?, assignee=?, member=?, link=?, stage=?, submitted_by=? WHERE task=?",
+            params![state,attempt,assignee,member,link,next_stage,current["submittedBy"].as_str(),task])?
     };
     if changed != 1 {
         return Err(Error::Conflict);
     }
     let action = serde_json::to_value(req.action).map_err(|_| Error::Invalid)?;
-    let appended = db.execute(
-        "INSERT INTO events(revision,request,task,attempt,action,assignee,note,machine,conversation)
-         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(request) DO NOTHING",
-        params![revision,req.request_id,req.task,attempt,action.as_str(),assignee,req.note,machine,conversation],
-    )?;
-    if appended != 1 {
+    let count=db.execute("INSERT INTO events(revision,request,task,attempt,action,assignee,note,machine,conversation,stage,stage_name,actor,member,link)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(request) DO NOTHING",
+        params![revision,req.request_id,task,attempt,action.as_str(),assignee,req.note,machine,conversation,stage as i64,label,actor.id,member,link])?;
+    if count != 1 {
         return Err(Error::Conflict);
     }
     Ok(())
 }
 
-pub(super) fn exchange(dir: &Path, key: &str, req: &Request, reply: &mut Value) -> Result<()> {
+// The cursor advances only over committed events. Include at most one
+// current projection per affected task, in the same SQLite snapshot.
+fn sync(db: &Connection, req: &Request, reply: &mut Value, revision: u64) -> Result<()> {
+    let events = reply["events"].as_array().ok_or(Error::Storage)?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut tasks = Vec::new();
+    let mut statement = db.prepare("SELECT * FROM tasks WHERE task=?1")?;
+    for event in events {
+        let id = event["task"].as_str().ok_or(Error::Storage)?;
+        if ids.insert(id) {
+            let item = statement.query_row([id], task)?;
+            if req.binding.is_some() && item["binding"] != json!(req.binding) {
+                return Err(Error::Storage);
+            }
+            tasks.push(item)
+        }
+    }
+    reply["tasks"] = json!(tasks);
+    reply["resume"] =
+        json!({"epoch":reply["epoch"],"after":reply["next"].as_u64().unwrap_or(revision)});
+    Ok(())
+}
+
+pub(super) fn exchange(
+    dir: &Path,
+    key: &str,
+    req: &Request,
+    reply: &mut Value,
+    window: bool,
+) -> Result<()> {
     use Action::*;
     let mut db = database(dir, key, false)?;
     let tx = db.transaction()?;
-    let revision = tx.query_row("SELECT COALESCE(MAX(revision),0) FROM events", [], |r| {
-        r.get::<_, i64>(0)
-    })?;
+    let actor = auth::authorize(&tx, req, window, key, reply)?;
+    let revision=tx.query_row("SELECT max(coalesce((SELECT max(revision) FROM events),0),coalesce((SELECT max(revision) FROM decisions),0))",[],|row|row.get::<_,i64>(0))?;
     let revision = u64::try_from(revision).map_err(|_| Error::Storage)?;
     if revision > MAX_REVISION {
         return Err(Error::Storage);
     }
     reply["revision"] = json!(revision);
     match req.action {
-        List | Events | History => {
+        List | Events | History | Sync => {
             if req.after.is_some_and(|a| a > revision) {
                 return Err(Error::Stale);
             }
             list(&tx, req, reply)?;
+            if req.action == Sync {
+                sync(&tx, req, reply, revision)?;
+            }
         }
         Watch => reply["changed"] = json!(Some(revision) != req.revision),
-        Receipt => reply["receipt"] = receipt(&tx, req)?,
+        Members => auth::listing(&tx, &actor, reply)?,
+        Receipt => {
+            reply["receipt"] = match auth::management_receipt(&tx, req, &actor)? {
+                Some(event) => event,
+                None => receipt(&tx, req)?,
+            }
+        }
+        Job | Jobs => {
+            if req.action == Job && req.revision != Some(revision) {
+                return Err(Error::Stale);
+            }
+            let item = load(&tx, req)?;
+            check_pin(req, &item, req.action == Job)?;
+            if !actor.lead() && !actor.worker(&item) {
+                return Err(Error::Permissions);
+            }
+            if req.action == Job {
+                if duplicate(&tx, req)? {
+                    return Err(Error::Conflict);
+                }
+                if !actor.worker(&item)
+                    && matches!(
+                        req.job.as_ref().and_then(|j| j["op"].as_str()),
+                        Some("claim" | "admit" | "finish" | "drain")
+                    )
+                {
+                    return Err(Error::Permissions);
+                }
+            }
+            jobs::handle(&tx, req, revision, reply, actor.lead(), &actor.id)?;
+        }
         _ => {
             if req.revision != Some(revision) {
                 return Err(Error::Stale);
             }
-            write(&tx, req, revision + 1)?;
-            reply["revision"] = json!(revision + 1);
-            reply["receipt"] = receipt(&tx, req)?;
+            if duplicate(&tx, req)? {
+                return Err(Error::Conflict);
+            }
+            if matches!(req.action, Protect | Grant | Revoke) {
+                auth::manage(&tx, req, &actor, revision + 1, reply)?;
+            } else {
+                write(&tx, req, revision + 1, &actor)?;
+                reply["revision"] = json!(revision + 1);
+                reply["receipt"] = receipt(&tx, req)?;
+            }
         }
     }
     tx.commit()?;
     Ok(())
+}
+
+fn duplicate(db: &Connection, req: &Request) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE request=?1)
+       OR EXISTS(SELECT 1 FROM decisions WHERE request=?1)
+       OR EXISTS(SELECT 1 FROM board_job_receipts WHERE request=?1)",
+        [&req.request_id],
+        |row| row.get(0),
+    )?)
 }

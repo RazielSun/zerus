@@ -5,15 +5,17 @@ Names use provider/project/tag. [@h] means optional @alias.
 
   hgs self --json             identity and zerus:// reference
   hgs [@h] ls                 list sessions
-  hgs [@h] inspect SESSION --summary     compact identity, activity and usage
+  hgs [@h] inspect SESSION --summary     identity and activity
   hgs inspect 'zerus://session?...'   resolve a reference
   hgs guide send              message a session
   hgs guide wait              await another session's result
   hgs guide advisor           consult your Advisor
   hgs guide launch            start a session
   hgs guide delegate          another model
-  hgs guide stop              interrupt, pause, kill or archive
+  hgs guide stop              interrupt or stop
   hgs guide extension         author extensions
+  hgs guide extension-runtime  boards and jobs
+  hgs guide extension-wasm     offline metrics
   hgs guide extension-submit   submit a listing
   hgs guide extension-index    catalog releases
   hgs guide extension-delivery   sign, publish and install
@@ -22,7 +24,7 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs guide team-lead         leading a team
   hgs guide team-choices      ask the owner a design question
   hgs guide team-planning     edit the lead's phase plan
-  hgs guide team-rework       correct team phases and keep acceptance gates
+  hgs guide team-rework       rework and acceptance gates
 
 Rules
 - Plain ls --json previews at most 50 archives. Use archive_page and its

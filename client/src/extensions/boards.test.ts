@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { changeBoard, readBoard, watchBoard, type BoardBinding } from "./boards";
+import { boardHistory, boardMembers, boardRights, changeBoard, changeBoardAccess, readBoard, validStages, watchBoard, type BoardBinding } from "./boards";
 import { packages, type InstalledPackage } from "./packages";
 
 const native = vi.hoisted(() => vi.fn());
@@ -72,4 +72,67 @@ it("requires a matching committed receipt and never resends", async () => {
   const ids = native.mock.calls.map(([, arg]) => JSON.parse(arg.text).requestId);
   expect(ids[0]).toBeTruthy();
   expect(ids[1]).not.toEqual(ids[0]);
+});
+
+const member = binding.machine;
+const token = "b".repeat(64);
+const access = { protected: true, epoch: "e".repeat(64), actor: member, role: "member" as const };
+const task = { task: "one", stage: 1, stages: ["Plan", "Build"], title: "Test", assignee: "A", memberId: member, status: "todo" as const, attempt: 0 };
+
+it("checks role, actor, epoch, stage and link identity before rendering a board", async () => {
+  const page = { ...access, revision: 3, tasks: [task] };
+  const link = { task: binding.conversation, machine: member, project: "project" };
+  native.mockImplementation(async (_, { text }) => {
+    const { token: secret, ...reply } = envelope(text);
+    expect(secret).toBe(token);
+    return { ...reply, ...page, tasks: [{ ...task, link }] };
+  });
+  const result = await readBoard(pin, undefined, undefined, token);
+  expect(result.tasks[0].link).toEqual(link);
+  expect(JSON.stringify(result)).not.toContain(token);
+  for (const edit of [
+    { role: "owner" }, { actor: "owner" }, { epoch: "other" }, { protected: false },
+    ...[{ stage: 3 }, { memberId: "other" }, { stages: ["Plan", "Plan"] }, { link: { ...link, machine: "" } }]
+      .map(change => ({ tasks: [{ ...task, ...change }] })),
+  ]) {
+    native.mockImplementationOnce(async (_, { text }) => ({ ...envelope(text), ...page, ...edit }));
+    await expect(readBoard(pin, undefined, undefined, token)).rejects.toBe("storage");
+  }
+  expect(validStages(["one"])).toBe(true);
+  expect(validStages(["Plan", "plan"])).toBe(false);
+  expect(validStages(["one", "two "])).toBe(false);
+  expect(validStages(Array.from({ length: 13 }, (_, i) => String(i)))).toBe(false);
+  expect(validStages(["🚀".repeat(61)])).toBe(false);
+});
+
+it("reserves working actions for the exact member, separates lead authority and excludes self-review", () => {
+  const page = { ...access, revision: 3, tasks: [task] };
+  const lead = { ...page, role: "lead" as const };
+  expect(boardRights(page, task)).toEqual({ lead: false, work: true, review: false });
+  expect(boardRights(page, { ...task, memberId: binding.conversation }).work).toBe(false);
+  expect(boardRights(page, { ...task, memberId: undefined }).work).toBe(false);
+  expect(boardRights(lead, task).work).toBe(false);
+  expect(boardRights(lead, { ...task, memberId: undefined, submittedBy: member }))
+    .toEqual({ lead: true, work: true, review: false });
+  expect(boardRights(lead, { ...task, submittedBy: binding.conversation }).review).toBe(true);
+});
+
+it("accepts only the requested management receipt and never replays token issuance", async () => {
+  const credential = { memberId: member, role: "lead", token };
+  const replyTo = (text: string) => {
+    const reply = envelope(text);
+    const receipt = { revision: reply.revision, requestId: reply.requestId, action: reply.action, actor: "local", memberId: member, role: "lead" };
+    return { ...reply, credential, receipt, actor: receipt.actor };
+  };
+  native.mockImplementationOnce(async (_, { text }) => replyTo(text));
+  expect(await changeBoardAccess(pin, 2, { action: "protect" })).toEqual(credential);
+  native.mockImplementationOnce(async (_, { text }) => ({ ...replyTo(text), credential: { ...credential, memberId: binding.conversation } }));
+  await expect(changeBoardAccess(pin, 2, { action: "grant", role: "lead" })).rejects.toBe("storage");
+  expect(native).toHaveBeenCalledTimes(2);
+  native.mockImplementationOnce(async (_, { text }) => ({ ...envelope(text), members: [credential] }));
+  expect(await boardMembers(pin, 3)).toEqual([{ memberId: member, role: "lead" }]);
+  native.mockImplementationOnce(async (_, { text }) => ({ ...envelope(text), members: [credential, credential] }));
+  await expect(boardMembers(pin, 3)).rejects.toBe("storage");
+  native.mockImplementationOnce(async (_, { text }) => ({ ...envelope(text), events: [{ ...task, revision: 3, action: "link", stageName: "Plan", actor: member }] }));
+  expect((await boardHistory(pin, task.task)).events[0]).toMatchObject({ stageName: "Plan", actor: member });
 });

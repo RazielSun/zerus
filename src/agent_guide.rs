@@ -14,6 +14,14 @@ const TOPICS: &[(&str, &str)] = &[
     ("stop", include_str!("agent_guide/stop.md")),
     ("extension", include_str!("agent_guide/extension.md")),
     (
+        "extension-runtime",
+        include_str!("agent_guide/extension-runtime.md"),
+    ),
+    (
+        "extension-wasm",
+        include_str!("agent_guide/extension-wasm.md"),
+    ),
+    (
         "extension-submit",
         include_str!("agent_guide/extension-submit.md"),
     ),
@@ -36,7 +44,7 @@ const TOPICS: &[(&str, &str)] = &[
     ),
 ];
 const USAGE: &str =
-    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
+    "usage: hgs guide [send|wait|advisor|launch|delegate|stop|extension|extension-runtime|extension-wasm|extension-submit|extension-index|extension-delivery|tasks|team|team-lead|team-choices|team-planning|team-rework]";
 
 pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     let text = match args {

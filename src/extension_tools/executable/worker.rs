@@ -10,6 +10,7 @@ use wasmi::{
 mod limits;
 
 pub(super) fn receive(digest: &str, validate_only: bool) -> Result<String> {
+    super::package::admit_module(digest)?;
     let bad = || issue("worker", "Invalid aggregate worker request.");
     limits::apply().map_err(|_| bad())?;
     let mut bytes = Vec::new();

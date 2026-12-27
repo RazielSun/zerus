@@ -2,6 +2,7 @@
 //! cannot name a path, command, peer, environment or live data projection.
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use zerus_client_core::{
@@ -28,6 +29,17 @@ pub(crate) enum Request {
     },
     Update {
         text: String,
+        id: String,
+        digest: String,
+        revision: u64,
+        current: String,
+    },
+    CatalogInstall {
+        id: String,
+        digest: String,
+        revision: u64,
+    },
+    CatalogUpdate {
         id: String,
         digest: String,
         revision: u64,
@@ -76,14 +88,21 @@ fn invocation(request: Request) -> Result<Invocation, &'static str> {
     let action = match &request {
         Request::List => "list",
         Request::Check { .. } => "check",
-        Request::Install { .. } => "install",
-        Request::Update { .. } => "update",
+        Request::Install { .. } | Request::CatalogInstall { .. } => "install",
+        Request::Update { .. } | Request::CatalogUpdate { .. } => "update",
         Request::Enable { .. } => "enable",
         Request::Disable { .. } => "disable",
         Request::Remove { .. } => "remove",
         Request::Run { .. } => "run",
     };
-    let mut args = vec!["extension".into(), "wasm".into(), action.into()];
+    let mut args = vec!["extension".into(), "wasm".into()];
+    if matches!(
+        &request,
+        Request::CatalogInstall { .. } | Request::CatalogUpdate { .. }
+    ) {
+        args.push("catalog".into());
+    }
+    args.push(action.into());
     let mut stdin = None;
     let mut add_file = |text: String| -> Result<(), &'static str> {
         if text.is_empty() || text.len() > MAX_FILE {
@@ -147,7 +166,18 @@ fn invocation(request: Request) -> Result<Invocation, &'static str> {
                     revision,
                     current,
                 } => (Some(text), id, digest, revision, Some(current)),
-                Request::Enable {
+                Request::CatalogUpdate {
+                    id,
+                    digest,
+                    revision,
+                    current,
+                } => (None, id, digest, revision, Some(current)),
+                Request::CatalogInstall {
+                    id,
+                    digest,
+                    revision,
+                }
+                | Request::Enable {
                     id,
                     digest,
                     revision,
@@ -189,7 +219,20 @@ fn invocation(request: Request) -> Result<Invocation, &'static str> {
     })
 }
 
-fn exchange(call: Invocation) -> Result<Value, &'static str> {
+// Reject a mixed desktop/CLI installation before any read, mutation or run.
+// The WebView cannot select the pin or pass a replacement catalog.
+fn pin_catalog(call: &mut Invocation) {
+    const BYTES: &[u8] = include_bytes!("../../../../examples/extensions/wasm-catalog.json");
+    call.args.splice(
+        2..2,
+        [
+            "--catalog-pin".into(),
+            format!("{:x}", Sha256::digest(BYTES)),
+        ],
+    );
+}
+
+fn exchange(mut call: Invocation) -> Result<Value, &'static str> {
     let _guard = WORK.try_acquire().map_err(|_| "busy")?;
     let program = zerus_client_core::default_hgs();
     let home = std::env::var("HOME").map_err(|_| UNAVAILABLE)?;
@@ -205,7 +248,8 @@ fn exchange(call: Invocation) -> Result<Value, &'static str> {
         env.push(("XDG_DATA_HOME", folder.to_str().ok_or(UNAVAILABLE)?));
     }
     let checking = call.args[2] == "check";
-    match run_isolated_limited(&program, &call, &env, 32768) {
+    pin_catalog(&mut call);
+    match run_isolated_limited(&program, &call, &env, 64 * 1024) {
         Ok(Exit::Code {
             code: 0,
             stdout,
@@ -220,6 +264,9 @@ fn exchange(call: Invocation) -> Result<Value, &'static str> {
         Ok(Exit::Code { stderr, .. }) => {
             let value: Value = serde_json::from_str(&stderr).unwrap_or_default();
             Err(match value["error"].as_str() {
+                Some("catalog-pin") => "catalog-pin",
+                Some("withdrawn") => "withdrawn",
+                Some("revoked") => "revoked",
                 Some("digest") if checking => "invalid",
                 Some(
                     "stale" | "revision" | "digest" | "current" | "installed" | "unchanged"
@@ -265,6 +312,33 @@ pub(crate) async fn extension_wasm(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn catalog_changes_use_only_the_embedded_source_and_current_pins() {
+        let hash = "3".repeat(64);
+        let old = "4".repeat(64);
+        let mut req = json!({"action":"catalogupdate","id":"ember.phase-progress","digest":hash,"revision":7,"current":old});
+        let mut call = invocation(serde_json::from_value(req.clone()).unwrap()).unwrap();
+        assert_eq!(
+            call.args[2..],
+            [
+                "catalog",
+                "update",
+                "ember.phase-progress",
+                "--digest",
+                &hash,
+                "--revision",
+                "7",
+                "--current",
+                &old
+            ]
+        );
+        assert!(call.stdin.is_none());
+        pin_catalog(&mut call);
+        assert!(pin(&call.args[3]));
+        assert_eq!(call.args[2], "--catalog-pin");
+        req["text"] = json!("untrusted");
+        assert!(serde_json::from_value::<Request>(req).is_err());
+    }
     #[test]
     fn install_passes_reviewed_bytes_only_on_stdin() {
         let hash = "a".repeat(64);

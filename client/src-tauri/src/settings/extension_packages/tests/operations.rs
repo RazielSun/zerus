@@ -189,6 +189,17 @@ fn requests_are_bounded_and_fail_closed_without_echoing_input() {
 }
 
 fn journal(pin: &str, issued: u64, clear: bool, revision: u64, reviewer: u8) -> Value {
+    incident_for(ID, "0.1.0", pin, issued, clear, revision, reviewer)
+}
+fn incident_for(
+    id: &str,
+    version: &str,
+    pin: &str,
+    issued: u64,
+    clear: bool,
+    revision: u64,
+    reviewer: u8,
+) -> Value {
     use ed25519_dalek::{Signer, SigningKey};
     use zerus_extension_contract::incidents::Bulletin;
     fn hex(bytes: &[u8]) -> String {
@@ -198,7 +209,7 @@ fn journal(pin: &str, issued: u64, clear: bool, revision: u64, reviewer: u8) -> 
     let review = SigningKey::from_bytes(&[reviewer; 32]);
     let op = hex(operator.verifying_key().as_bytes());
     let re = hex(review.verifying_key().as_bytes());
-    let event = json!({"at":1000,"case":7,"id":ID,"version":"0.1.0","digest":pin,"action":"block","reason":"privacy"});
+    let event = json!({"at":1000,"case":7,"id":id,"version":version,"digest":pin,"action":"block","reason":"privacy"});
     let mut events = vec![event.clone()];
     if clear {
         let mut next = event;
@@ -312,4 +323,56 @@ fn invalid_authority_or_expired_admission_cannot_initialize_a_profile() {
     req["text"] = json!(text);
     assert_eq!(send(dir.path(), req), Err(Error::Publisher));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn blocking_an_extension_freezes_jobs_without_trapping_the_installation() {
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let dir = TempDir::new_in(root).unwrap();
+    let path = dir.path();
+    let text = include_str!("../../../../../../crates/extension-contract/examples/board.json");
+    let digest = Preview::parse(text).unwrap().digest;
+    let id = "ember.board";
+    send(path, package(text, 0, None)).unwrap();
+    send(
+        path,
+        json!({"action":"enable","id":id,"digest":digest,"revision":1}),
+    )
+    .unwrap();
+    let call = |action: &str, revision: u64, extra: Value| {
+        let mut req = json!({"api":"board.tasks/1","action":action,"id":id,"digest":digest,"packageRevision":2,
+            "task":"sample","requestId":uuid::Uuid::new_v4().to_string(),"revision":revision});
+        req.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        send(path, json!({"action":"board","text":req.to_string()})).unwrap();
+    };
+    call("create", 0, json!({"title":"Draft","assignee":"Editor"}));
+    call("start", 1, json!({}));
+    call(
+        "job",
+        2,
+        json!({"attempt":1,"stage":1,"job":{"op":"enqueue","recipe":"manifest/1","sha256":"c".repeat(64)}}),
+    );
+    send(
+        path,
+        incident_for(id, "1.0.0", &digest, now() - 60, false, 2, 9),
+    )
+    .unwrap();
+    let read =
+        json!({"api":"board.tasks/1","action":"list","id":id,"digest":digest,"packageRevision":3});
+    assert_eq!(
+        send(path, json!({"action":"board","text":read.to_string()})),
+        Err(Error::Permissions)
+    );
+    send(
+        path,
+        json!({"action":"disable","id":id,"digest":digest,"revision":3}),
+    )
+    .unwrap();
+    change(
+        &Packages::new(path, false),
+        json!({"action":"remove","id":id,"current":digest,"revision":4}),
+    )
+    .unwrap();
 }

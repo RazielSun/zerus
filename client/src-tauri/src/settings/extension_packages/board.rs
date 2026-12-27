@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use std::path::Path;
 use tauri::State;
 
+mod auth;
 mod database;
+mod jobs;
+pub(super) use database::ensure_removable;
 pub(super) use database::provision;
 #[cfg(test)]
 mod tests;
@@ -23,20 +26,27 @@ pub(super) fn contributed(manifest: &Manifest) -> bool {
 
 #[tauri::command]
 pub async fn extension_board(
+    window: tauri::Webview,
     identity: State<'_, crate::identity::Identity>,
     packages: State<'_, Packages>,
     text: String,
 ) -> Result<Value> {
-    if !identity.is_switch()
+    if window.label() != crate::MAIN_WINDOW
+        || !identity.is_switch()
         || std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|s| !s.is_empty())
     {
         return Err(Error::Permissions);
     }
     let packages = packages.inner().clone();
-    background(move || packages.board(&text)).await
+    background(move || packages.board_request(&text, true)).await
 }
 
-pub(super) fn execute(req: &Request, dir: &Path, snapshot: &Snapshot) -> Result<Value> {
+pub(super) fn execute(
+    req: &Request,
+    dir: &Path,
+    snapshot: &Snapshot,
+    window: bool,
+) -> Result<Value> {
     if req.package_revision != snapshot.revision {
         return Err(Error::Stale);
     }
@@ -45,6 +55,17 @@ pub(super) fn execute(req: &Request, dir: &Path, snapshot: &Snapshot) -> Result<
         .iter()
         .find(|p| p.manifest.id() == req.id && p.digest == req.digest)
         .ok_or(Error::Stale)?;
+    // Do not accept delegated access if this version no longer provides
+    // the workspace where the owner can inspect and revoke grants.
+    if (req.token.is_some() || matches!(req.action, Action::Job | Action::Jobs))
+        && !item
+            .manifest
+            .contributions()
+            .iter()
+            .any(|c| c.query == WORKSPACE)
+    {
+        return Err(Error::Permissions);
+    }
     if !item.enabled
         || snapshot.blocked(&item.manifest, &item.digest)
         || !item
@@ -72,6 +93,6 @@ pub(super) fn execute(req: &Request, dir: &Path, snapshot: &Snapshot) -> Result<
     if let Some(id) = &req.request_id {
         reply["requestId"] = json!(id)
     }
-    database::exchange(dir, key, req, &mut reply)?;
+    database::exchange(dir, key, req, &mut reply, window)?;
     Ok(reply)
 }

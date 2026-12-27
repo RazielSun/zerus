@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 const PREFIX: &str = "zerus://extension/install?id=";
+const WASM: &str = "zerus://extension/wasm?id=";
 const DIGEST: &str = "&digest=";
 pub const LIMIT: usize = PREFIX.len() + zerus_extension_contract::MAX_ID_BYTES + DIGEST.len() + 64;
 
@@ -15,7 +16,10 @@ impl Link {
         if raw.len() > LIMIT {
             return None;
         }
-        let (id, hash) = raw.strip_prefix(PREFIX)?.split_once(DIGEST)?;
+        let (id, hash) = raw
+            .strip_prefix(PREFIX)
+            .or_else(|| raw.strip_prefix(WASM))?
+            .split_once(DIGEST)?;
         if id.len() > zerus_extension_contract::MAX_ID_BYTES
             || !id.contains('.')
             || !id.split('.').all(|label| {
@@ -41,7 +45,11 @@ impl Link {
     }
 
     fn anchor(self) -> String {
-        format!("install-{}", self.0[PREFIX.len()..].replace(DIGEST, "@"))
+        let (kind, rest) = self.0.strip_prefix(WASM).map_or_else(
+            || ("install", &self.0[PREFIX.len()..]),
+            |rest| ("wasm", rest),
+        );
+        format!("{kind}-{}", rest.replace(DIGEST, "@"))
     }
 }
 
@@ -88,6 +96,20 @@ mod tests {
             if opts.sessions && opts.extension_review.as_ref() == Some(&link))
         );
         assert!(crate::cli::parse(&[args[0].clone(), url, "--version".into()]).is_err());
+    }
+    #[test]
+    fn metric_activation_cannot_carry_install_or_run_directives() {
+        let hash = "c".repeat(64);
+        let url = format!("{WASM}ember.phase-progress{DIGEST}{hash}");
+        let link = Link::parse(&url).unwrap();
+        assert!(
+            matches!(crate::cli::parse(&["--extension-url".into(),url.clone()]), Ok(crate::cli::Command::Run(opts))
+            if opts.sessions && opts.extension_review.as_ref() == Some(&link))
+        );
+        assert_eq!(link.anchor(), format!("wasm-ember.phase-progress@{hash}"));
+        for suffix in ["&enable=1", "&run=1", "&file=x", "&id=x.y", "#fragment"] {
+            assert!(Link::parse(&format!("{url}{suffix}")).is_none());
+        }
     }
     #[test]
     fn rejects_authority_confusion_and_extras() {

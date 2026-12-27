@@ -131,3 +131,76 @@ cat "$HOME/reply"
         envelope
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn sync_commits_only_valid_pages_and_keeps_stable_offline_pagination() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = &temp.path().canonicalize().unwrap();
+    let helper = dir.join(if cfg!(target_os = "macos") {
+        "Applications/hgs-tray.app/Contents/MacOS/hgs-tray"
+    } else {
+        ".local/bin/hgs-tray"
+    });
+    fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    fs::write(
+        &helper,
+        "#!/bin/sh\ncat > \"$HOME/request\"\ncat \"$HOME/reply\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let desc = board(dir, &["--describe"], "", true);
+    let mut request = desc["example"].clone();
+    request["action"] = json!("sync");
+    request["after"] = json!(0);
+    let body = request.to_string();
+    let page = |lo: u64, hi: u64| {
+        let mut reply = request.clone();
+        let mut events = vec![];
+        let mut tasks = vec![];
+        for n in lo..=hi {
+            let mut receipt = desc["examples"]["receiptEvent"].clone();
+            let id = format!("row-{}", if n == 22 { 1 } else { n });
+            receipt["revision"] = json!(n);
+            receipt["task"] = json!(id);
+            events.push(receipt);
+            tasks.push(json!({"task":id,"stage":1,"title":format!("Revision {n}"),"attempt":0,"status":"todo","assignee":"Editor"}));
+        }
+        let epoch = "c".repeat(64);
+        reply.as_object_mut().unwrap().extend(json!({"actor":"local","role":"local","epoch":epoch,"apiVersion":1,"kind":"zerus-board",
+            "tasks":tasks,"events":events,"revision":hi,"resume":{"after":hi,"epoch":epoch}}).as_object().unwrap().clone());
+        reply
+    };
+    let sync = |page: Value, ok| {
+        fs::write(dir.join("reply"), page.to_string()).unwrap();
+        board(dir, &["--replica", "north", "-"], &body, ok)
+    };
+    assert_eq!(sync(page(1, 20), true)["replica"]["after"], 20);
+    let mut malformed = page(21, 21);
+    malformed["tasks"][0]["link"] = json!({"token":"must-not-persist"});
+    assert_eq!(sync(malformed, false)["error"], "unknown");
+    let mut wrong = page(21, 21);
+    wrong["tasks"][0]["task"] = json!("other");
+    assert_eq!(sync(wrong, false)["error"], "unknown");
+    assert_eq!(board(dir, &["--offline", "north"], "", true)["after"], 20);
+    sync(page(21, 21), true);
+    let envelope: Value = serde_json::from_slice(&fs::read(dir.join("request")).unwrap()).unwrap();
+    let actual: Value = serde_json::from_str(envelope["text"].as_str().unwrap()).unwrap();
+    assert_eq!(actual["after"], 20);
+    assert_eq!(actual["epoch"], "c".repeat(64));
+    let older = board(dir, &["--offline", "north"], "", true)["next"].to_string();
+    sync(page(22, 22), true);
+    fs::remove_file(helper).unwrap();
+    let last = board(dir, &["--offline", "north", &older], "", true);
+    assert_eq!(last["tasks"][0]["title"], "Revision 22");
+    assert_eq!(last["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        board(dir, &["--replica", "../south", "-"], &body, false)["error"],
+        "invalid"
+    );
+    assert_eq!(
+        board(dir, &["--remote", "unknown", "-"], &body, false)["error"],
+        "permissions"
+    );
+}

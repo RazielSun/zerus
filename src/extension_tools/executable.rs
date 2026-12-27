@@ -37,7 +37,17 @@ const TOOLS: &str = "activity.tool-outcomes/1";
 const METRICS: &str = "zerus-wasm-metric";
 const MAX_PACKAGE: usize = 8 * 1024;
 const MAX_INSTALLED: usize = 32;
+const MAX_RELEASES: usize = 32;
+const MAX_CATALOG: usize = 256 * 1024;
+const CATALOG: &str = "zerus-wasm-catalog";
 const PACKAGE_HELP: &str = "hgs extension wasm --describe
+hgs extension wasm catalog [list|--describe]
+hgs extension wasm catalog install ID --digest HEX --revision N
+hgs extension wasm catalog update ID --digest HEX --revision N --current OLD
+hgs extension wasm catalog publish FILE --digest HEX --sha256 HEX --title TITLE
+hgs extension wasm catalog withdraw ID --digest HEX
+hgs extension wasm catalog revoke --sha256 HEX
+hgs extension wasm catalog check FILE
 hgs extension wasm pack ID VERSION FILE --sha256 HEX --grant GRANT
 hgs extension wasm check FILE
 hgs extension wasm list
@@ -47,6 +57,8 @@ hgs extension wasm enable|disable|remove ID --digest HEX --revision N
 hgs extension wasm run ID --digest HEX --grant teams.progress/1 --accepted N --remaining N
 hgs extension wasm run ID --digest HEX --grant activity.tool-outcomes/1 --finished N --failed N
 
+Catalog publish, withdraw and revoke print a proposed build snapshot for review.
+Check it before inclusion. These commands do not change a running catalog.
 Linux (x86-64 or arm64) and macOS. Pack reads a reviewed raw Wasm file.
 Use - for package JSON from stdin. Check returns the canonical package digest.
 Compare it with a trusted pin. Use the store revision from list. Review any
@@ -60,14 +72,33 @@ fn grants() -> serde_json::Value {
     ])
 }
 
+fn catalog_spec() -> serde_json::Value {
+    json!({
+        "apiVersion":1,"kind":CATALOG,"source":"embedded","supported":SUPPORTED,
+        "maxReleases":MAX_RELEASES,"maxBytes":MAX_CATALOG,"automaticRuns":false,
+        "states":["available","older","withdrawn","revoked"],
+        "withdrawn":"package digest","revoked":"raw module sha256",
+        "reviewLink":"zerus://extension/wasm?id=ID&digest=HEX",
+        "candidateOutput":["publish","withdraw","revoke"],
+        "commands":{
+            "list":[],"install":["ID","--digest","HEX","--revision","N"],
+            "update":["ID","--digest","HEX","--revision","N","--current","OLD"],
+            "check":["FILE"],"withdraw":["ID","--digest","HEX"],"revoke":["--sha256","HEX"],
+            "publish":["FILE","--digest","HEX","--sha256","HEX","--title","TITLE"]
+        }
+    })
+}
+
 pub(super) fn packages(args: &[OsString]) -> Result<String> {
     match args {
         [flag] if flag == "--help" || flag == "-h" => Ok(PACKAGE_HELP.to_owned()),
+        [cmd,flag] if cmd=="catalog" && flag=="--describe" => Ok(catalog_spec().to_string()),
         [flag] if flag == "--describe" => Ok(json!({
             "apiVersion":1, "kind":METRICS, "supported":SUPPORTED,
             "offline":true, "automaticReads":false, "automaticRuns":false,
             "installEnabled":false, "updateEnabled":false,
             "maxInstalled":MAX_INSTALLED, "maxPackageBytes":MAX_PACKAGE,
+            "catalog":catalog_spec(),
             "package":{"schema":1,"kind":METRICS,
                 "fields":["schema","kind","id","version","grant","sha256","wasm"],
                 "id":"publisher.name, lowercase extension ID, excluding studio, zerus and review",

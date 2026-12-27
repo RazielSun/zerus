@@ -2351,3 +2351,22 @@ it("blocks an unsafe offer in the catalog before native preview but leaves a cle
   expect(card(other.manifest.id).textContent).toContain("Review installation");
   expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_package_preview")).toHaveLength(0);
 });
+
+it("routes a metric link to its separate inventory and never to an unrelated package", async () => {
+  const writes = await mount();
+  const offer = { id: "ember.phase-progress", version: "1.0.0", grant: "teams.progress/1", title: "Phase completion",
+    sha256: "a".repeat(64), digest: "b".repeat(64), state: "available" };
+  const link = `zerus://extension/wasm?id=${offer.id}&digest=${offer.digest}`;
+  ipc.invoke.mockResolvedValueOnce({ apiVersion: 1, revision: 0, packages: [],
+    catalog: { apiVersion: 1, kind: "zerus-wasm-catalog", catalogSha256: "c".repeat(64), releases: [{ ...offer, link }] } });
+  reveal(`wasm-${offer.id}@${offer.digest}`);
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(offer.title));
+  expect(writes).toEqual([]);
+  expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "extension_wasm")).toEqual([
+    ["extension_wasm", { request: { action: "list" } }],
+  ]);
+  click(dialog(), "Cancel");
+  filter("catalog").click();
+  expect(host.querySelector(".wasm-metrics")).toBeNull();
+  expect(dialog()).toBeNull();
+});

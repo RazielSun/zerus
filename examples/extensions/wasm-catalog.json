@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "kind": "zerus-wasm-catalog",
+  "releases": [
+    {
+      "title": "Phase completion",
+      "digest": "025eaf98a225ceeb4d1884eee7ed538b03e3995067dd902ae97bc13be11eb48c",
+      "package": {
+        "schema": 1,
+        "kind": "zerus-wasm-metric",
+        "id": "ember.phase-progress",
+        "version": "1.0.0",
+        "grant": "teams.progress/1",
+        "sha256": "f7c9640bbf9096246b26fc2613b95e548c4d1dc3159527558316fc24bfd929fe",
+        "wasm": "AGFzbQEAAAABBwFgAn9/AX8DAgEABxABDHN1bW1hcml6ZV92MQAACiYBJAEBfyAAIAFqIQIgAkUEf0F/BSAAQZDOAGwgAkEBdmogAm4LCwAmBG5hbWUCHwEAAwAIYWNjZXB0ZWQBCXJlbWFpbmluZwIFdG90YWw="
+      }
+    },
+    {
+      "title": "Tool failure rate",
+      "digest": "bcc99c67f18b948d613d4defcac2674aac814a3b902c5b3fed7e50fdbaaa3762",
+      "package": {
+        "schema": 1,
+        "kind": "zerus-wasm-metric",
+        "id": "ember.tool-failures",
+        "version": "1.0.0",
+        "grant": "activity.tool-outcomes/1",
+        "sha256": "1c11604f6516dcd2c19527b07605dacb3a153abae2c9c9503071fb7c3851feef",
+        "wasm": "AGFzbQEAAAABBwFgAn9/AX8DAgEABxABDHN1bW1hcml6ZV92MQAACiYBJAEBfyAAIAFqIQIgAkUEf0F/BSABQZDOAGwgAkEBdmogAm4LCwAjBG5hbWUCHAEAAwAIZmluaXNoZWQBBmZhaWxlZAIFdG90YWw="
+      }
+    }
+  ],
+  "withdrawn": [],
+  "revoked": []
+}

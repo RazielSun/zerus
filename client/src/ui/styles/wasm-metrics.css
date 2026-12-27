@@ -1,5 +1,23 @@
 @layer components {
   .wasm-metrics, .wm-review { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .wasm-metrics :is(h3, h4, strong) { font-size: var(--fs-md); font-weight: 600; }
+  .wasm-metrics > h4 { margin-block: 22px 10px; }
+  .wasm-metrics p, .wm-review p { line-height: 1.5; color: var(--z-color-text-2); }
+  .wasm-metrics > p { margin-block: 8px; }
+  .wm-review p { margin-block: 8px 4px; }
+  .wm-review code { display: block; margin-bottom: 12px; }
+  .wasm-metrics :is([role=alert], [role=status]), .wm-state.blocked { color: var(--z-color-warn); }
+  .wm-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+  .wm-name { display: flex; min-width: 0; gap: 10px; align-items: center; }
+  .wm-name small { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; color: var(--z-color-muted); font-size: var(--fs-xs); }
+  .wm-icon {
+    display: grid; place-items: center; flex: none;
+    width: 34px; height: 34px; border-radius: var(--z-radius-md);
+    color: var(--z-color-violet); background: var(--z-color-violet-bg);
+  }
+  .wm-icon.phase, .wm-state.active { color: var(--z-color-accent); background: var(--z-color-accent-bg); }
+  .wm-state { padding: 3px 8px; border-radius: var(--z-radius-sm); color: var(--z-color-text-2); background: var(--z-color-hover); }
+  .wasm-metrics article > p { margin-block: 12px; }
   .wasm-metrics article {
     padding: 16px;
     margin-block: 14px;
@@ -24,6 +42,11 @@
   .wasm-metrics output { color: var(--z-color-accent); font-weight: 600; }
   :is(.wasm-metrics, .wm-review) summary { cursor: pointer; margin-block: 12px; }
   :is(.wasm-metrics, .wm-review) code { user-select: text; overflow-wrap: anywhere; white-space: normal; }
-  .wasm-metrics button { min-height: 34px; }
-  @media (pointer: coarse) { .wasm-metrics button { min-height: 44px; } }
+  .wm-offers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+  .wm-offers article { display: flex; flex-direction: column; align-items: start; margin: 0; }
+  .wm-offers button { margin-top: auto; color: var(--z-color-accent); }
+  .wm-history { margin-block: 18px; }
+  .wm-history details { margin-inline-start: 14px; }
+  .wasm-metrics button.btn.small { min-height: 34px; height: auto; padding: 5px 11px; max-width: 100%; white-space: normal; font-size: var(--fs-sm); }
+  @media (pointer: coarse) { .wasm-metrics :is(button.btn.small, button.btn) { min-height: 44px; } }
 }

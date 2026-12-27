@@ -44,12 +44,15 @@ example, returning a stage to an author may create a new attempt in one
 provider and a fresh project assignment in another. Showing the prior
 report must never authorize a decision on its replacement.
 
-## Remaining work for an external provider
+## Coverage beyond the release workflow
 
-The board starter exercises local registration, independent records and
-paged recovery today. The following steps extend that foundation to
-authenticated roles, native links, remote execution and provider-owned
-workflows.
+The [board SDK](extension-boards.md) supports staged review, per-board
+roles, links to native tasks, remote event pages, offline projections
+and a leased queue for building a reviewed manifest. The [metric
+catalog](executable-extensions.md) exercises a separate compute grant.
+Neither API admits a general-purpose background process. A provider with
+its own task engine, designer and build brokers still needs broader
+contracts. Evaluate those additions against the following requirements.
 
 1. **Read-only board.** Register independent pages, sidebar actions,
    participant or lead tabs, session workflows and settings through

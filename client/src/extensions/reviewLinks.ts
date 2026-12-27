@@ -23,7 +23,7 @@ export function watchReviewLinks(port: ReviewPort) {
         again = false;
         const anchor = await port.take();
         latest = anchor ?? latest;
-        if (!stopped && !again && latest && /^install-[a-z][a-z0-9.-]{2,95}@[a-f0-9]{64}$/.test(latest)) {
+        if (!stopped && !again && latest && /^(?:install|wasm)-[a-z][a-z0-9.-]{2,95}@[a-f0-9]{64}$/.test(latest)) {
           await port.open(latest);
           latest = null;
         }

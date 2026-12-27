@@ -1,4 +1,4 @@
-# Add a local task board
+# Add a task board and coordinate a release
 
 A package can add a page to **Boards**, a **Board** tab to Sessions, or
 both. Zerus renders the controls and stores the records on this computer.
@@ -42,9 +42,9 @@ identity. A subagent activity view does not supply one.
 
 An assignee is a label. It grants no authority, sends no notification and
 starts no agent. A binding is a local association, not proof of membership.
-The CLI accepts synthetic UUIDs without looking up a live session. Neither
-grant provides an authenticated reviewer role, native Tasks access, a Teams
-worker, remote synchronization, arbitrary UI code or a new execution grant.
+The CLI accepts synthetic UUIDs without looking up a live session. Use board protection to assign work to a specific credential. The host
+provides these operations independently of the package render permissions.
+It accepts no extension-provided program, path, agent or shell command.
 
 ## Operate from an agent
 
@@ -77,7 +77,7 @@ hgs extension board create.json
 The desktop checks the installed package ID, digest, enabled state, safety
 policy and specific contribution on every operation. Use the top-level
 `revision` of `installed` as `packageRevision`. The board has a separate
-`revision` shared by all its views. A successful write advances it once.
+`revision` shared by all its views. Task and access decisions advance it once. Each build has its own revision.
 Both the event and the task change commit in one SQLite transaction.
 
 For a tab, use `"api":"board.assigned/1"` and include `binding` on every
@@ -113,7 +113,7 @@ carry a saved position across removal and reinstallation.
 
 ### Write and reconcile
 
-Each write requires `task`, the current board `revision` and a fresh
+Each task write requires `task`, the current board `revision` and a fresh
 `requestId`. UUIDs must be nonzero, canonical and lowercase. Task IDs match
 `^[a-z0-9][a-z0-9_-]{0,63}$`. Trim nonempty text. Title, assignee and
 note limits are 160, 60 and 500 Unicode scalar values. Only notes allow
@@ -126,7 +126,9 @@ line feeds. Control and direction override characters are rejected.
 | `submit` | `note` | `working` becomes `review` |
 | `return` | `note` | `review` becomes `todo`, keep report |
 | `reassign` | different `assignee` | Any unfinished task returns to `todo` |
-| `accept` | none | `review` becomes `accepted`, final |
+| `accept` | none | Advance to the next stage or mark the last one `accepted` |
+| `link` | `link` | Associate an unfinished task with a native task |
+| `unlink` | none | Clear that reference, leaving the native task untouched |
 
 On success compare `receipt.requestId`, `receipt.task`, `receipt.action`
 and `receipt.revision` with the intended change. On an uncertain result
@@ -146,6 +148,133 @@ lock and this request did not reach the board. Wait for the next read,
 refresh both revisions and review the action. Never automate write retries.
 For `storage`, inspect the private store before continuing. The CLI reports a fixed hint and a field path where possible.
 
+## Design the workflow
+
+Use `hgs extension board --describe` to check `workflowVersion: 1`. Page
+and tab API majors stay independent of host command versions. The following
+examples show **additional fields**, to be merged into the pinned base
+request. Never reuse sample identifiers as request IDs.
+
+On create, optionally supply 1–12 distinct stage names of up to 60
+characters. In the desktop choose **Add stage** and **Link a Zerus task**.
+A link records the selected computer, project key and native task UUID.
+Opening it requires a matching project on the selected computer. It cannot
+send a task to an agent, change the native task or start another session.
+
+```json
+{"stages":["Build","Check"],"link":{"machine":"10000000-1111-4444-aaaa-000000000001","project":"sample","task":"20000000-1111-4444-aaaa-000000000001"}}
+```
+
+Include both `stage` and `attempt` from the row on all later writes to a
+staged or protected task. The first pair is 1 and 0. Start increments
+the attempt, including after a return or stage transition. The report
+and review receipts retain the stage they concern. Reassignment returns
+the current stage to todo. A link change keeps the current stage and status.
+
+## Control access
+
+Protection is an explicit, one-way choice per installation. The local
+main window retains owner access. The CLI has no owner flag. Protect
+the workspace before sharing a credential. Only the successful protect
+or grant response reveals the new token. Pass it in the `token` field
+through private stdin. Never put it in argv, logs, screenshots or a task.
+
+| Workspace action | Additional fields | Result |
+| --- | --- | --- |
+| `protect` | revision, requestId | Require tokens on CLI reads and writes, issue first lead token |
+| `members` | none | Up to 128 active member IDs and roles |
+| `grant` | revision, requestId, role | Issue a `lead` or `member` credential |
+| `revoke` | revision, requestId, memberId | Invalidate another credential immediately |
+
+Use `credential.memberId` for assignments. Only that member can start
+and submit the assigned task. Omit memberId on create or reassign for
+lead work. Members can read the board. Roles do not isolate task text
+from other members. Owners and leads manage membership and review reports.
+On protected boards the submitting identity cannot accept or return its
+own work. This separates credentials, without proving there are two people.
+A lead can issue another credential. The model assumes a trusted local
+account and SSH access to the board host. It cannot isolate users who can
+edit that host's files.
+
+The reply's actor and epoch identify the caller. Read list again under a
+new credential. Membership receipts never recover the secret. After losing
+a grant response, inspect the receipt, revoke the new ID and issue a new
+grant. After losing initial protection, do this from the owner window.
+Revocation leaves assignment history intact. Reassign abandoned tasks.
+Delegation and jobs are suspended if a version drops the workspace.
+
+## Resume on another computer
+
+The authoritative database stays on one computer. Obtain its enabled
+package pins and a board token there. An agent can stream its prepared
+JSON to these commands using an existing, configured SSH alias. No
+remote shell text comes from the manifest.
+
+```sh
+hgs extension board --remote ALIAS -
+hgs extension board --remote ALIAS --replica release -
+hgs extension board --offline release
+hgs extension board --offline release 21
+```
+
+Start with `{"action":"sync","after":0}` plus the pins and credential.
+Each page provides up to 20 ordered events and the **current** row for
+each affected task from one snapshot. Rows can already reflect later
+events. Use events for history and replace rows by ID. Membership changes
+and filtered scopes can leave gaps in revision numbers. Without a named
+replica, merge `resume` (epoch and after) into each subsequent request.
+Continue while `next` exists. Use the final resume pair on a later refresh.
+
+With `--replica NAME`, always submit after 0. A short local name accepts
+lowercase ASCII letters, digits and hyphens. The CLI resumes automatically
+and commits one page, its current task rows and the cursor atomically.
+A failed read leaves the previous cursor usable. A new installation,
+credential, binding or source needs a new replica. Explicitly review new
+package pins before continuing after an upgrade. No automatic write replay.
+
+The private cache under `extension-board-replicas-v1` in the local state
+directory holds at most 512 events plus current task rows, with a SQLite
+limit of 65,536 pages. Offline reads return 20 rows ordered by first
+observation. Pass the returned `next` number as the optional final argument.
+A cache can be incomplete or stale. Revocation prevents further reads from
+the source and cannot recall previously downloaded data. The CLI stores
+neither request credentials nor a queue of offline writes.
+
+## Run a reviewed build
+
+Open a working task and expand **Build package**, or inspect
+`hgs extension runner --describe`. The built-in recipe `manifest/1`
+composes and checks one exact local draft in a fresh private directory.
+The worker selects its own file. Only the approved digest, job metadata
+and result cross the board connection. The manifest stays with the worker.
+A receipt records an authenticated report, not independent evidence that
+a remote artifact is correct. Validate the returned manifest before use.
+
+1. Produce a draft with `hgs extension draft FILE`. Hash the exact draft
+   bytes with SHA-256. A lead sends `action: job` with task, stage,
+   attempt, revision, requestId and `job` containing op `enqueue`,
+   recipe `manifest/1` and lowercase `sha256`. The request ID is the job ID.
+2. On the assigned worker, construct the runner's `stdinExample` with
+   fresh pins, credential and request ID. Use the job ID and revision 1.
+   Run `hgs extension runner --remote ALIAS --draft FILE --sha256 HEX`.
+   Omit the remote option on the board host. This single-use worker
+   claims, obtains admission, checks the manifest and reports completion.
+3. Read `action: jobs` with task and `job` containing `op: status` and
+   the job ID, or `op: latest` for the latest job. Inspect the receipts
+   before another decision, especially after any lost reply. Each job
+   transition uses a fresh request ID and the last observed job revision.
+4. Cancel before admission to stop a queued or claimed job. After admission
+   cancellation requests draining. Only the worker confirms drain. A
+   120-second lease expiry produces an unknown outcome. Check the original
+   worker before the lead resolves it as abandoned. No automatic requeue.
+
+There is one open job per task, up to 32 open jobs and four leased workers
+per board. At 256 jobs only older terminal jobs behind the current board
+revision can be evicted. Active jobs block task transitions and normal
+replacement. Incident policy can freeze access immediately. A blocked
+package can still be disabled or removed. A retained queue requires review
+when access returns. No build automatically approves, signs or publishes.
+
 ## Storage and recovery
 
 Each installation gets a private database in `extension-boards-v1` beside
@@ -155,6 +284,8 @@ contribution has no access to the retained records. Removal disconnects
 the database. Reinstallation starts a new board even with the same package
 ID and digest. Disconnected files are retained locally.
 
+Schema 2 upgrades version 1 on first access. Previously submitted reports
+are attributed to the local actor. Older hosts refuse the upgraded database.
 Keep a consistent backup of the entire private package store and board
 directory together while there are no writers. A missing database or an
 installation mismatch stops access. Restoring an older coherent backup
