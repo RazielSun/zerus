@@ -319,6 +319,8 @@ it("reviews exactly what is submitted, enables separately, and requires explicit
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   expect(document.activeElement).toBe(host.querySelector("#pkg-title"));
   expect(host.querySelector(".pkg-identity h3")?.textContent).toBe(sample.id);
+  expect(host.querySelector(".pkg-grants h4")?.textContent).toBe("What this package can show");
+  expect(host.querySelector(".pkg-added")).toBeNull();
   expect(host.querySelector(".pkg-grants")?.textContent).toContain("Count sessions needing attention");
   expect(host.querySelector(".pkg-grants")?.textContent).not.toContain("overview.attention.read/1");
   expect(host.querySelector(".pkg-details details[open]")).toBeNull();
@@ -376,12 +378,38 @@ it("keeps a chosen file private until review, clears a failed selection and only
   expect(mutations).toEqual([]);
 });
 
+it("names only the new access first when adding a background filter to two existing counters", async () => {
+  const { mutations } = await mount([installed]);
+  const manifest = {
+    ...sample, version: "0.2.0",
+    requires: { extensions: 1, features: ["overview.metric/1", "sessions.view/1", "overview.attention/1",
+      "overview.offline/1", "sessions.background/1"] },
+    contributes: [...sample.contributes, mixed.contributes[1]],
+    permissions: [...sample.permissions, "sessions.view.render/1"],
+  };
+  button("Import JSON…").click();
+  write(JSON.stringify(manifest));
+  ipc.invoke.mockResolvedValueOnce({ ...next, manifest });
+  button("Review package").click();
+  await vi.waitFor(() => expect(button("Update")).toBeTruthy());
+  const groups = [...host.querySelectorAll(".pkg-grants section")].map(group => [
+    group.querySelector("h4")?.textContent, ...[...group.querySelectorAll("li")].map(row => row.textContent),
+  ]);
+  expect(groups).toEqual([
+    ["Added permissions", "Show background sessions"],
+    ["Unchanged permissions", "Count sessions needing attention", "Count sessions without current data"],
+  ]);
+  expect([...host.querySelectorAll("dialog .pkg-permissions code")].map(row => row.textContent))
+    .toEqual(manifest.permissions);
+  expect(mutations).toEqual([]);
+});
+
 it("compares changed permissions in both directions for update and rollback without writing", async () => {
   const newer = { ...next, manifest: { ...mixed, id: sample.id, version: "0.2.0" } as PackageManifest };
   const { mutations } = await mount([{ ...installed, ...newer, previous: first }]);
   button("Roll back…").click();
-  expect(host.querySelector(".pkg-added")?.parentElement?.textContent).toContain("Count sessions without current data");
-  expect(host.querySelector(".pkg-removed")?.textContent).toContain("Show background sessions");
+  expect(host.querySelector(".pkg-added li")?.textContent).toBe("Count sessions without current data");
+  expect(host.querySelector(".pkg-removed li")?.textContent).toBe("Show background sessions");
   button("Cancel").click();
   button("Import JSON…").click();
   const later = { ...first, manifest: { ...sample, version: "0.3.0" } as PackageManifest };
@@ -389,8 +417,8 @@ it("compares changed permissions in both directions for update and rollback with
   ipc.invoke.mockResolvedValueOnce(later);
   button("Review package").click();
   await vi.waitFor(() => expect(button("Update")).toBeTruthy());
-  expect(host.querySelector(".pkg-added")?.parentElement?.textContent).toContain("Count sessions without current data");
-  expect(host.querySelector(".pkg-removed")?.textContent).toContain("Show background sessions");
+  expect(host.querySelector(".pkg-added li")?.textContent).toBe("Count sessions without current data");
+  expect(host.querySelector(".pkg-removed li")?.textContent).toBe("Show background sessions");
   expect(host.querySelectorAll(".pkg-added")).toHaveLength(1);
   expect(mutations).toEqual([]);
 });
@@ -405,6 +433,7 @@ it("shows replacement and rollback versions and pins both digests for an update"
   button("Review package").click();
   await vi.waitFor(() => expect(button("Update")).toBeTruthy());
   expect(host.querySelector("dialog")?.textContent).toContain("Replacing installed version 0.1.0");
+  expect([...host.querySelectorAll(".pkg-grants h4")].map(h => h.textContent)).toEqual(["Unchanged permissions"]);
   button("Back").click();
   expect(button("Update")).toBeUndefined();
   button("Review package").click();
@@ -438,7 +467,7 @@ it("reviews a mixed package with separate host labels and discards the old revie
   expect(JSON.parse(host.querySelector("textarea")!.value)).toEqual(mixed);
   button("Review package").click();
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
-  const labels = () => [...host.querySelectorAll("dialog li")].map(el => el.textContent);
+  const labels = () => [...host.querySelectorAll("dialog .pkg-capabilities li")].map(el => el.textContent);
   expect(labels()).toEqual(["Needs attention", "Background sessions on connected computers"]);
   button("Back").click();
   button("Load example").click();
@@ -480,7 +509,7 @@ it("reviews exactly the selected-session counts, installs disabled and shows the
     expect(owner.textContent).toContain("0.1.0");
     expect(details.textContent).toContain("Zerus shows counts for the selected session in the side panel.");
     expect(details.textContent).toContain("The package receives no session text.");
-    expect([...details.querySelectorAll("li")].map(el => el.textContent)).toEqual(["Plan progress", "Subagent activity"]);
+    expect([...details.querySelectorAll(".pkg-capabilities li")].map(el => el.textContent)).toEqual(["Plan progress", "Subagent activity"]);
     expect([...details.querySelectorAll(".pkg-permissions code, .pkg-fingerprint code")].map(el => el.textContent))
       .toEqual(["session.progress.render/1", "session.subagents.render/1", "SHA-256 " + cards.digest]);
     expect(details.textContent).not.toContain("Background sessions");
@@ -520,7 +549,7 @@ it("reviews only loaded Activity counts and keeps the device comparison manageab
   button("Review package").click();
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   const details = host.querySelector("dialog .pkg-details")!;
-  expect(details.querySelector("li")?.textContent).toBe("Activity breakdown");
+  expect(details.querySelector(".pkg-capabilities li")?.textContent).toBe("Activity breakdown");
   expect(details.textContent).toContain("The package receives no session text.");
   expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
   expect(details.textContent).toContain("Only you can start a separate count of retained history on this computer.");
@@ -578,7 +607,7 @@ it("reviews each group and event kind before installation and leaves custom coun
   await vi.waitFor(() => expect(button("Install")).toBeTruthy());
   const check = (selector: string) => {
     const details = host.querySelector(selector)!;
-    expect(details.querySelector("li")?.textContent).toBe("Activity groups");
+    expect(details.querySelector(".pkg-capabilities li")?.textContent).toBe("Activity groups");
     expect(details.querySelector(".pkg-permissions code")?.textContent).toBe("activity.groups.render/1");
     expect(details.textContent).toContain("256 recent entries already loaded in Activity, excluding inherited entries.");
     expect(details.textContent).toContain("A Stop event with an assistant message counts as AgentMessage.");

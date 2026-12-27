@@ -171,6 +171,22 @@ fn tutorial_round_trip_uses_the_installed_command() {
     fs::write(dir.join("listing.json"), catalog.to_string()).unwrap();
     let verified = run(dir, &["catalog", "check", "listing.json"], 0);
     assert_eq!(verified["packages"][0]["digest"], digest);
+    let retired = run(
+        dir,
+        &[
+            "catalog",
+            "build",
+            "ember",
+            "--withdraw",
+            "first.json",
+            "--withdraw",
+            "next.json",
+        ],
+        0,
+    );
+    assert_eq!(retired["packages"], json!([]));
+    assert_eq!(retired["withdrawn"][0]["digest"], preview["digest"]);
+    assert_eq!(retired["withdrawn"][1]["digest"], digest);
     assert!(!dir.join("state").exists() && !dir.join("config").exists());
 }
 
@@ -223,7 +239,17 @@ fn an_agent_can_build_from_the_embedded_guide_without_an_account() {
         String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
     };
     assert!(text(&["extension", "--help"]).contains("hgs guide extension"));
+    let build = text(&["extension", "catalog", "build", "--help"]);
+    assert_eq!(build, text(&["extension", "catalog", "build", "-h"]));
+    assert!(build.contains("catalog build NAMESPACE"));
+    assert!(build.contains("--withdraw old.json --withdraw new.json"));
+    assert_eq!(
+        run(dir, &["catalog", "build", "ember", "--withdraw"], 2)["error"],
+        "usage"
+    );
     let guide = text(&["guide", "extension"]);
+    assert!(guide.contains("all computers"));
+    assert!(text(&["guide", "extension-submit"]).contains("tools/withdraw.py"));
     let draft = guide
         .lines()
         .map(str::trim)
@@ -296,6 +322,17 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     );
     assert_eq!(api["submission"]["independentReview"], true);
     assert_eq!(api["submission"]["repository"], "ufna/zerus-extensions");
+    assert_eq!(
+        api["submission"]["withdraw"],
+        json!([
+            "python3",
+            "-B",
+            "tools/withdraw.py",
+            "PACKAGE_ID",
+            "--digest",
+            "CURRENT_DIGEST"
+        ])
+    );
     assert_eq!(api["index"]["repository"], "ufna/zerus");
     let schema = run(dir, &["schema", "--draft"], 0);
     assert_eq!(schema["required"], json!(["id", "version", "contributes"]));
@@ -312,6 +349,20 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
             assert_eq!(rule["since"], entry["since"]);
             assert_eq!(rule["slot"], slot["slot"]);
             assert_eq!(rule["supported"], slot["minor"]);
+            let data_use = rule["dataUse"].as_str().unwrap();
+            assert!(!data_use.is_empty());
+            match slot["slot"].as_str().unwrap() {
+                "overview.metric/1" => {
+                    assert_eq!(rule["coverage"], "allComputers");
+                    assert!(data_use.contains("all computers"));
+                    if rule["query"] == "overview.offline/1" {
+                        assert!(data_use.contains("status feed"));
+                    }
+                }
+                "sessions.view/1" => assert_eq!(rule["coverage"], "filteredSessions"),
+                "session.inspector/1" => assert_eq!(rule["coverage"], "selectedSession"),
+                other => panic!("missing scope check for {other}"),
+            }
             let option = &variants[count];
             assert_eq!(option["properties"]["query"]["const"], entry["query"]);
             assert!(option["properties"].get("scope").is_none());
@@ -462,6 +513,11 @@ fn discovery_exposes_delegated_actions_without_granting_authority() {
         json!(["hgs", "guide", "extension-delivery"])
     );
     assert_eq!(api["delivery"]["startsDisabled"], true);
+    assert_eq!(api["delivery"]["fixedArgumentOrder"], true);
+    assert_eq!(
+        api["delivery"]["signedUpdate"],
+        "update SIGNED ID --digest HEX --revision R --current OLD_HEX --key PUB --expect-sha256 SHA"
+    );
     for command in [
         "sign", "publish", "digest", "enable", "install", "update", "disable",
     ] {
