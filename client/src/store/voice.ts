@@ -18,6 +18,7 @@ export interface VoiceShown {
   key: string; id: string; state: VoiceState; recording: boolean; hint: string | null;
   /** Recording: Stop and preview keeps the recording for review (Qt's voiceStopPreview). */
   stop_preview?: boolean;
+  countdown?: number | null;
   video_preview: boolean; voice_enabled: boolean; voice_icon: string; voice_label: string; voice_detail: string;
   needs_save?: boolean; review_provider?: boolean; duration_ms?: number; waveform?: number[]; checking_providers?: boolean; retry_authorized?: boolean;
   mode_visible: boolean; mode_enabled: boolean; mode_icon: string; mode_label: string;
@@ -31,6 +32,7 @@ export interface VoiceShown {
 }
 export type VoiceAsk = { kind: "direct_audio"; host: string; account: string; model: string; warning: string; ticket: number } | { kind: "cold_cache"; warning: string; ticket: number } | { kind: "discard"; session: string; ticket: number };
 export type VoiceInput = { kind: "update"; input_visible: boolean } | { kind: "press" | "finish_recording" | "send" | "discard" | "refresh" }
+  | { kind: "countdown_elapsed"; ticket: number }
   | { kind: "save_again"; id: string } | { kind: "stop"; forget_send: boolean } | { kind: "choose_provider"; index: number }
   | { kind: "confirm"; ticket: number; confirmed: boolean } | { kind: "playing"; playing: boolean }
   | { kind: "inserted"; token: number; inserted: "refused" };
@@ -64,13 +66,44 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
   const [stopPlayback, setStopPlayback] = createSignal(0);
   let context: VoiceContext | undefined, scope = "", closed = false;
   let opened: Promise<void> | undefined, changing = false, pending = false;
+  // One clock per composer. Activity can virtualize or remount the card.
+  // Never run this timer from restored metadata or from a card component.
+  const [sendDeadline, setSendDeadline] = createSignal(0);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    setSendDeadline(0);
+  };
   const input = async (command: VoiceInput) => {
     if (closed || !context || !opened) return;
+    if (command.kind === "stop" || command.kind === "discard" || command.kind === "refresh"
+        || command.kind === "choose_provider" || (command.kind === "playing" && command.playing)) clearTimer();
     const target = context;
     try {
       await opened;
-      if (!closed && context === target) await port.input(owner, target.handle, command.kind === "update" ? { ...command, input_visible: target.visible } : command);
+      if (!closed && context?.key === target.key && context.handle === target.handle)
+        await port.input(owner, target.handle, command.kind === "update" ? { ...command, input_visible: context.visible } : command);
     } catch (failure) { port.notice(String(failure)); }
+  };
+  const stopCountdown = () => {
+    if (shown()?.countdown != null) void input({ kind:"stop", forget_send:false });
+  };
+  const arm = (next: VoiceShown) => {
+    clearTimer();
+    const ticket = next.countdown;
+    if (ticket == null || !next.id || next.state !== "preview") return;
+    const deadline = performance.now() + 3000;
+    setSendDeadline(deadline);
+    const finish = () => {
+      if (closed || shown()?.countdown !== ticket || shown()?.id !== next.id || context?.key !== next.key) return;
+      const left = deadline - performance.now();
+      if (left > 0) { timer = setTimeout(finish, Math.ceil(left)); return; }
+      timer = undefined;
+      // The host checks the time, the ticket and the current conversation again.
+      void input({kind:"countdown_elapsed", ticket});
+    };
+    timer = setTimeout(finish, 3000);
   };
   const receive = (event: VoiceOut) => {
     if (closed) return;
@@ -78,6 +111,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       case "shown":
         if (event.shown.key === context?.key) {
           if (event.shown.id && event.shown.id !== receipt()?.id) setReceipt(undefined);
+          if (shown()?.countdown !== event.shown.countdown || shown()?.id !== event.shown.id) arm(event.shown);
           setShown(event.shown);
         }
         break;
@@ -117,7 +151,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     finally { changing = false; }
   };
   return {
-    shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner,
+    shown, receipt, ask, permission, notice, frame, mirrored, error, stopPlayback, owner, sendDeadline, stopCountdown,
     follow(next: VoiceContext | undefined) {
       const identity = JSON.stringify(next);
       if (identity === scope || closed) return;
@@ -127,7 +161,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
       if (!next && previous && opened) {
         void opened.then(() => { if (!closed && !context) return port.input(owner, previous.handle, { kind: "stop", forget_send: true }); }).catch(() => {});
       }
-      if (moved) { setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setPermission(false); setNotice(undefined); setStopPlayback((n) => n + 1); }
+      if (moved) { clearTimer(); setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setPermission(false); setNotice(undefined); setStopPlayback((n) => n + 1); }
       if (!next) return;
       if (!opened) {
         opened = port.open(owner, receive, (bytes) => { if (!closed && shown()?.key === context?.key && shown()?.video_preview) setFrame(bytes); });
@@ -147,6 +181,7 @@ export function createVoice(port: VoicePort, owner: string = crypto.randomUUID()
     },
     closeNotice() { setNotice(undefined); },
     async close() {
+      clearTimer();
       closed = true; context = undefined; setReceipt(undefined); setShown(undefined); setFrame(undefined); setAsk(undefined); setNotice(undefined);
       try { await opened; if (opened) await port.close(owner); } catch { /* Opening failed; no action to retry. */ }
     },

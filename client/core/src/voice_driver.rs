@@ -113,6 +113,7 @@ pub enum Input {
     },
     Press,
     FinishRecording,
+    CountdownElapsed(u64),
     /// Stop and preview. Backgrounding the app alone never requests a stop.
     Stop {
         forget_send: bool,
@@ -357,7 +358,11 @@ impl Loop {
         let composer = &mut self.composer;
         match message {
             Message::Preview(id, reply) => {
-                reply(composer.preview(&id));
+                let preview = composer.preview(&id);
+                if preview.is_some() {
+                    composer.cancel_countdown();
+                }
+                reply(preview);
                 Vec::new()
             }
             Message::Input(input) => match input {
@@ -368,6 +373,9 @@ impl Loop {
                 } => composer.update(target, input_visible, preferences),
                 Input::Press => composer.press(),
                 Input::FinishRecording => composer.finish_recording(),
+                Input::CountdownElapsed(ticket) => {
+                    composer.countdown_elapsed(ticket, Instant::now())
+                }
                 Input::Stop { forget_send } => composer.stop_recording(forget_send),
                 Input::Send => composer.send(),
                 Input::SaveAgain(id) => composer.save_again(&id),
@@ -381,6 +389,9 @@ impl Loop {
                 },
                 Input::Inserted { token, inserted } => composer.inserted(token, inserted),
                 Input::Playing(playing) => {
+                    if playing {
+                        composer.cancel_countdown();
+                    }
                     self.playing = playing;
                     Vec::new()
                 }
@@ -515,7 +526,9 @@ impl Loop {
                 Effect::PermissionRecovery => (self.sink)(Out::PermissionRecovery),
                 Effect::Ask(ask) => {
                     let (ticket, cold) = match &ask {
-                        Ask::ColdCache { ticket, .. } | Ask::DirectAudio { ticket, .. } => (*ticket, true),
+                        Ask::ColdCache { ticket, .. } | Ask::DirectAudio { ticket, .. } => {
+                            (*ticket, true)
+                        }
                         Ask::Discard { ticket, .. } => (*ticket, false),
                     };
                     self.asks.insert(ticket, cold);

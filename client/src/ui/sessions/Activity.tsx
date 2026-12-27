@@ -327,12 +327,16 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     clear(); setPosition(0); setDuration(it.durationMs); setError("");
   }));
   createEffect(() => { if (pageHidden()) clear(); });
+  createEffect(on(() => controls.driver()?.stopPlayback(), (stopped, previous) => {
+    if (previous != null && stopped != null && stopped !== previous) clear();
+  }));
   onCleanup(clear);
   const ratio = () => duration() > 0 ? clamp(position() / duration(), 0, 1) : 0;
   const play = async (seekTo?: number) => {
     const current = target();
     const preview = localPreview(), draftId = it.draftId;
     if ((!current && !(preview && draftId)) || loading()) return;
+    preview?.stopCountdown();
     if (!claim?.current()) claim = mediaPlayback.take(clear, () => { if (loading()) clear(); else player?.pause(); });
     const mine = claim;
     setRetainedMediaId(it.id);
@@ -370,7 +374,7 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     if ((!target() && !localPreview()) || !duration()) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const next = Math.round(clamp((e.clientX - r.left) / r.width, 0, 1) * duration());
-    if (objectUrl && player && claim?.current()) { player.currentTime = next / 1000; setPosition(next); }
+    if (objectUrl && player && claim?.current()) { localPreview()?.stopCountdown(); player.currentTime = next / 1000; setPosition(next); }
     else void play(next);
   };
   return (

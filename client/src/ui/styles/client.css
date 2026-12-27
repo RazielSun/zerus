@@ -31,6 +31,10 @@
   .set-group-head h3 { font-size: var(--fs-md); font-weight: 600; }
   .set-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 20px; align-items: center; padding: 12px 0; }
   .set-group > .set-row + .set-row { border-top: 1px solid var(--z-color-divider); }
+  .voice-send-option { display: flex; padding: 12px 0; gap: 12px; align-items: flex-start; cursor: pointer; }
+  .voice-send-option + .voice-send-option { border-top: 1px solid var(--z-color-divider); }
+  .voice-send-option input { margin: 3px 0 0; accent-color: var(--z-color-accent); }
+  .voice-send-option .set-hint { display: block; }
   .set-row-text { min-width: 0; }
   .set-label { display: block; font-size: var(--fs-md); color: var(--z-color-text); font-weight: 500; }
   .set-hint { margin-top: 3px; color: var(--z-color-dim); font-size: var(--fs-sm); line-height: 1.45; max-width: 600px; }

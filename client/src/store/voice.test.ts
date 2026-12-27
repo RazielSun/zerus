@@ -16,6 +16,43 @@ function setup() {
 }
 
 describe("the main session's voice driver", () => {
+  it("expires exactly once, three seconds after the first view of this attempt", async () => {
+    vi.useFakeTimers();
+    try {
+      const a = setup(); a.store.follow(context); await tick();
+      const view = shown({countdown: 12});
+      a.out({kind:"shown", shown:view});
+      await vi.advanceTimersByTimeAsync(2000);
+      a.out({kind:"shown", shown:{...view}});
+      a.store.follow({...context, visible:false}); await tick();
+      vi.mocked(a.port.input).mockClear();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(a.port.input).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(a.port.input).toHaveBeenCalledExactlyOnceWith("private-owner",1,{kind:"countdown_elapsed",ticket:12});
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(a.port.input).toHaveBeenCalledTimes(1);
+      await a.store.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["stop","discard","play","move","close"] as const)("cancels the timer on %s without waiting for IPC", async action => {
+    vi.useFakeTimers();
+    try {
+      const a = setup(); a.store.follow(context); await tick();
+      a.out({kind:"shown",shown:shown({countdown: 9})});
+      await vi.advanceTimersByTimeAsync(2999);
+      if (action==="move") a.store.follow({...context, key:"other", handle:2});
+      else if (action==="close") await a.store.close();
+      else if (action==="play") void a.store.input({kind:"playing",playing:true});
+      else if (action==="stop") a.store.stopCountdown();
+      else void a.store.input({kind:"discard"});
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(vi.mocked(a.port.input).mock.calls.some(([, , input])=>input.kind==="countdown_elapsed")).toBe(false);
+      if (action!=="close") await a.store.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("the notice chip opens the microphone recovery or the notice as it read, and a session change drops it", async () => {
     const a = setup(); a.store.follow(context); await tick();
     a.store.openNotice();

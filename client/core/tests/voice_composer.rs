@@ -89,6 +89,17 @@ impl Driver {
         }
     }
 
+    fn expire(&mut self) {
+        let ticket = self.shown().countdown.expect("three-second countdown");
+        assert!(!self.shown().send_enabled);
+        let effects = self.composer.countdown_elapsed(ticket, elapsed());
+        self.take(effects);
+        assert!(self
+            .composer
+            .countdown_elapsed(ticket, elapsed())
+            .is_empty());
+    }
+
     fn save(&mut self, ok: bool) -> StoredDraft {
         let (token, _, draft) = self.saves.pop_front().expect("a save");
         let effects = self.composer.saved(token, ok);
@@ -125,6 +136,10 @@ fn providers() -> Value {
                      {"id": "cloud", "available": true}]}]})
 }
 
+fn elapsed() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(3)
+}
+
 fn pcm(seconds: usize) -> Vec<u8> {
     vec![1u8; seconds * 32000]
 }
@@ -148,10 +163,10 @@ fn send_while_recording_saves_then_sends_once() {
     driver.take(effects);
     driver.composer.elapsed(2);
     let shown = driver.shown();
-    assert_eq!(shown.voice_label, "Send (0:02)");
+    assert_eq!(shown.voice_label, "Finish (0:02)");
     assert_eq!(
         shown.hint.as_deref(),
-        Some("Recording. Space to send, Esc to preview.")
+        Some("Recording. Space starts a 3-second countdown. Esc keeps a preview.")
     );
     assert_eq!(shown.providers[0].label, "arch / Whisper");
     // Send while recording: stop, save, then send.
@@ -170,6 +185,7 @@ fn send_while_recording_saves_then_sends_once() {
     assert_eq!(recording.form_state["kind"], "voice_message");
     // The submit is checkpointed before anything is sent.
     assert!(driver.calls.is_empty());
+    driver.expire();
     let checkpoint = driver.save(true);
     assert_eq!(checkpoint.form_state["submitted"], true);
     assert_eq!(driver.composer.state(), State::Submitting);
@@ -263,6 +279,7 @@ fn space_follows_the_latched_action_and_escape_always_keeps_the_recording() {
                 assert!(driver.composer.finish_recording().is_empty());
                 assert!(driver.calls.is_empty());
             } else {
+                driver.expire();
                 assert_eq!(driver.save(true).form_state["submitted"], true);
                 assert_eq!(driver.calls.len(), 1);
                 assert_eq!(driver.shown().state, State::Submitting);
@@ -332,6 +349,7 @@ fn playback_reads_only_the_exact_saved_recording_without_any_delivery_effect() {
     assert_eq!(before, (driver.saves.len(), driver.calls.len()));
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     assert!(
         driver.composer.preview(&id).is_none(),
         "delivery locks playback"
@@ -347,6 +365,7 @@ fn preview_then_send_and_a_lost_answer_is_only_checked() {
     assert_eq!(shown.send_label, "Send voice");
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     driver.save(true);
     let (token, _) = driver.call();
     driver.answer(token, Err("connection lost".into()));
@@ -378,6 +397,7 @@ fn an_interrupted_send_reopens_uncertain_and_cancel_asks_the_computer() {
     let mut first = preview();
     let effects = first.composer.send();
     first.take(effects);
+    first.expire();
     let checkpoint = first.save(true);
     // The app quit here. The saved draft reopens uncertain.
     let next = Arc::new(AtomicU64::new(100));
@@ -441,9 +461,154 @@ fn a_cold_cache_asks_and_a_changed_composer_sends_nothing() {
     };
     let effects = driver.composer.send_confirmed(ticket, true);
     driver.take(effects);
+    driver.expire();
     assert_eq!(driver.composer.state(), State::Submitting);
     // A ticket is answered once.
     assert!(driver.composer.send_confirmed(ticket, true).is_empty());
+}
+
+#[test]
+fn countdown_cannot_race_a_stop_rearm_or_an_early_callback() {
+    let mut driver = preview();
+    let effects = driver.composer.send();
+    driver.take(effects);
+    let first = driver.shown().countdown.unwrap();
+    assert!(driver.shown().play_enabled && driver.shown().discard_enabled);
+    assert!(driver.composer.send().is_empty());
+    assert_eq!(driver.shown().countdown, Some(first));
+    assert!(driver.composer.stop_recording(false).is_empty());
+    assert!(driver.shown().countdown.is_none() && driver.shown().send_enabled);
+    assert!(driver
+        .composer
+        .countdown_elapsed(first, elapsed())
+        .is_empty());
+    let effects = driver.composer.send();
+    driver.take(effects);
+    let second = driver.shown().countdown.unwrap();
+    assert_ne!(first, second);
+    assert!(driver
+        .composer
+        .countdown_elapsed(first, elapsed())
+        .is_empty());
+    assert_eq!(driver.shown().countdown, Some(second));
+    assert!(driver
+        .composer
+        .countdown_elapsed(second, std::time::Instant::now())
+        .is_empty());
+    assert!(driver.calls.is_empty() && driver.saves.is_empty());
+    assert_eq!(driver.shown().state, State::Preview);
+}
+
+#[test]
+fn stopping_during_save_and_reopening_during_countdown_both_leave_a_draft() {
+    for stop_during_save in [true, false] {
+        let mut d = Driver::new(target(), preferences());
+        let effects = d.composer.press();
+        d.take(effects);
+        d.profiles(providers());
+        let effects = d.composer.started();
+        d.take(effects);
+        let effects = d.composer.finish_recording();
+        d.take(effects);
+        let effects = d.composer.recorded(pcm(3), None);
+        d.take(effects);
+        if stop_during_save {
+            assert!(d.composer.stop_recording(false).is_empty());
+        }
+        let checkpoint = d.save(true);
+        assert_eq!(d.shown().countdown.is_none(), stop_during_save);
+        assert!(d.calls.is_empty() && d.saves.is_empty());
+        assert_eq!(checkpoint.form_state["submitted"], false);
+        let mut restored = Driver::with_draft(target(), preferences(), Some(checkpoint));
+        restored.profiles(providers());
+        assert!(restored.shown().countdown.is_none());
+        assert!(restored.shown().play_enabled && restored.shown().send_enabled);
+        // Discovery persists the selected provider, never a submission.
+        assert_eq!(restored.save(true).form_state["submitted"], false);
+        assert!(restored.calls.is_empty() && restored.saves.is_empty());
+    }
+}
+
+#[test]
+fn the_countdown_does_not_follow_a_changed_recipient_or_provider() {
+    for case in 0..4 {
+        let mut d = preview();
+        let effects = d.composer.send();
+        d.take(effects);
+        let ticket = d.shown().countdown.unwrap();
+        let effects = match case {
+            0 => d.composer.update(
+                Target {
+                    run: "another".into(),
+                    ..target()
+                },
+                true,
+                preferences(),
+            ),
+            1 => d.composer.update(
+                Target {
+                    warning: "Cold".into(),
+                    ..target()
+                },
+                true,
+                preferences(),
+            ),
+            2 => d.composer.choose_provider(1),
+            _ => d.composer.update(
+                Target {
+                    available: false,
+                    ..target()
+                },
+                true,
+                preferences(),
+            ),
+        };
+        d.take(effects);
+        assert!(d.shown().countdown.is_none());
+        assert!(d.composer.countdown_elapsed(ticket, elapsed()).is_empty());
+        assert!(d.calls.is_empty());
+        assert_eq!(d.shown().state, State::Preview);
+    }
+}
+
+#[test]
+fn trash_stops_capture_or_countdown_before_asking_and_keep_never_resumes() {
+    for during_capture in [true, false] {
+        let mut d = if during_capture {
+            Driver::new(target(), preferences())
+        } else {
+            preview()
+        };
+        if during_capture {
+            let effects = d.composer.press();
+            d.take(effects);
+            d.profiles(providers());
+            let effects = d.composer.started();
+            d.take(effects);
+        } else {
+            let effects = d.composer.send();
+            d.take(effects);
+        }
+        let old = d.shown().countdown;
+        let effects = d.composer.discard();
+        d.take(effects);
+        if during_capture {
+            assert!(d.other.contains(&Effect::StopRecorder { video: false }));
+            let effects = d.composer.recorded(pcm(3), None);
+            d.take(effects);
+            assert_eq!(d.save(true).form_state["submitted"], false);
+        }
+        let Some(Ask::Discard { ticket, .. }) = d.asks.pop_front() else {
+            panic!()
+        };
+        assert!(d.shown().countdown.is_none());
+        assert!(d.composer.discard_confirmed(ticket, false).is_empty());
+        if let Some(old) = old {
+            assert!(d.composer.countdown_elapsed(old, elapsed()).is_empty());
+        }
+        assert!(d.shown().play_enabled && d.shown().send_enabled);
+        assert!(d.calls.is_empty() && d.saves.is_empty());
+    }
 }
 
 #[test]
@@ -475,6 +640,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     driver.save(true);
     let (token, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -502,6 +668,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     driver.save(true);
     let (token, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -527,6 +694,7 @@ fn a_refusal_before_acceptance_retries_the_same_recording_and_provider() {
     assert!(driver.composer.choose_provider(1).is_empty());
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     driver.save(true);
     let (_, call) = driver.call();
     let Call::Voice { payload, .. } = call else {
@@ -550,6 +718,7 @@ fn an_answer_after_the_composer_moved_on_still_records_the_message() {
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     driver.save(true);
     let (token, _) = driver.call();
     let message = driver.composer.id().to_owned();
@@ -1046,6 +1215,7 @@ fn an_explicit_send_goes_out_after_its_checkpoint_even_if_the_composer_moved_on(
     let mut driver = preview();
     let effects = driver.composer.send();
     driver.take(effects);
+    driver.expire();
     let other = Target {
         key: "local\nclaude/p/other".into(),
         session: "claude/p/other".into(),
@@ -1189,6 +1359,7 @@ fn direct_audio_requires_consent_and_cannot_replace_the_preferred_transcriber() 
     assert_eq!(model, "gpt-6.3-astra");
     let effects = d.composer.send_confirmed(ticket, true);
     d.take(effects);
+    d.expire();
     d.save(true);
     let (_, Call::Voice { payload, .. }) = d.call() else {
         panic!()

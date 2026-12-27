@@ -87,6 +87,7 @@ pub enum VoiceInput {
     Update { input_visible: bool },
     Press,
     FinishRecording,
+    CountdownElapsed { ticket: u64 },
     Stop { forget_send: bool },
     Send,
     SaveAgain { id: String },
@@ -114,6 +115,7 @@ impl VoiceInput {
             VoiceInput::Update { .. } => return None,
             VoiceInput::Press => Input::Press,
             VoiceInput::FinishRecording => Input::FinishRecording,
+            VoiceInput::CountdownElapsed { ticket } => Input::CountdownElapsed(ticket),
             VoiceInput::Stop { forget_send } => Input::Stop { forget_send },
             VoiceInput::Send => Input::Send,
             VoiceInput::SaveAgain { id } => Input::SaveAgain(id),
@@ -172,8 +174,9 @@ pub async fn voice_open(
             }
             match &out {
                 Out::Shown { shown } => {
-                    let capturing =
-                        shown.state == zerus_client_core::voice_composer::State::Recording;
+                    let capturing = shown.state
+                        == zerus_client_core::voice_composer::State::Recording
+                        || shown.countdown.is_some();
                     if recording_sink.swap(capturing, Ordering::AcqRel) != capturing {
                         shortcut::activity(&activity);
                     }

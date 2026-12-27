@@ -238,6 +238,14 @@ it("keeps global voice actions opt-in and separates review from sending", async 
   const button = () => host.querySelector<HTMLButtonElement>("#voice-shortcuts");
   await vi.waitFor(() => expect(button()?.textContent).toContain("Off"));
   expect(flag("speech/global_stop")).toBe(false);
+  const [auto, review] = host.querySelectorAll<HTMLInputElement>('[name="voice-send-mode"]');
+  expect(auto.checked).toBe(true);
+  review.click();
+  await vi.waitFor(() => expect(flag("speech/preview_before_send")).toBe(true));
+  expect(review.checked).toBe(true);
+  auto.click();
+  await vi.waitFor(() => expect(flag("speech/preview_before_send")).toBe(false));
+  expect(flag("speech/global_stop")).toBe(false);
   const select = async (label: string) => {
     button()!.click();
     const item = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(el => el.textContent === label);

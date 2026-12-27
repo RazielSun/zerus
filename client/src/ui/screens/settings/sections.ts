@@ -79,7 +79,7 @@ export const SECTIONS: readonly Section[] = [
     topic(trNoop("Keyboard shortcuts"), undefined, trNoop("Hotkeys commands reset")),
   ] },
   { group: ui, id: "voice", label: trNoop("Voice input"), icon: "mic", component: VoiceSection, refresh: refreshVoice, topics: [
-    topic(trNoop("Preview before sending")),
+    topic(trNoop("Sending recordings"), "voice-send", trNoop("Preview before sending")),
     topic(trNoop("Recognition providers"), "speech", trNoop("Speech transcription")),
     topic(trNoop("Microphone on this device"), "microphone"),
   ] },
