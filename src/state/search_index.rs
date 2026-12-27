@@ -265,6 +265,16 @@ impl Store {
         })
     }
 
+    fn verify_step_state(&self, state: &Path) -> Result<()> {
+        if crate::platform::canonical(state).map_err(|e| e.to_string())?
+            != crate::platform::canonical(self.directory.parent().ok_or("Invalid index path")?)
+                .map_err(|e| e.to_string())?
+        {
+            return Err("Search-index step configuration changed".into());
+        }
+        Ok(())
+    }
+
     /// Pure bounded-work entry point for a later G1 owner. No work is scheduled
     /// after return; cancelled jobs leave their committed input cursors intact.
     pub fn step(
@@ -273,23 +283,6 @@ impl Store {
         targets: &[Identity],
         budget: &Budget,
         cancel: &AtomicBool,
-    ) -> Result<Progress> {
-        self.step_with_reader(
-            state,
-            targets,
-            budget,
-            cancel,
-            &mut metadata::Reader::cached(state),
-        )
-    }
-
-    fn step_with_reader(
-        &mut self,
-        state: &Path,
-        targets: &[Identity],
-        budget: &Budget,
-        cancel: &AtomicBool,
-        reader: &mut metadata::Reader,
     ) -> Result<Progress> {
         if targets.len() > 16
             || budget.files > 256
@@ -300,12 +293,7 @@ impl Store {
         {
             return Err("Invalid search-index step budget".into());
         }
-        if crate::platform::canonical(state).map_err(|e| e.to_string())?
-            != crate::platform::canonical(self.directory.parent().ok_or("Invalid index path")?)
-                .map_err(|e| e.to_string())?
-        {
-            return Err("Search-index step configuration changed".into());
-        }
+        self.verify_step_state(state)?;
         self.wire_roots.clear();
         let mut progress = Progress::default();
         if !progress.available(budget, cancel) {
@@ -313,7 +301,8 @@ impl Store {
             return Ok(progress);
         }
         self.cleanup()?;
-        self.sweep(state, budget, &mut progress, cancel, reader)?;
+        let mut reader = metadata::Reader::cached(state);
+        self.sweep(state, budget, &mut progress, cancel, &mut reader)?;
         for identity in targets {
             let target = identity.target();
             let key = target.key().map_err(|e| e.to_string())?;
@@ -323,7 +312,7 @@ impl Store {
             }
             let owned = self.begin_step()?;
             let flow =
-                self.step_identity(state, identity, &key, budget, cancel, reader, &mut progress);
+                self.step_identity(state, identity, &key, budget, cancel, &mut reader, &mut progress);
             let ended = self.end_step(owned);
             let flow = flow?;
             ended?;
@@ -550,6 +539,10 @@ impl Store {
         progress: &mut Progress,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
+        // A provider or journal read may have recovered from a failed insert.
+        // Never start a later delivery in autocommit after SQLite cancelled
+        // the transaction that owned this source and its cursor.
+        self.step_open()?;
         let mut allowance = Allowance::new(
             budget.records.saturating_sub(progress.records),
             budget.deadline,
