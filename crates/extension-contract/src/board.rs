@@ -1,5 +1,6 @@
 //! One strict request grammar for the native board and the offline agent linter.
 //! Diagnostics use fixed paths and hints and never echo input values.
+pub mod engine;
 pub mod jobs;
 pub mod process;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,9 @@ pub enum Action {
     Sync,
     Job,
     Jobs,
+    Plan,
+    Engine,
+    Journal,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -123,6 +127,7 @@ pub struct Request {
     pub epoch: Option<String>,
     #[serde(default, deserialize_with = "job_fields")]
     pub job: Option<Value>,
+    pub engine: Option<engine::Command>,
 }
 
 fn valid_text(value: &str, limit: usize, multiline: bool) -> bool {
@@ -219,7 +224,7 @@ impl Request {
             Start | Submit | Return | Reassign | Accept | Link | Unlink
         );
         let manage = matches!(a, Protect | Grant | Revoke);
-        let write = modify || manage || matches!(a, Create | Job);
+        let write = modify || manage || matches!(a, Create | Job | Engine);
         if self.id.len() > crate::MAX_ID_BYTES
             || !self.id.contains('.')
             || !self.id.split('.').all(crate::label)
@@ -252,8 +257,13 @@ impl Request {
                 write || a == Receipt,
             ),
             ("$.revision", self.revision.is_some(), write || a == Watch),
-            ("$.after", self.after.is_some(), matches!(a, Events | Sync)),
+            (
+                "$.after",
+                self.after.is_some(),
+                matches!(a, Events | Sync | Journal),
+            ),
             ("$.role", self.role.is_some(), a == Grant),
+            ("$.engine", self.engine.is_some(), a == Engine),
             ("$.job", self.job.is_some(), matches!(a, Job | Jobs)),
             ("$.title", self.title.is_some(), a == Create),
             (
@@ -290,14 +300,14 @@ impl Request {
             ));
         }
         if self.epoch.as_deref().is_some_and(|s| !hex(s))
-            || (a == Sync && self.after != Some(0) && self.epoch.is_none())
+            || (matches!(a, Sync | Journal) && self.after != Some(0) && self.epoch.is_none())
         {
             return Err(invalid(
                 "$.epoch",
                 "Pin the last synchronization epoch. Start at zero for a fresh read.",
             ));
         }
-        if (manage || a == Members) && self.binding.is_some() {
+        if (manage || matches!(a, Members | Engine | Plan | Journal)) && self.binding.is_some() {
             return Err(invalid(
                 "$.api",
                 "Manage board membership from the workspace.",
@@ -377,13 +387,7 @@ impl Request {
                 "Use a canonical lowercase nonzero UUID.",
             ));
         }
-        if self.task.as_ref().is_some_and(|s| {
-            !(1..=64).contains(&s.len())
-                || !s.as_bytes()[0].is_ascii_alphanumeric()
-                || !s.bytes().all(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')
-                })
-        }) {
+        if self.task.as_deref().is_some_and(|s| !engine::task_id(s)) {
             return Err(invalid("$.task", "Expected ^[a-z0-9][a-z0-9_-]{0,63}$."));
         }
         for (field, value, limit, multiline) in [
@@ -400,6 +404,9 @@ impl Request {
                     "Use trimmed text within the field limit. Only notes may contain line feeds.",
                 ));
             }
+        }
+        if let Some(cmd) = &self.engine {
+            cmd.validate()?;
         }
         if matches!(a, Job | Jobs) {
             jobs::command(self)?;

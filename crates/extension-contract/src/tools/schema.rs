@@ -2,7 +2,7 @@
 //! cross-item uniqueness, byte and integer limits and API compatibility.
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    board, slot_contracts, Workflow, ACTIVITY_KINDS, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+    board, slot_contracts, Engine, Workflow, ACTIVITY_KINDS, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -40,8 +40,13 @@ pub fn manifest(draft: bool) -> Value {
                 required.push("rules");
             } else if query.query == board::WORKSPACE {
                 props["workflow"] = json!({"$ref":"#/definitions/workflow"});
+                props["engine"] = json!({"$ref":"#/definitions/engine"});
             }
-            options.push(object(props, &required));
+            let mut option = object(props, &required);
+            if query.query == board::WORKSPACE {
+                option["dependencies"] = json!({"engine":["workflow"]});
+            }
+            options.push(option);
         }
     }
     let workflow = object(
@@ -54,6 +59,24 @@ pub fn manifest(draft: bool) -> Value {
                 "items":object(json!({"id":id,"onReturn":id}), &["id","onReturn"])}
         }),
         &["api", "maxRounds", "stages"],
+    );
+    let engine = object(
+        json!({
+            "api":{"const":Engine::API},
+            "roles":{"type":"array","minItems":2,"maxItems":Workflow::MAX_STAGES,
+                "items":{"enum":Engine::ROLES},
+                "description":"One role per stage in workflow order. Start with developer and finish with reviewer."},
+            "strategy":{"enum":Engine::strategies(),
+                "description":"Use fifo, lifo or up to three distinct priorities in order. Resolve priority ties with fifo."},
+            "views":{"type":"array","minItems":1,"maxItems":Engine::KINDS.len(),
+                "description":"Use a distinct id and kind for each view.",
+                "items":object(json!({
+                    "id":id, "kind":{"enum":Engine::KINDS},
+                    "title":{"type":"string","minLength":1,"maxLength":Engine::MAX_TITLE_BYTES,
+                        "description":"At most 40 UTF-8 bytes. Letters and digits with internal ASCII spaces or hyphens."}
+                }), &["id","title","kind"])}
+        }),
+        &["api", "roles", "strategy", "views"],
     );
     let mut rules = object(
         json!({
@@ -126,6 +149,6 @@ pub fn manifest(draft: bool) -> Value {
     } else {
         json!("Zerus extension manifest v1")
     };
-    schema["definitions"] = json!({"rules":rules,"workflow":workflow});
+    schema["definitions"] = json!({"rules":rules,"workflow":workflow,"engine":engine});
     schema
 }

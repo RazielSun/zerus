@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub const TOOL_PERCENTAGE_SINCE: u16 = 3;
 pub const BOARD_WORKFLOW_SINCE: u16 = 1;
+pub const TEAM_ENGINE_SINCE: u16 = 2;
 
 #[derive(Debug, Serialize)]
 pub struct SlotContract {
@@ -63,7 +64,7 @@ pub fn slot_contracts() -> &'static [SlotContract] {
         },
         SlotContract {
             slot: "workspace.page/1",
-            minor: BOARD_WORKFLOW_SINCE,
+            minor: TEAM_ENGINE_SINCE,
             queries: &[query("board.tasks/1", 0, "board.tasks.render/1")],
         },
         SlotContract {
@@ -128,7 +129,9 @@ impl Manifest {
         for item in &self.contributes {
             let (contract, query) = lookup(&item.slot, &item.query)?;
             // Implicit floors apply only to the options actually used.
-            let required = if item.workflow.is_some() {
+            let required = if item.engine.is_some() {
+                TEAM_ENGINE_SINCE
+            } else if item.workflow.is_some() {
                 BOARD_WORKFLOW_SINCE
             } else if item
                 .rules

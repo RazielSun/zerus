@@ -1,6 +1,6 @@
 //! One local namespace per installation. The package lock remains held for
 //! this bounded exchange. No provider code runs and no native task is touched.
-use super::{auth, jobs, Action, Binding, Error, Request, Result, MAX_REVISION};
+use super::{auth, engine, jobs, Action, Binding, Error, Request, Result, MAX_REVISION};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -34,7 +34,7 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
+pub(super) fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
     let folder = dir.join("extension-boards-v1");
     let path = folder.join(format!("{key}.sqlite"));
     if !folder.try_exists().map_err(|_| Error::Storage)? {
@@ -117,7 +117,7 @@ fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
         tx.commit()?;
     }
     let version = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
-    if !matches!(version, 1..=3) {
+    if !matches!(version, 1..=4) {
         return Err(Error::Storage);
     }
     let actual: String = connection.query_row(
@@ -489,14 +489,8 @@ fn write(
     if let Some((process, transition)) = decision {
         // Leave ordinary v2 boards readable on earlier hosts. From the first
         // routed task onward an earlier host must refuse the whole database.
-        if req.action == Create
-            && db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 2
-        {
-            db.execute_batch(
-                "ALTER TABLE tasks ADD COLUMN process TEXT;
-                ALTER TABLE events ADD COLUMN transition TEXT;
-                PRAGMA user_version=3;",
-            )?;
+        if req.action == Create {
+            ensure_process(db)?;
         }
         if db.execute(
             "UPDATE tasks SET process=? WHERE task=?",
@@ -536,6 +530,38 @@ fn sync(db: &Connection, req: &Request, reply: &mut Value, revision: u64) -> Res
     Ok(())
 }
 
+pub(super) fn ensure_process(db: &Connection) -> Result<()> {
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 2 {
+        db.execute_batch(
+            "ALTER TABLE tasks ADD COLUMN process TEXT;
+                ALTER TABLE events ADD COLUMN transition TEXT;
+                PRAGMA user_version=3;",
+        )?;
+    }
+
+    Ok(())
+}
+pub(super) fn revision(db: &Connection) -> Result<u64> {
+    let revision=db.query_row("SELECT max(coalesce((SELECT max(revision) FROM events),0),coalesce((SELECT max(revision) FROM decisions),0))",[],|row|row.get::<_,i64>(0))?;
+    let revision = u64::try_from(revision).map_err(|_| Error::Storage)?;
+    if revision > MAX_REVISION {
+        return Err(Error::Storage);
+    }
+
+    if engine::available(db)? {
+        let n: i64 = db.query_row(
+            "SELECT coalesce(max(revision),0) FROM team_events",
+            [],
+            |row| row.get(0),
+        )?;
+        let n = u64::try_from(n).map_err(|_| Error::Storage)?;
+        if n > MAX_REVISION {
+            return Err(Error::Storage);
+        }
+        return Ok(n.max(revision));
+    }
+    Ok(revision)
+}
 pub(super) fn exchange(
     dir: &Path,
     key: &str,
@@ -543,18 +569,19 @@ pub(super) fn exchange(
     reply: &mut Value,
     window: bool,
     workflow: Option<&Workflow>,
+    provider: Option<&zerus_extension_contract::Engine>,
 ) -> Result<()> {
     use Action::*;
     let mut db = database(dir, key, false)?;
     let tx = db.transaction()?;
     let actor = auth::authorize(&tx, req, window, key, reply)?;
-    let revision=tx.query_row("SELECT max(coalesce((SELECT max(revision) FROM events),0),coalesce((SELECT max(revision) FROM decisions),0))",[],|row|row.get::<_,i64>(0))?;
-    let revision = u64::try_from(revision).map_err(|_| Error::Storage)?;
-    if revision > MAX_REVISION {
-        return Err(Error::Storage);
-    }
+    let revision = revision(&tx)?;
     reply["revision"] = json!(revision);
     match req.action {
+        Engine | Plan | Journal => {
+            let policy = workflow.zip(provider).ok_or(Error::Permissions)?;
+            engine::handle(&tx, req, &actor, reply, revision, policy)?;
+        }
         List | Events | History | Sync => {
             if req.after.is_some_and(|a| a > revision) {
                 return Err(Error::Stale);
@@ -574,6 +601,10 @@ pub(super) fn exchange(
         Receipt => {
             reply["receipt"] = match auth::management_receipt(&tx, req, &actor)? {
                 Some(event) => event,
+                None if provider.is_some() => match engine::receipt(&tx, req)? {
+                    Some(event) => event,
+                    None => receipt(&tx, req)?,
+                },
                 None => receipt(&tx, req)?,
             }
         }
@@ -610,6 +641,9 @@ pub(super) fn exchange(
             }
             if matches!(req.action, Protect | Grant | Revoke) {
                 auth::manage(&tx, req, &actor, revision + 1, reply)?;
+                if req.action == Revoke {
+                    engine::revoke(&tx)?;
+                }
             } else {
                 write(&tx, req, revision + 1, &actor, workflow)?;
                 reply["revision"] = json!(revision + 1);
@@ -621,7 +655,10 @@ pub(super) fn exchange(
     Ok(())
 }
 
-fn duplicate(db: &Connection, req: &Request) -> Result<bool> {
+pub(super) fn duplicate(db: &Connection, req: &Request) -> Result<bool> {
+    if engine::duplicate(db, req.request_id.as_deref().ok_or(Error::Invalid)?)? {
+        return Ok(true);
+    }
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM events WHERE request=?1)
        OR EXISTS(SELECT 1 FROM decisions WHERE request=?1)

@@ -14,6 +14,11 @@ These are separate contracts. A package version orders updates. Check support
 using `hgs extension describe` and the installed desktop's compatibility
 review. The Zerus build number alone says nothing about either contract.
 
+The [team engine](extension-team-engine.md) adds protected assignments,
+dependency graphs, authored views and a resumable scheduler to the workspace
+at minor 2. Use its separate plan protocol for independent reviewers. The
+ordinary rows described below still use manual handoffs.
+
 ## Try it
 
 In an empty directory, make and inspect a [sample](../crates/extension-contract/examples/board.json).

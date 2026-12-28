@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use zerus_extension_contract::{
     compatibility, slot_contracts, verify_catalog_target, verify_signed_catalog, Catalog,
-    CatalogEdition, Error, Preview, SignedCatalog, MAX_BYTES,
+    CatalogEdition, Engine, Error, Preview, SignedCatalog, MAX_BYTES,
 };
 
 const INSPECTOR: &str = "session.inspector/1";
@@ -17,6 +17,7 @@ const GROUPS: &str = include_str!("../../../client/src/extensions/examples/activ
 const BACKGROUND: &str = include_str!("../../../client/src/extensions/examples/background.json");
 const BOARD: &str = include_str!("../examples/board.json");
 const WORKFLOW: &str = include_str!("../examples/workflow.json");
+const STUDIO: &str = include_str!("../examples/studio.json");
 
 fn rows(text: &str) -> Vec<(&'static str, u16, u16)> {
     compatibility(text)
@@ -84,13 +85,18 @@ fn minimum(text: &str, value: Value) -> String {
 fn board_slots_have_independent_versions_and_exact_render_grants() {
     let page = "workspace.page/1";
     let tab = "session.tab/1";
-    assert_eq!(rows(BOARD), [(page, 0, 1), (tab, 0, 0)]);
-    assert_eq!(rows(WORKFLOW), [(page, 1, 1), (tab, 0, 0)]);
+    assert_eq!(rows(BOARD), [(page, 0, 2), (tab, 0, 0)]);
+    assert_eq!(rows(WORKFLOW), [(page, 1, 2), (tab, 0, 0)]);
+    assert_eq!(rows(STUDIO), [(page, 2, 2), (tab, 0, 0)]);
+    assert_eq!(
+        rows(&minimum(STUDIO, json!([{"slot":page,"minor":1}]))),
+        rows(STUDIO)
+    );
     let current = Preview::parse(BOARD).unwrap();
     assert_eq!(current.digest, Preview::for_catalog(BOARD).unwrap().digest);
     for (slot, next, expected) in [
-        (page, 2, [(page, 2, 1), (tab, 0, 0)]),
-        (tab, 1, [(page, 0, 1), (tab, 1, 0)]),
+        (page, 3, [(page, 3, 2), (tab, 0, 0)]),
+        (tab, 1, [(page, 0, 2), (tab, 1, 0)]),
     ] {
         let newer = minimum(BOARD, json!([{"slot":slot,"minor":next}]));
         assert_eq!(rows(&newer), expected);
@@ -224,6 +230,142 @@ fn workflow_cannot_change_grants_or_ride_another_query() {
     assert_eq!(
         Preview::parse(&no_policy.to_string()).unwrap_err(),
         Error::Invalid
+    );
+}
+
+#[test]
+fn engines_require_a_workspace_workflow_and_strict_views() {
+    let starter: Value = serde_json::from_str(STUDIO).unwrap();
+    let engine = &starter["contributes"][0]["engine"];
+    for (text, index) in [(BOARD, 0), (WORKFLOW, 1), (GROUPS, 0)] {
+        let mut other: Value = serde_json::from_str(text).unwrap();
+        other["contributes"][index]["engine"] = engine.clone();
+        assert_eq!(
+            Preview::parse(&other.to_string()).unwrap_err(),
+            Error::Invalid
+        );
+    }
+    for (key, bad, error) in [
+        ("", Value::Null, Error::Invalid),
+        ("/api", json!("team.engine/2"), Error::Incompatible),
+        ("/roles", json!([]), Error::Invalid),
+        (
+            "/roles",
+            json!(["developer", "reviewer", "reviewer"]),
+            Error::Invalid,
+        ),
+        ("/roles", json!(["reviewer", "developer"]), Error::Invalid),
+        ("/roles/1", json!("developer"), Error::Invalid),
+        ("/roles/0", json!("owner"), Error::Invalid),
+        ("/strategy", json!("execute"), Error::Invalid),
+        ("/views", json!([]), Error::Invalid),
+        (
+            "/views/0",
+            json!(["plan", "Plan", "designer"]),
+            Error::Invalid,
+        ),
+        ("/views/0/id", json!("work"), Error::Invalid),
+        ("/views/0/id", json!("plan-"), Error::Invalid),
+        ("/views/0/kind", json!("inbox"), Error::Invalid),
+        ("/views/0/kind", json!("web"), Error::Invalid),
+        ("/views/0/title", json!("A\u{202e}B"), Error::Invalid),
+        ("/views/0/title", json!("A\u{3164}B"), Error::Invalid),
+        ("/views/0/title", json!("A\nB"), Error::Invalid),
+        ("/views/0/title", json!(" A"), Error::Invalid),
+        ("/views/0/title", json!("A-"), Error::Invalid),
+        (
+            "/views/0/title",
+            json!("https://example.invalid"),
+            Error::Invalid,
+        ),
+        ("/views/0/title", json!("Я".repeat(21)), Error::Invalid),
+    ] {
+        let mut invalid = starter.clone();
+        *invalid["contributes"][0]["engine"]
+            .pointer_mut(key)
+            .unwrap() = bad;
+        // A future floor cannot excuse malformed engine declarations.
+        invalid["requires"]["minimum"] = json!([{"slot":"workspace.page/1","minor":3}]);
+        assert_eq!(
+            Preview::for_catalog(&invalid.to_string()).unwrap_err(),
+            error,
+            "{key}"
+        );
+    }
+    for (key, extra) in [
+        ("engine", r#""engine":null"#),
+        ("roles", r#""roles":["developer","reviewer"]"#),
+        ("kind", r#""kind":"designer""#),
+        ("title", r#""command":"accept""#),
+    ] {
+        let text = STUDIO.replacen(&format!(r#""{key}":"#), &format!(r#"{extra},"{key}":"#), 1);
+        assert_eq!(Preview::parse(&text).unwrap_err(), Error::Invalid);
+    }
+}
+
+#[test]
+fn composable_priorities_are_distinct_bounded_and_digest_bound() {
+    let mut studio: Value = serde_json::from_str(STUDIO).unwrap();
+    let mut digests = BTreeSet::new();
+    for strategy in Engine::strategies() {
+        assert!(Engine::valid_strategy(&strategy));
+        studio["contributes"][0]["engine"]["strategy"] = json!(strategy);
+        let preview = Preview::parse(&studio.to_string()).unwrap();
+        assert!(digests.insert(preview.digest));
+    }
+    // Two fixed policies plus every ordered choice of 1, 2 or 3 distinct keys.
+    assert_eq!(digests.len(), 2 + 4 + 4 * 3 + 4 * 3 * 2);
+    for invalid in [
+        "priority:",
+        "priority:review,",
+        "priority:review,chain,review",
+        "priority:review,chain,rework,unblocks",
+        "priority:review, rework",
+        "priority:FIFO",
+        "priority:chain\n",
+        "priority:rework,fifo",
+        "priority:rework,remote",
+        "chain,review",
+    ] {
+        assert!(!Engine::valid_strategy(invalid));
+        studio["contributes"][0]["engine"]["strategy"] = json!(invalid);
+        assert_eq!(
+            Preview::for_catalog(&studio.to_string()).unwrap_err(),
+            Error::Invalid,
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn longest_engine_and_workflow_fit_a_single_policy_reservation() {
+    let mut studio: Value = serde_json::from_str(STUDIO).unwrap();
+    let task = &mut studio["contributes"][0];
+    let stages: Vec<_> = (0..12)
+        .map(|i| {
+            let id = format!("s{i:039}");
+            json!({"id":id,"onReturn":id})
+        })
+        .collect();
+    task["workflow"]["stages"] = json!(stages);
+    let mut roles = vec!["developer"; 11];
+    roles.push("reviewer");
+    task["engine"]["roles"] = json!(roles);
+    task["engine"]["strategy"] = json!("priority:unblocks,review,rework");
+    for (i, view) in task["engine"]["views"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        view["id"] = json!(format!("v{i:039}"));
+        view["title"] = json!("Я".repeat(20));
+    }
+    let parsed = Preview::parse(&studio.to_string()).unwrap();
+    let board = Preview::parse(BOARD).unwrap();
+    assert!(
+        parsed.manifest.canonical_json().unwrap().len()
+            <= board.manifest.canonical_json().unwrap().len() + 2048
     );
 }
 

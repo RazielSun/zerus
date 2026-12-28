@@ -1,7 +1,7 @@
 Extension authoring (hgs guide extension)
 
-Work offline in an empty directory with fresh output paths. Data packages
-select built-in views. They cannot read messages or run code.
+Use fresh paths in an empty directory. Data packages select built-in
+views. They cannot read messages or run code.
 
   hgs extension create ember.watch inspector > starter.json
   hgs extension dev starter.json
@@ -9,7 +9,8 @@ select built-in views. They cannot read messages or run code.
   hgs extension describe
   hgs extension schema --draft
 
-Starters include overview (default), background, inspector, teams and board.
+Starters include overview (default), background, inspector, teams, board,
+workflow and studio. See sdk.board.engine.
 Dev previews synthetic data. Validate returns permissions, slot APIs and digest.
 Expect apiVersion 1. Read sdk, queries, activity, limits, examples.first and
 examples.update. Check coverage and dataUse before promising behavior.

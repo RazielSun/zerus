@@ -165,6 +165,15 @@ hgs extension compose draft.json > revised.json
 hgs extension review workflow.json revised.json
 ```
 
+The [studio starter](examples/studio.json) adds a `team.engine/1` declaration
+beside `workflow`. It selects the role at each stage, scheduling order and up
+to four host-rendered views on the protected board. Change a view title or
+set `strategy` to `priority:chain,review,rework` to rank by the longest
+unfinished chain, then reviewer stages, then higher rounds. Compare
+`update.engineChanged` in the review. The
+[author guide](../../docs/extension-author.md#declare-a-team-engine) explains
+the role and view constraints. The engine adds no permissions to the board.
+
 The [Activity example](../../client/src/extensions/examples/activity.json)
 shows counts from up to 256 currently loaded Activity entries. Zerus excludes
 inherited entries. Updating the loaded window needs no journal read. You can save
@@ -174,7 +183,8 @@ change the limit or access the snapshot.
 
 Older desktops reject unknown features when reading the local package list.
 Before switching to an older build, remove packages that require unsupported
-queries or fields such as `workflow` in either their current or their rollback version.
+queries or fields such as `workflow` or `engine` in either their current or
+their rollback version.
 The desktop also validates disabled packages.
 
 ### Inspect slot compatibility
@@ -196,8 +206,9 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 and its `queries`. Each query lists the first minor that supports it
 (`since`) and its exact `permission`. Overview metrics, the Background view,
 phase progress and session tabs currently support 1.0.
-Workspace pages support 1.1. A plain board still requires only 1.0.
-Adding a workflow raises the workspace requirement to 1.1.
+Workspace pages support 1.2. A plain board still requires only 1.0.
+Adding a workflow raises the workspace requirement to 1.1. Including an
+engine raises it to 1.2. The optional session tab still requires only 1.0.
 The inspector supports 1.3. Progress and
 subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
 The grouped tool failure percentage requires inspector 1.3.
@@ -211,7 +222,8 @@ the entire array to stdout and exits **3** with empty stderr. Ordinary
 majors, invalid queries and incorrect permissions still fail inspection.
 
 **Omit `requires.minimum` unless needed.** The checker already takes the
-highest requirement among the queries, display modes and workflows on each slot.
+highest requirement among the queries, display modes, workflows and engines
+on each slot.
 To require a higher minor explicitly, add
 `"minimum":[{"slot":"session.inspector/1","minor":2}]`
 inside `requires` in the Activity example. That raises its requirement to
@@ -329,6 +341,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8 \
   crates/extension-contract/examples/workflow.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 3e3b8dba452bb1ba6aaef5b21003c67e022e2548341796627a24061c23466058 \
+  crates/extension-contract/examples/studio.json
 ```
 
 ## Share an offline catalog

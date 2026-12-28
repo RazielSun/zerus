@@ -21,6 +21,8 @@ For a task board with its own review rules, try
 `hgs extension create ember.workflow workflow`. See [routing a returned
 task](extension-boards.md#package-defined-review-rules) for the draft, API
 requirement and a reproducible comparison with Agent Teams.
+For independent review assignments and custom board views,
+[declare a team engine](#declare-a-team-engine).
 
 ## Work with an AI agent
 
@@ -61,6 +63,8 @@ Keep these discovery fields out of drafts and manifests.
 | `filteredSessions` | The current Sessions list. The Background filter respects the other filters and requires fresh status data. |
 | `selectedSession` | Already loaded data for the session shown in the inspector. Activity counts cover a bounded window without a guaranteed time range. |
 | `selectedTeamPhase` | Complete live task and check counts in the selected phase in **Teams → Layers**. Requires the Agent Teams preview. |
+| `localProviderBoard` | The package's own board on this computer. The host can schedule work on a protected board. |
+| `linkedConversation` | Board tasks explicitly linked to this machine and conversation. |
 
 The two Overview totals in this example count sessions separately.
 `overview.offline/1` counts known sessions on computers without fresh status
@@ -150,6 +154,8 @@ Pass a starter after the ID or omit it for `overview`.
 | `inspector` | Tool outcomes grouped by event kind and plan progress in the side panel |
 | `teams` | Accepted, remaining and cancelled counts in the selected team phase |
 | `board` | A [local task board and a session tab](extension-boards.md) |
+| `workflow` | A board with a review route and a limit on rework rounds |
+| `studio` | A board with a team engine, independent review and configurable views |
 
 `dev` runs one preview on synthetic data. Changing a group changes which
 sample events it counts. `validate` checks the manifest, prints the preview,
@@ -165,6 +171,79 @@ your manifests in the editor. Keep the schema reference outside the manifest.
 `hgs extension check --contracts` lists the available slots and queries.
 Run the native check even if your editor is happy. It also checks limits,
 duplicates, feature order and permissions across entries.
+
+## Declare a team engine
+
+The [studio example](../crates/extension-contract/examples/studio.json)
+assigns implementation to a developer and verification to an independent
+reviewer. Open a new directory and run the offline authoring commands.
+
+```sh
+hgs extension describe > api.json
+hgs extension create ember.studio studio > studio.json
+hgs extension dev studio.json
+hgs extension draft studio.json > studio.draft.json
+```
+
+In `api.json` look for `sdk.board.engine.api` equal to `team.engine/1`.
+`examples.studio` contains the same draft. The preview pairs stage names and
+roles in `contributions[0].example.stageRoles`. The two role names describe
+which board members are eligible. The installed board controls membership.
+
+Put `engine` and `workflow` together on the `board.tasks/1` contribution.
+This requires workspace page API 1.2. The optional session tab retains its
+own 1.0 requirement. The same board render permissions apply. The engine
+cannot launch agents, issue commands or change native project Tasks.
+
+* Set `engine.api` to `team.engine/1`. Set `roles` to one entry per workflow
+  stage in order. Use 2–12 stages, starting with `developer` and ending
+  with `reviewer`. Each intermediate stage can use either role.
+* Use `strategy` to set the order for eligible tasks. Choose `fifo` for
+  oldest first, `lifo` for newest first or a priority list for custom order.
+* List 1–4 `views` in display order. Give each a distinct contribution-style
+  `id` and a distinct `kind` from `designer`, `graph`, `inbox` and `member`.
+  The host draws these views. Each `title` takes 1–40 UTF-8 bytes. Use
+  letters and digits with optional internal ASCII spaces or hyphens.
+
+To define a priority list, put one to three distinct criteria after
+`priority:`, separated by commas without spaces. Zerus compares eligible
+tasks from left to right until a criterion breaks the tie. The oldest task
+wins any remaining tie. Find all supported strings in
+`sdk.board.engine.strategy` and their meaning in `sdk.board.engine.priority`.
+
+| Criterion | Which task comes first |
+|---|---|
+| `chain` | The one with the longest chain of unfinished dependents |
+| `review` | A task whose current stage calls for a reviewer |
+| `rework` | The task in the highest round |
+| `unblocks` | The one with the most immediate unfinished dependents |
+
+For example, `priority:chain,review,rework` favors a task followed by two
+successive steps over one with three immediate dependents and no further
+steps. At equal depth it favors review, then the higher round. Swap
+`chain` for `unblocks` to favor the three direct dependents instead.
+Zerus evaluates the strategy on each scheduling pass. The package can
+rank tasks without running code or granting itself permission to schedule.
+
+Try a second release. In `studio.draft.json`, change `version` to `1.1.0`,
+set `strategy` to `priority:chain,review,rework` and put the graph first in
+`views`.
+
+```sh
+hgs extension compose studio.draft.json > studio-1.1.0.json
+hgs extension review studio.json studio-1.1.0.json
+hgs extension board --describe
+```
+
+Compare both policies in `update.engineChanged`. The example changes no
+permissions. Check `teamEngine` in the board command description before
+using the engine on a protected board. Authoring and previewing the
+package leave the board untouched. See the [operating guide and executable
+comparison](extension-team-engine.md) for the assignment protocol.
+
+An older desktop that cannot decode `engine` may refuse the entire package
+list, even when the field only occurs in a disabled or rollback copy.
+Check desktop support before testing installation.
 
 ## Add a Teams phase card
 

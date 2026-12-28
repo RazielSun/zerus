@@ -1,6 +1,7 @@
 """Black-box tests for the offline check and author examples using synthetic input."""
 
 from functools import lru_cache
+from itertools import permutations
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\pri
 FINGERPRINTS = {
     CRATE / "examples/board.json": "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c",
     CRATE / "examples/workflow.json": "46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8",
+    CRATE / "examples/studio.json": "3e3b8dba452bb1ba6aaef5b21003c67e022e2548341796627a24061c23466058",
     CRATE / "examples/phase-progress.json": "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224",
     CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
@@ -104,7 +106,7 @@ class CheckPackage(unittest.TestCase):
         self.assertEqual(len(contracts), 6)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
             "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3, "teams.phase/1": 0,
-            "workspace.page/1": 1, "session.tab/1": 0,
+            "workspace.page/1": 2, "session.tab/1": 0,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
@@ -264,6 +266,7 @@ class AuthorPackage(unittest.TestCase):
         slots = {"overview": ["overview.metric/1"], "background": ["sessions.view/1"],
                  "inspector": ["session.inspector/1"], "teams": ["teams.phase/1"],
                  "board": ["workspace.page/1", "session.tab/1"],
+                 "studio": ["workspace.page/1", "session.tab/1"],
                  "workflow": ["workspace.page/1", "session.tab/1"]}
         for template, expected in slots.items():
             with self.subTest(template=template):
@@ -285,6 +288,54 @@ class AuthorPackage(unittest.TestCase):
                 for item in preview["contributions"]:
                     self.assertTrue(item["label"])
                     self.assertTrue(item["example"])
+
+    def test_studio_round_trip_and_diff_report_scheduling_changes(self):
+        path = CRATE / "examples/studio.json"
+        api = self.report(author("describe"))
+        self.assertIn("studio", api["sdk"]["starters"])
+        policy = api["sdk"]["board"]["engine"]
+        self.assertEqual((policy["api"], policy["query"], policy["since"]),
+                         ("team.engine/1", "board.tasks/1", 2))
+        priority = policy["priority"]
+        keys = ["chain", "review", "rework", "unblocks"]
+        self.assertEqual(priority["allowed"], keys)
+        self.assertEqual(priority["tieBreak"], "fifo")
+        self.assertEqual(policy["strategy"], ["fifo", "lifo"] + [
+            "priority:" + ",".join(p) for n in (1, 2, 3) for p in permutations(keys, n)])
+        draft = self.report(author("draft", path))
+        self.assertEqual(draft, api["examples"]["studio"])
+        manifest = self.report(author("compose", "-", data=json.dumps(draft).encode()))
+        self.assertEqual(manifest, self.report(author("init", "ember.studio", "studio")))
+        self.assertEqual(manifest, json.loads(path.read_bytes()))
+        old = draft["contributes"][0]["engine"]
+        manifest["version"] = "1.1.0"
+        new = manifest["contributes"][0]["engine"]
+        new["strategy"] = priority["example"]
+        new["views"] = new["views"][1:]
+        report = self.report(author("review", path, "-", data=json.dumps(manifest).encode()))
+        contribution = report["preview"]["contributions"][0]
+        self.assertEqual(contribution["engine"], new)
+        self.assertEqual(contribution["example"]["stageRoles"],
+                         [{"stage": "implement", "role": "developer"},
+                          {"stage": "verify", "role": "reviewer"}])
+        self.assertEqual(report["update"]["engineChanged"], {"old": old, "new": new})
+        self.assertNotIn("workflowChanged", report["update"])
+        for key in ("permissionsAdded", "permissionsRemoved", "requirementsChanged"):
+            self.assertEqual(report["update"][key], [])
+        self.assertNotEqual(report["preview"]["digest"], FINGERPRINTS[path])
+
+    def test_engine_diagnostics_hide_private_input(self):
+        path = CRATE / "examples/studio.json"
+        for command, source in [("compose", self.report(author("draft", path))),
+                                ("preview", json.loads(path.read_bytes()))]:
+            item = source["contributes"][0]
+            for bad, code in [(None, "invalid"), (dict(item["engine"], command="private"), "invalid"),
+                              (dict(item["engine"], roles=["private"]), "invalid"),
+                              (dict(item["engine"], strategy="private"), "invalid"),
+                              (dict(item["engine"], api="private"), "incompatible")]:
+                item["engine"] = bad
+                self.rejected(author(command, "-", data=json.dumps(source).encode()),
+                              code, "$.contributes[0].engine")
 
     def test_workflow_round_trip_and_review_show_rule_changes_without_new_permissions(self):
         path = CRATE / "examples/workflow.json"

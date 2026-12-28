@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use zerus_extension_contract::{
-    requirements, slot_contracts, ActivityRules, Contribution, Error, Manifest, Preview,
+    requirements, slot_contracts, ActivityRules, Contribution, Engine, Error, Manifest, Preview,
     SlotRequirement, Workflow, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
@@ -17,7 +17,7 @@ const USAGE: &str = "describe\n\
                      compose DRAFT\n\
                      draft FILE\n\
                      review [OLD] NEW\n\
-                     init ID overview|background|inspector|teams|board|workflow\n\
+                     init ID overview|background|inspector|teams|board|workflow|studio\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
@@ -27,6 +27,8 @@ const MINIMUM_HINT: &str =
     "List only slots needing an explicit floor, at most once in first-use order with minor 1 to 65535, or omit minimum.";
 const WORKFLOW_HINT: &str =
     "Only board.tasks/1 accepts workflow. Set api to board.workflow/1 and maxRounds to 1–8. Give 1–12 stages unique id labels. Set each onReturn to its own or an earlier stage ID.";
+const ENGINE_HINT: &str =
+    "Pair team.engine/1 with workflow on board.tasks/1. Match stages with developer or reviewer roles, starting with developer and ending with reviewer. Use fifo, lifo or a priority list such as priority:chain,review. Use 1–4 views with distinct ids and kinds. See sdk.board.engine and examples.studio in describe.";
 
 type Result<T> = std::result::Result<T, Value>;
 
@@ -50,6 +52,13 @@ fn malformed_workflow(item: &Value) -> bool {
     item.get("workflow").is_some_and(|value| {
         serde_json::from_value::<Workflow>(value.clone())
             .map_or(true, |workflow| json!(workflow) != *value)
+    })
+}
+
+fn malformed_engine(item: &Value) -> bool {
+    item.get("engine").is_some_and(|value| {
+        serde_json::from_value::<Engine>(value.clone())
+            .map_or(true, |engine| json!(engine) != *value)
     })
 }
 
@@ -115,6 +124,9 @@ fn malformed_path(text: &str) -> Option<String> {
         if malformed_workflow(item) {
             return Some(format!("$.contributes[{i}].workflow"));
         }
+        if malformed_engine(item) {
+            return Some(format!("$.contributes[{i}].engine"));
+        }
     }
     None
 }
@@ -154,6 +166,13 @@ fn contribution_issue(items: &[Contribution]) -> Option<Value> {
             }) {
                 return Some(field("workflow", WORKFLOW_HINT));
             }
+            if item.engine.as_ref().is_some_and(|e| {
+                item.workflow
+                    .as_ref()
+                    .is_none_or(|w| e.validate(w).is_err())
+            }) {
+                return Some(field("engine", ENGINE_HINT));
+            }
             if item.query == "activity.groups/1"
                 && item
                     .rules
@@ -181,6 +200,8 @@ fn diagnose(text: &str, error: Error) -> Value {
             let path = path.as_deref().unwrap_or("$");
             let hint = if path.ends_with(".workflow") {
                 WORKFLOW_HINT
+            } else if path.ends_with(".engine") {
+                ENGINE_HINT
             } else {
                 "Check JSON syntax, field types, missing fields, duplicate keys and unknown fields."
             };
@@ -195,7 +216,7 @@ fn diagnose(text: &str, error: Error) -> Value {
         return issue(
             "invalid",
             "$",
-            "Use JSON objects for the manifest, requirements, contributions, rules, groups, workflows and stages.",
+            "Use JSON objects for the manifest, requirements, contributions, rules, groups, workflows, stages, engines and views.",
         );
     }
     if value["schema"] != 1 {
@@ -291,6 +312,9 @@ fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
                 .map_err(|_| usage())?["contributes"]
                 .take()
         }
+        Some("studio") => serde_json::from_str::<Value>(include_str!("../../examples/studio.json"))
+            .map_err(|_| usage())?["contributes"]
+            .take(),
         Some("inspector") => json!([
             {"id":"tools","slot":"session.inspector/1","query":"activity.groups/1","scope":"selection",
              "rules":{"display":"bars","groups":[
@@ -414,6 +438,17 @@ fn example(item: &Contribution) -> Result<Value> {
             "from":workflow.stages[last - 1].id, "to":target,
             "round":step.round, "nextRound":step.next_round, "escalated":step.escalated
         });
+        if let Some(engine) = &item.engine {
+            output["engine"] = json!(engine);
+            output["example"]["stageRoles"] = Value::Array(
+                workflow
+                    .stages
+                    .iter()
+                    .zip(&engine.roles)
+                    .map(|(stage, role)| json!({"stage":stage.id, "role":role}))
+                    .collect(),
+            );
+        }
     }
     Ok(output)
 }
@@ -511,6 +546,11 @@ fn diff(old: &Preview, new: &Preview) -> Result<Value> {
     let after = new_items.iter().find_map(|item| item.workflow.as_ref());
     if before != after {
         report["workflowChanged"] = json!({"old":before, "new":after});
+    }
+    let before = old_items.iter().find_map(|item| item.engine.as_ref());
+    let after = new_items.iter().find_map(|item| item.engine.as_ref());
+    if before != after {
+        report["engineChanged"] = json!({"old":before, "new":after});
     }
     Ok(report)
 }

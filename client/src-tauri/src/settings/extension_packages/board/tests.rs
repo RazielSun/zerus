@@ -5,6 +5,7 @@ use super::{SESSION, WORKSPACE};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use uuid::Uuid;
+mod engine;
 mod workflow;
 
 const BOARD: &str = include_str!("../../../../../../crates/extension-contract/examples/board.json");

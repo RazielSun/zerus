@@ -265,6 +265,30 @@ it("opens the new product-bound lead from a refreshed list rather than its old s
   expect(ui.selectedKey()).toBe(fresh.key); expect(nav.navigationTeamFor(old)).toBeUndefined();
 });
 
+it("opens a selected team extension without changing the native team or starting an action", async () => {
+  const { packages } = await import("../../extensions/packages");
+  const { engineDestination } = await import("../../extensions/boardWorkspace");
+  const { default: studio } = await import("../../../../crates/extension-contract/examples/studio.json");
+  const rows = ["first.studio", "second.studio"].map((id, i) => ({
+    manifest: { ...studio, id } as import("../../extensions/packages").PackageManifest,
+    digest: String(i).repeat(64), source: "local" as const, previous: null, enabled: true,
+  }));
+  const snapshot = vi.spyOn(packages, "snapshot").mockReturnValue({ revision: 3, packages: rows });
+  try {
+    publish(data.running);
+    const host = show(TeamsListPage);
+    const before = store.list();
+    button(host, "Team extensions").click();
+    const choice = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(el => el.textContent === "second.studio")!;
+    choice.click();
+    expect(ui.page()).toBe("boards");
+    expect(engineDestination()).toEqual({ id: rows[1].manifest.id, digest: rows[1].digest, packageRevision: 3 });
+    expect(store.list()).toBe(before);
+    expect(store.newTeamOpen()).toBe(false);
+    expect(f.calls).toEqual([]);
+  } finally { snapshot.mockRestore(); }
+});
+
 it("opens Catalog from the Teams header without creating or changing a team", () => {
   publish(data.empty); const host = show();
   const catalog = [...host.querySelectorAll<HTMLButtonElement>(".teams-screen-head button")].find((entry) => entry.textContent === "Catalog");
