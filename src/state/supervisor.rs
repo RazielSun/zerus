@@ -100,7 +100,11 @@ pub(super) fn spawn_checked(
             super::model_servers::prepare_child(&mut command,&record)?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if record["codex_voice"]["run"] == run_id && argv.get(1).is_some_and(|v|v=="app-server") {
-                command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                // Only the --remote display client owns the terminal. The
+                // server also logs tool errors to stderr, which would draw
+                // over the composer. Keep its RPC error channel on stdout.
+                use std::process::Stdio;
+                command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             }
             zerus_client_core::child_environment::spawn(&mut command)
                 .map_err(|error| format!("{}: {error}", argv[0]))?
