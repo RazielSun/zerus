@@ -1,6 +1,7 @@
 //! Run the same engine used by the desktop watch with independent package
 //! handles. Closing the handle after each operation simulates a restart.
 use super::*;
+mod shared;
 
 const STUDIO: &str =
     include_str!("../../../../../../../crates/extension-contract/examples/studio.json");

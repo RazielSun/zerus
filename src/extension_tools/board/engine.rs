@@ -24,7 +24,16 @@ pub(super) fn describe() -> Value {
             "surface":"desktop-owner","boardCommand":false,"role":"developer","status":"assigned",
             "titleMaxBytes":512,"requiresConfirmation":true,
             "effect":"The local owner can create a separate project task in a native team. The team chooses its worker. Board state and credentials stay separate.",
-            "recovery":"Extensions > More > Team handoffs. Check the original result. Never resubmit or infer acceptance from the board."
+            "recovery":"Extensions > More > Team handoffs. Check the original result. Never resubmit or infer acceptance from the board.",
+            "teamResult":{
+                "api":"team.result/1","path":"plan.tasks[].teamResult","optional":true,
+                "access":"The owner separately confirms sharing. Only leads and the assigned developer may read the snapshot through the CLI.",
+                "fields":{"state":["waiting","pending","in_progress","reported","accepted","cancelled"],
+                    "report":"Boolean. A verified report exists for this handout. This does not imply acceptance.",
+                    "checkedAt":"Unix milliseconds at the last shared check."},
+                "refresh":"Read plan explicitly. Sharing does not advance the board revision or journal. An absent field conveys no status.",
+                "effect":"Informational only. No worker identity or report text. Never advance the board automatically."
+            }
         },
         "lifecycle":"Accept advances a stage. Return follows the pinned rules. Restart requires escalation. Archive clears a settled plan, keeping the journal and reserving old IDs.",
         "example":{"action":"engine","engine":{"op":"create","task":"check","title":"Review","dependsOn":[]}}
@@ -74,6 +83,28 @@ pub(super) fn receipt(r: &Value) -> bool {
     r.get("assignments").is_none()
 }
 
+fn shared_result(reply: &Value, task: &Value) -> bool {
+    let Some(result) = task.get("teamResult") else {
+        return true;
+    };
+    reply["protected"] == true
+        && (reply["role"] == "lead"
+            || (reply["role"] == "member" && reply["actor"] == task["memberId"]))
+        && task["memberId"].as_str().is_some_and(uuid)
+        && task["role"] == "developer"
+        && matches!(task["status"].as_str(), Some("assigned" | "working"))
+        && task["attempt"].as_u64().is_some_and(|n| n > 0)
+        && result.as_object().is_some_and(|obj| obj.len() == 3)
+        && matches!(
+            result["state"].as_str(),
+            Some("waiting" | "pending" | "in_progress" | "reported" | "accepted" | "cancelled")
+        )
+        && result["report"].is_boolean()
+        && result["checkedAt"]
+            .as_u64()
+            .is_some_and(|n| (1..=8_640_000_000_000_000).contains(&n))
+}
+
 fn plan(r: &Value) -> bool {
     let Ok(workflow) = serde_json::from_value::<Workflow>(r["workflow"].clone()) else {
         return false;
@@ -86,7 +117,8 @@ fn plan(r: &Value) -> bool {
         && r["plan"]["tasks"].as_array().is_some_and(|tasks| {
             tasks.len() <= 32
                 && tasks.iter().all(|t| {
-                    t["id"].as_str().is_some_and(task_id)
+                    shared_result(r, t)
+                        && t["id"].as_str().is_some_and(task_id)
                         && t["title"].is_string()
                         && t["attempt"].is_u64()
                         && t["dependsOn"].as_array().is_some_and(|deps| {
@@ -181,8 +213,44 @@ mod tests {
         assert_eq!(handoff["boardCommand"], false);
         assert_eq!(handoff["requiresConfirmation"], true);
         assert_eq!(handoff["role"], "developer");
+        assert_eq!(handoff["teamResult"]["api"], "team.result/1");
         assert!(guide["operations"].get("handoff").is_none());
         assert!(serde_json::from_value::<Command>(json!({"op":"handoff"})).is_err());
+    }
+
+    #[test]
+    fn shared_status_is_optional_closed_and_scoped_to_the_assignment() {
+        let id = "00000000-1111-4444-aaaa-000000000001";
+        let member = json!({"protected":true,"actor":id,"role":"member"});
+        let lead =
+            json!({"protected":true,"actor":"00000000-1111-4444-aaaa-000000000002","role":"lead"});
+        let task = json!({"memberId":id,"status":"working","role":"developer","attempt":1,
+                          "teamResult":{"state":"reported","report":true,"checkedAt":42}});
+        assert!(shared_result(&member, &task));
+        assert!(shared_result(&lead, &task));
+        assert!(shared_result(&lead, &json!({})));
+        let mut other = lead.clone();
+        other["role"] = json!("member");
+        assert!(!shared_result(&other, &task));
+        for (key, bad) in [
+            ("report", json!("yes")),
+            ("state", json!("done")),
+            ("checkedAt", json!(0)),
+            ("worker", json!(id)),
+        ] {
+            let mut changed = task.clone();
+            changed["teamResult"][key] = bad;
+            assert!(!shared_result(&member, &changed));
+        }
+        for (key, bad) in [
+            ("role", json!("reviewer")),
+            ("status", json!("cancelled")),
+            ("attempt", json!(0)),
+        ] {
+            let mut changed = task.clone();
+            changed[key] = bad;
+            assert!(!shared_result(&lead, &changed));
+        }
     }
 
     #[test]

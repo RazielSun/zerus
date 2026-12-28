@@ -4,6 +4,7 @@ import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import studio from "../../../crates/extension-contract/examples/studio.json";
 import { BoardScreen, BoardTab } from "../ui/screens/ExtensionBoard";
+import { TeamHandoffs } from "../ui/screens/TeamHandoff";
 import { teams } from "../store/teams";
 import * as navigation from "../store/taskNavigation";
 import { applyMachines } from "../store/machines";
@@ -404,4 +405,155 @@ it("distinguishes duplicate team labels and marks a partial list", async () => {
   button("Choose a team").click();
   const labels = [...document.querySelectorAll<HTMLElement>("[role=option]")].map(o => o.textContent);
   expect(labels).toEqual(["Choose a team", "View / example-project (00000003)", "View / example-project (00000002)"]);
+});
+
+const work = {
+  requestId: receipt.requestId, node: 21, generation: 4, revision: 15, state: "reported" as const, worker: "dev-8",
+  report: true, archived: false, fingerprint: "b".repeat(64), changed: false,
+};
+const teamResult = { state: work.state, report: true, checkedAt: Date.UTC(2026, 11, 28, 6, 35) };
+const progress = "Check team progress";
+const share = "Share team status…";
+
+async function queuedTask() {
+  const { port } = offer();
+  port.mockResolvedValueOnce(receipt);
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(port.mock.calls).toEqual([[{ op: "lookup", source }]]);
+  return { port, host };
+}
+
+it("checks one native attempt on demand and shares only after an exact native review", async () => {
+  const { port, host } = await queuedTask();
+  port.mockResolvedValueOnce(work);
+  const check = button(progress);
+  check.click(); check.click(); await settle();
+  expect(port.mock.calls[1]).toEqual([{ op: "work", requestId: receipt.requestId }]);
+  expect(host.querySelector(".th-progress")!.textContent).toContain("Team attempt 4");
+  expect(host.textContent).toContain("dev-8");
+  expect(host.textContent).toContain("A verified report is available.");
+  expect(host.querySelector(".th-shared")).toBeNull();
+  port.mockResolvedValueOnce({ requestId: receipt.requestId, teamResult });
+  const confirm = button(share);
+  confirm.click(); confirm.click(); await settle();
+  expect(port.mock.calls.slice(2)).toEqual([[{ op: "share", requestId: receipt.requestId, source, fingerprint: work.fingerprint }]]);
+  expect(host.textContent).toContain("Status shared. The board assignment stays unchanged.");
+  expect(host.querySelector(".th-shared time")?.getAttribute("datetime")).toBe(new Date(teamResult.checkedAt).toISOString());
+  expect(host.querySelector(".th-shared")?.textContent).toContain("In review");
+  expect(host.textContent).not.toContain("dev-8");
+  expect(button(share)).toBeUndefined();
+  expect(button("Accept")).toBeUndefined();
+  button("Dependencies").click(); await settle();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.querySelector(".th-shared")).toBeTruthy();
+  expect(host.textContent).not.toContain(work.fingerprint);
+});
+
+it("drops a stale progress check before publishing and never repeats an uncertain share", async () => {
+  const { port, host } = await queuedTask();
+  for (const patch of [
+    { requestId: writer }, { changed: true }, { worker: undefined }, { fingerprint: "" }, { revision: 0 },
+    { worker: "bad\nname" }, { generation: -3 }, { report: 1 }, { state: "bogus" },
+  ]) {
+    port.mockResolvedValueOnce({ ...work, ...patch });
+    button(progress).click(); await settle();
+    expect(host.textContent).toContain("Could not verify team progress.");
+    expect(host.textContent).not.toContain("dev-8");
+    expect(button(share)).toBeUndefined();
+  }
+  port.mockResolvedValueOnce(work).mockRejectedValueOnce("cancelled");
+  button(progress).click(); await settle();
+  button(share).click(); await settle();
+  expect(host.textContent).toContain("Sharing cancelled.");
+  expect(host.querySelector(".th-shared")).toBeNull();
+  port.mockRejectedValueOnce("stale");
+  button(share).click(); await settle();
+  expect(host.textContent).toContain("The team or board changed.");
+  expect(button(share)).toBeUndefined();
+  for (const response of [
+    { requestId: writer, teamResult }, { requestId: receipt.requestId, teamResult: { ...teamResult, state: "accepted" } },
+    { requestId: receipt.requestId, teamResult: { ...teamResult, report: false } },
+  ]) {
+    port.mockResolvedValueOnce(work).mockResolvedValueOnce(response);
+    button(progress).click(); await settle();
+    button(share).click(); await settle();
+    expect(host.textContent).toContain("Could not confirm sharing.");
+    expect(button(share)).toBeUndefined();
+    expect(host.querySelector(".th-shared")).toBeNull();
+  }
+  expect(port.mock.calls.filter(([r]) => r.op === "share")).toHaveLength(5);
+});
+
+it("keeps an unassigned node and a replacement worker distinct from the original", async () => {
+  const { port, host } = await queuedTask();
+  port.mockResolvedValueOnce({ ...work, worker: undefined, state: "pending", report: false });
+  button(progress).click(); await settle();
+  expect(host.textContent).toContain("No confirmed worker yet.");
+  expect(button(share)).toBeUndefined();
+  port.mockResolvedValueOnce(work);
+  button(progress).click(); await settle();
+  const old = button(share);
+  port.mockResolvedValueOnce({ ...work, worker: undefined, changed: true, report: false, generation: 5 });
+  button(progress).click(); await settle();
+  expect(host.textContent).toContain("The team changed the worker");
+  expect(host.textContent).not.toContain(work.worker);
+  expect(button(share)).toBeUndefined();
+  old.click(); await settle();
+  expect(port.mock.calls.map(([r]) => r.op)).toEqual(["lookup", "work", "work", "work"]);
+});
+
+it("never opens a native review from a detached card", async () => {
+  const { port } = await queuedTask();
+  port.mockResolvedValueOnce(work);
+  button(progress).click(); await settle();
+  const old = button(share);
+  button("Close").click();
+  old.click(); await settle();
+  expect(port.mock.calls.map(([r]) => r.op)).toEqual(["lookup", "work"]);
+});
+
+it("allows only read-only checks from handoff history and only for queued tasks", async () => {
+  const { port } = offer();
+  port.mockResolvedValueOnce({ items: [receipt, { ...receipt, requestId: writer, status: "created" }] })
+    .mockResolvedValueOnce({ ...work, archived: true }).mockRejectedValueOnce("unavailable");
+  const host = await mount(TeamHandoffs);
+  expect(host.querySelectorAll(".th-progress")).toHaveLength(1);
+  button(progress).click(); await settle();
+  expect(host.textContent).toContain("Archived");
+  expect(host.textContent).toContain(work.worker);
+  expect(button(share)).toBeUndefined();
+  button(progress).click(); await settle();
+  expect(host.textContent).not.toContain(work.worker);
+  expect(host.textContent).toContain("Could not verify team progress.");
+  expect(port.mock.calls.map(([r]) => r.op)).toEqual(["history", "work", "work"]);
+});
+
+it("shows only the shared snapshot to the assigned board member", async () => {
+  const { port } = offer({ ...assigned, memberId: reviewer, teamResult });
+  const host = await mount();
+  button("Board access").click(); await settle();
+  type(host.querySelector("input[type=password]")!, "1".repeat(64));
+  button("Use token").click(); await settle();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.querySelector(".th-shared")?.textContent).toContain("A verified report is available.");
+  expect(button("Start task")).toBeTruthy();
+  expect(button(progress)).toBeUndefined();
+  expect(button(share)).toBeUndefined();
+  expect(port).not.toHaveBeenCalled();
+});
+
+it("rejects a shared snapshot outside its audience or with private or unrecognised data", async () => {
+  setup();
+  const memberPage = { ...page, role: "member" as const, actor: writer };
+  for (const row of [
+    { ...assigned, memberId: reviewer, teamResult }, { ...assigned, status: "cancelled", teamResult },
+    { ...assigned, teamResult: { ...teamResult, checkedAt: 0 } },
+    { ...assigned, teamResult: { ...teamResult, worker: work.worker } },
+    { ...assigned, teamResult: { ...teamResult, state: "moved" } },
+  ]) {
+    native.mockResolvedValueOnce({ apiVersion: 1, kind: "zerus-board", action: "plan", api: "board.tasks/1", ...provider, ...memberPage,
+      scheduled: false, plan: { ...plan, tasks: [row] }, engine });
+    await expect(exchangePlan(provider, memberPage, "1".repeat(64))).rejects.toBe("storage");
+  }
 });

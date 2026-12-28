@@ -369,7 +369,11 @@ If you use [native team handoffs](extension-team-engine.md#send-work-to-a-native
 include the private `extension-handoffs-v1` directory in the same backup.
 The host retains the reviewed original locally, including the title, team,
 member and project identifiers. It also records the spent attempt on its
-board. Neither record enters a public board response. Restore the package
+board. Neither record enters a public board response. Private history also
+pins the first observed native handout. A separately confirmed
+[status snapshot](extension-team-engine.md#check-work-and-share-a-status)
+is stored on the board. Only the exact active developer assignment can
+display it to the owner, leads and that member. Restore the package
 store, boards and handoff history together from a current trusted snapshot
 with all writers stopped. Loss of the ledger with a surviving board marker
 blocks a new offer for that attempt. Complete loss or a coherent replacement

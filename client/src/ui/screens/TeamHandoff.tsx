@@ -5,9 +5,10 @@ import { boardUuid, type BoardPage, type BoardProvider } from "../../extensions/
 import type { PlanTask } from "../../extensions/boardEngine";
 import { packages } from "../../extensions/packages";
 import {
-  checkHandoff, handoffHistory, lookupHandoff, sendHandoff, type Assignment, type Handoff,
+  checkHandoff, checkTeamWork, handoffHistory, lookupHandoff, sendHandoff, shareTeamWork,
+  type Assignment, type Handoff, type TeamResult, type TeamWork,
 } from "../../extensions/teamHandoff";
-import { tr } from "../../i18n";
+import { tr, uiLanguage } from "../../i18n";
 import { machineCards } from "../../store/machines";
 import { headerOf } from "../../store/organization";
 import { openTasks } from "../../store/taskNavigation";
@@ -25,7 +26,101 @@ const describe = {
   unknown: () => tr("Delivery unconfirmed. Checking reads the original result without sending again."),
 };
 
-function HandoffResult(props: { item: Handoff }) {
+function teamState(state: TeamResult["state"]) {
+  switch (state) {
+    case "waiting": return tr("Waiting");
+    case "pending": return tr("To do");
+    case "in_progress": return tr("In progress");
+    case "reported": return tr("In review");
+    case "accepted": return tr("Accepted");
+    case "cancelled": return tr("Cancelled");
+  }
+}
+
+const reportState = (report: boolean) => report ? tr("A verified report is available.") : tr("No verified report is available.");
+
+export function SharedTeamResult(props: { result: TeamResult }) {
+  const date = new Date(props.result.checkedAt);
+  return <section class="th-shared">
+    <b>{tr("Shared team status")}</b>
+    <div>{teamState(props.result.state)}</div>
+    <p>{reportState(props.result.report)}</p>
+    <p><time datetime={date.toISOString()}>{tr("Checked %1", date.toLocaleString(uiLanguage()))}</time></p>
+    <p>{tr("The owner shared this update. It does not complete the board task.")}</p>
+  </section>;
+}
+
+type BoardTarget = { source: Assignment; locked(): boolean; shared(result: TeamResult): void };
+
+// History can request a private progress check. Only a selected live assignment
+// has a board target, and sharing always asks the owner in a native dialog.
+function TeamProgress(props: { item: Handoff; target?: BoardTarget }) {
+  const [work, show] = createSignal<TeamWork>();
+  const [pending, setPending] = createSignal<"check" | "share">();
+  const [message, notify] = createSignal("");
+  const [error, fail] = createSignal("");
+  const locked = () => !!pending() || props.target?.locked();
+  let closed = false;
+  onCleanup(() => { closed = true; });
+  async function check() {
+    if (closed || locked() || pageHidden() || !agentTeamsAvailable()) return;
+    setPending("check");
+    fail(""); notify(""); show(undefined);
+    try { show(await checkTeamWork(props.item)); }
+    catch { fail(tr("Could not verify team progress. Open the project task to check its status.")); }
+    finally { setPending(undefined); }
+  }
+  async function share(current: TeamWork) {
+    const target = props.target;
+    if (!target || closed || locked() || pageHidden() || !agentTeamsAvailable() || work() !== current) return;
+    setPending("share");
+    fail(""); notify("");
+    try {
+      const result = await shareTeamWork(props.item, target.source, current);
+      target.shared(result);
+      show(undefined);
+      notify(tr("Status shared. The board assignment stays unchanged."));
+    } catch (reason) {
+      if (reason === "cancelled") notify(tr("Sharing cancelled."));
+      else {
+        show(undefined);
+        fail(reason === "stale" ? tr("The team or board changed. Refresh the board and check again.")
+          : tr("Could not confirm sharing. Refresh the board to check the shared status."));
+      }
+    } finally { setPending(undefined); }
+  }
+  return <section class="th-progress">
+    <button class="btn small" type="button" disabled={locked()} onClick={check}>
+      <Icon name="refresh-cw" size={13} />{pending() === "check" ? tr("Checking…") : tr("Check team progress")}
+    </button>
+    <Show keyed when={work()}>{current =>
+      <Show when={!current.changed} fallback={<p role="alert">
+        {tr("The team changed the worker or started another attempt. Open the project task for details.")}
+      </p>}>
+        <div role="status">
+          <div class="th-stage">
+            <b>{teamState(current.state)}</b>
+            <Show when={current.archived}><span>{tr("Archived")}</span></Show>
+          </div>
+          <p>{tr("Team attempt %1", current.generation)}</p>
+          <Show when={current.worker} fallback={<p>{tr("No confirmed worker yet.")}</p>}>{worker =>
+            <p>{tr("Assignee")}　<bdi>{worker()}</bdi></p>
+          }</Show>
+          <p>{reportState(current.report)}</p>
+        </div>
+        <Show when={props.target && current.worker}>
+          <button type="button" class="btn small" disabled={locked()} onClick={() => share(current)}>
+            {pending() === "share" ? tr("Reviewing…") : tr("Share team status…")}
+          </button>
+        </Show>
+      </Show>
+    }</Show>
+    <Show when={error()}><p role="alert">{error()}</p></Show>
+    <Show when={message()}><p role="status">{message()}</p></Show>
+  </section>;
+}
+
+function HandoffResult(props: { item: Handoff; target?: BoardTarget }) {
   const [item, setItem] = createSignal(props.item);
   const [checking, setChecking] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
@@ -47,6 +142,11 @@ function HandoffResult(props: { item: Handoff }) {
         {checking() ? tr("Checking…") : tr("Check result")}
       </button>
       <Show when={failed()}><p role="alert">{tr("Could not check the original request.")}</p></Show>
+    </Show>
+    <Show when={item().status === "queued"}>
+      <Show when={agentTeamsAvailable()} fallback={<p>{tr("Enable Agent Teams on this computer to check progress.")}</p>}>
+        <TeamProgress item={item()} target={props.target} />
+      </Show>
     </Show>
     <Show when={item().status === "queued" || item().status === "created"}>
       <button type="button" class="btn small" onClick={() => openTasks(source.project, undefined, requestId)}>
@@ -133,6 +233,7 @@ function sendError(reason: unknown, lookup = false) {
 // selection disposes the controls. An old callback cannot target a new task.
 export function TeamHandoff(props: {
   provider: BoardProvider; page: BoardPage; row: PlanTask; locked: boolean;
+  shared(result: TeamResult): void;
 }) {
   const { provider, page, row } = props;
   const source: Assignment = {
@@ -144,6 +245,9 @@ export function TeamHandoff(props: {
   const [error, fail] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [choice, choose] = createSignal<TeamSummary>();
+  const active = () => !packages.saving() && teamWorkspaces().some(p =>
+    p.id === provider.id && p.digest === provider.digest && p.packageRevision === provider.packageRevision);
+  const target = { source, locked: () => props.locked || !active(), shared: props.shared };
   const destinations = createMemo(eligibleTeams);
   const options = createMemo(() => [{ value: "", label: tr("Choose a team") }, ...choices(destinations())]);
   const current = () => {
@@ -163,8 +267,7 @@ export function TeamHandoff(props: {
   onMount(load);
   async function send() {
     const team = current();
-    if (closed || pageHidden() || props.locked || busy() || item() !== null || !team || packages.saving() ||
-      !teamWorkspaces().some(p => p.id === provider.id && p.digest === provider.digest && p.packageRevision === provider.packageRevision)) return;
+    if (closed || pageHidden() || props.locked || busy() || item() !== null || !team || !active()) return;
     setBusy(true);
     setItem(undefined);
     try { setItem(await sendHandoff({ ...source, project: team.project, team: team.id })); }
@@ -177,7 +280,7 @@ export function TeamHandoff(props: {
       <p role="alert">{error()}</p>
       <button type="button" class="btn small" disabled={props.locked || busy()} onClick={load}>{tr("Check handoff")}</button>
     </Show>
-    <Show keyed when={item()}>{receipt => <HandoffResult item={receipt} />}</Show>
+    <Show keyed when={item()}>{receipt => <HandoffResult item={receipt} target={target} />}</Show>
     <Show when={item() === null}>
       <details>
         <summary>{tr("Send to a team…")}</summary>

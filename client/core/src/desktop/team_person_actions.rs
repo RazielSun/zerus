@@ -431,6 +431,61 @@ pub fn digest(value: &impl Serialize) -> Option<String> {
     team_person::digest(value)
 }
 
+/// Read-only observation of the original project task. Neither a plan nor
+/// an approval. A handout identifies a holder independently of the roster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    Waiting,
+    Pending,
+    InProgress,
+    Reported,
+    Accepted,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkSnapshot {
+    pub project: String,
+    pub team: String,
+    pub task: String,
+    pub revision: u64,
+    pub node: u32,
+    pub generation: u32,
+    pub state: WorkState,
+    pub worker: Option<String>,
+    /// Opaque identity of this exact native handout. Never a credential.
+    pub binding: Option<String>,
+    /// An attributable report exists. This alone never means acceptance.
+    pub report: bool,
+    pub archived: bool,
+}
+
+impl WorkSnapshot {
+    pub fn valid(&self) -> bool {
+        text(&self.project, 128)
+            && zerus_desktop_migration::canonical_uuid(&self.team)
+            && zerus_desktop_migration::canonical_uuid(&self.task)
+            && self.node != 0
+            && self.generation != 0
+            && (1..=9_007_199_254_740_991).contains(&self.revision)
+            && match (&self.worker, &self.binding) {
+                (Some(member), Some(id)) => {
+                    text(member, 128)
+                        && !member.trim().is_empty()
+                        && !member.contains([
+                            '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+                            '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+                        ])
+                        && super::digest(id)
+                }
+                (None, None) => !self.report,
+                _ => false,
+            }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -455,7 +455,25 @@ fn confirmation_body(lines: &[zerus_client_core::text::Text]) -> String {
 }
 
 mod tasks;
-pub(crate) use tasks::{run_task, TaskReview};
+pub(crate) use tasks::{read_work, run_task, TaskReview};
+
+/// This shares only a board snapshot. No Confirmed action or service
+/// registration can be made from this dialog.
+pub(crate) fn review_snapshot(
+    app: &tauri::AppHandle,
+    actions: &Actions,
+    prompt: &Prompt,
+) -> Result<(), String> {
+    let window = crate::main_window(app).ok_or("unavailable")?;
+    if crate::actions::blocked() || actions.reviewing.swap(true, Ordering::AcqRel) {
+        return Err("busy".into());
+    }
+    let _slot = ReviewSlot(&actions.reviewing);
+    if !show_confirmation(app, &window, prompt) {
+        return Err("cancelled".into());
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests;

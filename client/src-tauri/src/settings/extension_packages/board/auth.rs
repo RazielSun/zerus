@@ -31,6 +31,22 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn epoch(
+    key: &str,
+    id: &str,
+    api: &str,
+    binding: Option<&super::Binding>,
+    actor: &str,
+) -> Result<String> {
+    Ok(hash(
+        serde_json::to_vec(&(key, id, api, binding, actor)).map_err(|_| Error::Storage)?,
+    ))
+}
+
+pub(super) fn owner_epoch(key: &str, id: &str) -> Result<String> {
+    epoch(key, id, super::WORKSPACE, None, "owner")
+}
+
 pub(super) fn authorize(
     db: &Connection,
     req: &Request,
@@ -59,10 +75,7 @@ pub(super) fn authorize(
     }
     // A resume point must never cross installation, privilege or selection.
     // Package version changes still require fresh independent package pins.
-    let epoch = hash(
-        serde_json::to_vec(&(key, &req.id, &req.api, &req.binding, &id))
-            .map_err(|_| Error::Storage)?,
-    );
+    let epoch = epoch(key, &req.id, &req.api, req.binding.as_ref(), &id)?;
     if req.epoch.as_deref().is_some_and(|s| s != epoch) {
         return Err(Error::Stale);
     }

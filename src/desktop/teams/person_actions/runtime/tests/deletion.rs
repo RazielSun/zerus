@@ -63,7 +63,8 @@ fn deletion_reviews_both_identities_retires_archives_and_preserves_receipts() {
             assert_eq!(count, 0, "{table}");
         }
     }
-    let previous = super::super::lookup(&runtime.config, &runtime.scope, &review.intent).unwrap();
+    let previous =
+        super::super::lookup(&runtime.config, &runtime.scope, &review.intent, false).unwrap();
     assert_eq!(previous["reply"], reply);
     let reopened = Store::open(h.temp.path()).unwrap();
     assert!(reopened.teams(10, None).unwrap().rows.is_empty());

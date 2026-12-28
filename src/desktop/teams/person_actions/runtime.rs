@@ -33,6 +33,7 @@ use zerus_team_plan::{problem::code, Problem};
 
 const WORKERS: usize = 8;
 type Result<T> = std::result::Result<T, Problem>;
+mod work;
 
 pub(in crate::desktop) struct Runtime {
     config: Config,
@@ -53,7 +54,11 @@ enum Query {
         with_labels: bool,
     },
     #[serde(rename = "team_person_action_result")]
-    Result { intent: wire::Intent },
+    Result {
+        intent: wire::Intent,
+        #[serde(default)]
+        work: bool,
+    },
     #[serde(rename = "team_person_task_prepare")]
     TaskPrepare {
         scope: Scope,
@@ -98,8 +103,10 @@ impl Runtime {
             Query::Prepare { scope, plan, .. } if scope == &self.scope => {
                 Some(self.plans.get(plan).map_err(store::storage)?)
             }
-            Query::TaskPrepare { scope, draft, .. } if scope == &self.scope && draft.valid() => None,
-            Query::Result { intent }
+            Query::TaskPrepare { scope, draft, .. } if scope == &self.scope && draft.valid() => {
+                None
+            }
+            Query::Result { intent, .. }
                 if intent.valid() && intent.scope.configuration == self.scope.configuration =>
             {
                 None
@@ -111,7 +118,7 @@ impl Runtime {
         self.start(queue,seq, move || {
             let result = match query {
                 Query::Prepare {with_labels,..} => review(&config,&scope,plan.expect("checked native plan"),with_labels),
-                Query::Result { intent } => lookup(&config,&scope,&intent),
+                Query::Result { intent, work } => lookup(&config,&scope,&intent,work),
                 Query::TaskPrepare {draft,with_labels,..} => super::intake::review(&config,&scope,draft,with_labels),
             };
             result.unwrap_or_else(|_| json!({"ok":false,"code":"team_person_action_evidence_unavailable","message":"The exact native team action evidence is unavailable. Nothing was replayed."}))
@@ -229,7 +236,12 @@ impl Drop for Runtime {
     }
 }
 
-fn review(config: &Config, scope: &Scope, plan: Arc<wire::Plan>, with_labels: bool) -> Result<Value> {
+fn review(
+    config: &Config,
+    scope: &Scope,
+    plan: Arc<wire::Plan>,
+    with_labels: bool,
+) -> Result<Value> {
     let prepared = Prepared::resolve(config, plan.clone())?;
     let store = Store::person_evidence(&config.state)?;
     let phase_resources = ops::prepare_phase_controls(&store, &prepared.request);
@@ -335,7 +347,8 @@ fn kept_details(
             serde_json::to_string_pretty(&value)
         } else {
             serde_json::to_string(&value)
-        }.map_err(store::storage)?;
+        }
+        .map_err(store::storage)?;
         push_parts(details, key, &text);
     }
     if let Some(assignment) = &kept.assignment {
@@ -393,7 +406,7 @@ fn review_details(change: &TeamAction, pretty: bool) -> Result<Vec<(String, Stri
     Ok(details)
 }
 
-fn lookup(config: &Config, scope: &Scope, intent: &wire::Intent) -> Result<Value> {
+fn lookup(config: &Config, scope: &Scope, intent: &wire::Intent, work: bool) -> Result<Value> {
     if !intent.valid()
         || intent.scope.configuration != scope.configuration
         || intent.machine != original::machine(config)?
@@ -409,10 +422,17 @@ fn lookup(config: &Config, scope: &Scope, intent: &wire::Intent) -> Result<Value
         }
         if store::person_actions::reserved(&tx, &intent.plan.request_id)? {
             let saved = store::person_actions::original(&tx, intent)?;
+            if work {
+                let snapshot = work::snapshot(&tx, &saved)?;
+                return Ok(json!({"intent":intent,"reply":saved.result,"work":snapshot}));
+            }
             return Ok(
                 json!({"intent":intent,"reply":saved.result.unwrap_or_else(||json!({"ok":false,"code":"team_person_action_unknown","request_id":intent.plan.request_id,"message":"The original task intake is unconfirmed. Nothing was replayed."}))}),
             );
         }
+    }
+    if work {
+        return Err(required());
     }
     let original_store = original::original(&tx, intent)?;
     if super::super::person_gesture::identity(&tx, store.state())? != original_store {

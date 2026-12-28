@@ -41,6 +41,10 @@ fn discovery_examples_are_checked_without_accessing_the_desktop() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let desc = board(dir, &["--describe"], "", true);
+    let status = &desc["teamEngine"]["nativeHandoff"]["teamResult"];
+    assert_eq!(status["api"], "team.result/1");
+    assert_eq!(status["optional"], true);
+    assert_eq!(status["fields"].as_object().unwrap().len(), 3);
     let list = &desc["example"];
     let starter = zerus_extension_contract::Preview::parse(include_str!(
         "../crates/extension-contract/examples/board.json"

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createMemo, createResource, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createResource, createSignal, onCleanup, type JSX, type Signal } from "solid-js";
 import { boardMembers, boardRights, type BoardPage, type BoardProvider } from "../../extensions/boards";
 import { exchangePlan, planLayers, type EngineCommand, type EngineSnapshot, type PlanTask } from "../../extensions/boardEngine";
 import type { BoardEngine, EngineView, StageRole } from "../../extensions/packages";
@@ -8,7 +8,8 @@ import { Dropdown } from "../lib/Dropdown";
 import { Icon } from "../lib/icons";
 import { TextArea, TextInput } from "../lib/TextField";
 import { agentTeamsAvailable } from "../../extensions/agentTeamAccess";
-import { TeamHandoff } from "./TeamHandoff";
+import type { TeamResult } from "../../extensions/teamHandoff";
+import { SharedTeamResult, TeamHandoff } from "./TeamHandoff";
 import { assignmentOrder } from "./BoardWorkflowPreview";
 import "../styles/engine-workspace.css";
 
@@ -76,7 +77,10 @@ export function EngineWorkspace(props: WorkspaceProps) {
       const current = await exchangePlan(props.provider, page, props.token);
       if (disposed || props.page !== page) return;
       const roster = boardRights(page).lead ? await boardMembers(props.provider, page.revision, props.token) : [];
-      return { ...current, active: roster.filter(m => m.role === "member").map(m => m.memberId) };
+      // Sharing a status leaves the plan revision intact. Keep this view's
+      // confirmed snapshots across tab changes, until the next board read.
+      const results = new Map(current.plan.tasks.map(row => [row, createSignal(row.teamResult)]));
+      return { ...current, results, active: roster.filter(m => m.role === "member").map(m => m.memberId) };
     } catch (reason) {
       if (!disposed && page === props.page) props.problem(reason);
     }
@@ -98,7 +102,7 @@ export function EngineWorkspace(props: WorkspaceProps) {
   </div>;
 }
 
-type WorkspaceData = EngineSnapshot & { active: string[] };
+type WorkspaceData = EngineSnapshot & { active: string[]; results: Map<PlanTask, Signal<TeamResult | undefined>> };
 type Workspace = WorkspaceProps & { data: WorkspaceData };
 type Editor = Workspace & { run(cmd: EngineCommand): void };
 type Selection = { kind: "new" | "staff" } | { kind: "task"; task: PlanTask };
@@ -335,6 +339,7 @@ function Dependencies(props: Editor & { row?: PlanTask }) {
 function TaskDetail(props: Editor & { row: PlanTask; pick(task: PlanTask): void; staff(): JSX.Element }) {
   const { row, page, data } = props;
   const { id: task, stage, attempt, status, role, workflow, memberId } = row;
+  const [teamResult, setTeamResult] = data.results.get(row)!;
   const lead = boardRights(page).lead;
   const mine = !lead && memberId === page.actor;
   const canDecide = status === "review" && lead && memberId && data.active.includes(memberId);
@@ -362,6 +367,7 @@ function TaskDetail(props: Editor & { row: PlanTask; pick(task: PlanTask): void;
       }</For>
     </ol>
     <Show when={memberId}><code class="xe-id" dir="ltr">{memberId}</code></Show>
+    <Show keyed when={teamResult()}>{result => <SharedTeamResult result={result} />}</Show>
     <Show when={row.note}>{report =>
       <div class="xb-report">
         <b>{status === "review" ? tr("Report") : tr("Latest note")}</b>
@@ -381,7 +387,8 @@ function TaskDetail(props: Editor & { row: PlanTask; pick(task: PlanTask): void;
     <Show when={status === "assigned" && role === "developer" && memberId && data.active.includes(memberId) &&
       page.protected && page.role === "owner" && page.actor === "owner" && page.epoch &&
       props.token === undefined && agentTeamsAvailable()}>
-      <TeamHandoff row={row} page={page} provider={props.provider} locked={props.locked} />
+      <TeamHandoff row={row} page={page} provider={props.provider} locked={props.locked}
+        shared={result => setTeamResult(previous => previous && previous.checkedAt >= result.checkedAt ? previous : result)} />
     </Show>
     <Show when={status === "assigned" && mine}>
       <button class="btn primary" type="button" disabled={props.locked} onClick={() => props.run({ op: "start", task, attempt })}>

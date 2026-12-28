@@ -18,6 +18,7 @@ does not transfer that service's authority or change an existing session.
 | Author tools | [Plans and decisions](extension-workflows.md) expose independent `teams.plan/1` and `teams.proposal/1` previews | The caller supplies reference evidence. Review and execution are separate native operations. |
 | Independent tasks | [Package boards](extension-boards.md) add a host page and a session tab, with attempts, history, receipts and ordered events | Local labels and conversation links confer no member authority. No native Tasks writes. |
 | Owner handoff | [Send to a team](extension-team-engine.md#send-work-to-a-native-team) creates a native Task from a protected developer assignment using the existing native review | Window only. One durable original per installation, task and attempt. The native queue chooses the executor. |
+| Work status | [Share a snapshot](extension-team-engine.md#check-work-and-share-a-status) projects `team.result/1` to an exact board attempt | Local confirmation. The board sees state, report availability and check time. The native handout stays private. |
 | Computation | [Local metric](executable-extensions.md) with an explicit input grant | One calculation on two counts. No task, session, event, tool or network handle reaches the guest. |
 
 The workspace API and the service interface evolve separately. A version
@@ -60,7 +61,7 @@ results. Keep any host-specific steps visible.
 | Dependency graph | Start independent tasks in parallel, block joins, reject cycles, edit a running plan. | Validated DAG, editable pending tasks and parallel handoffs. |
 | Workspace composition | Replace the task editor and lead and member views using published descriptors. | Ordered designer, graph, inbox and member views. The session tab remains scoped to its bound rows. |
 | Background execution | Resume after restart, disconnect, cancel and drain, without duplicate actions. | Opt-in assignments with a transactional checkpoint, no remote process launches. |
-| Independent replacement | Install, upgrade and disable a separately supplied planner. | A planner can supply work for an owner-confirmed native handoff. Execution, selection of a native worker and the project task lifecycle still belong to the built-in service. |
+| Independent replacement | Install, upgrade and disable a separately supplied planner. | A planner can supply work and read an owner-shared status. Teams still chooses the worker, executes the task and owns its lifecycle. |
 
 The [shared draft](../tests/fixtures/extension-team-intake.json) connects
 the [desktop adapter test](../client/src-tauri/src/settings/extension_packages/handoff/tests.rs)
@@ -69,6 +70,13 @@ Both sides use the same typed payload. The latter saves a project document,
 checks the team queue and recovers the original result after the service
 epoch changes. These tests model the confirmed native boundary. They do
 not exercise a physical confirmation or launch a live agent.
+
+The [native work tests](../src/desktop/teams/person_actions/runtime/tests/progress.rs)
+follow the managed attempt through delivery, observation, report and
+reassignment. The [board projection tests](../client/src-tauri/src/settings/extension_packages/board/tests/engine/shared.rs)
+use independent board credentials. These checks cover receipt-based
+attribution and a separate owner decision. They leave autonomous dispatch,
+remote worker selection and full provider replacement open.
 
 The [full comparison](extension-team-engine.md#try-it-without-changing-your-installation)
 uses four different installations on the same host. Two use FIFO and LIFO,

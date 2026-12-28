@@ -620,6 +620,9 @@ pub(super) fn exchange(
         Engine | Plan | Journal => {
             let policy = workflow.zip(provider).ok_or(Error::Permissions)?;
             engine::handle(&tx, req, &actor, reply, revision, policy)?;
+            if req.action != Journal {
+                super::shared::project(&tx, key, &req.id, &actor, reply)?;
+            }
         }
         List | Events | History | Sync => {
             if req.after.is_some_and(|a| a > revision) {
