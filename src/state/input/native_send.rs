@@ -676,6 +676,60 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // Preserve the existing seal and pin the five Linux resident seams.
+        // Only a native extension admission reaches its bounded writer, idle
+        // checks, queue refusal and distinct receipt attribution.
+        for (resident, prior) in [
+            (r#"    #[cfg(target_os = "linux")]
+    let bounded = matches!(origin, Origin::Resident(_));
+    #[cfg(not(target_os = "linux"))]
+    let bounded = false;
+    let mut guard = Some(if bounded {
+        writer_until(std::time::Instant::now() + Duration::from_secs(1))
+            .map_err(unknown)?
+            .ok_or_else(|| unknown("Extension send timed out waiting for state".into()))?
+    } else {
+        lock(None).map_err(unknown)?
+    });
+"#, r#"    let mut guard = Some(lock(None).map_err(unknown)?);
+"#),
+            (r#"    #[cfg(target_os = "linux")]
+    if let Origin::Resident(approved) = origin {
+        if !approved.idle(&record) || effort::pending_applies(&record) || recovery::job_active(&record) {
+            return Err(gated(typed, Gate::NotIdle));
+        }
+    }
+"#, ""),
+            (r#"        #[cfg(target_os = "linux")]
+        Origin::Resident(_) => {}
+"#, ""),
+            (r#"        #[cfg(target_os = "linux")]
+        Origin::Resident(approved) => read(name).and_then(|current| {
+            if approved.idle(&current)
+                && codex_questions::outbox_questions_clear(&current, read_marks::question_budget()) == Ok(true)
+                && input_queue::codex_waiting(&current) == Ok(false)
+                && codex_queue::has_earlier(&current) == Ok(false)
+            {
+                Ok(())
+            } else {
+                Err("Extension target is no longer ready".into())
+            }
+        }),
+"#, ""),
+            (r#"    match origin {
+        #[cfg(target_os = "linux")]
+        Origin::Resident(approved) => {
+            receipt["origin"] = json!("extension");
+            receipt["extension_session_id"] = json!(approved.target().session_id);
+        }
+        _ => delivery::bind_sender(&mut receipt),
+    }
+"#, r#"    delivery::bind_sender(&mut receipt);
+"#),
+        ] {
+            assert_eq!(original.matches(resident).count(), 1);
+            original = original.replacen(resident, prior, 1);
+        }
         // Cursor has its own request-bound ACP route. Project away only this
         // exact provider branch; the reviewed terminal route remains identical.
         let cursor_route = r#"    // A shared label is resolved by the request's exact identities in the

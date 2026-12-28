@@ -15,6 +15,8 @@ private. An operator able to replace the whole directory can replace its
 history. Do not treat it as a production authority or an identity system.
 Neither disabling Teams preview nor configuring Tasks is a prerequisite.
 
+For a selected local Codex run, use the separate [resident preview](resident-services.md). It accepts the same guest binary. No lab state transfers.
+
 ## Run an implementation trial
 
 Build the CLI from the repository root. The trial uses Python 3.11+, Clang

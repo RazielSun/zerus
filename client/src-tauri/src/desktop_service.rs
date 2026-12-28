@@ -486,6 +486,18 @@ pub struct Service {
 }
 
 impl Service {
+    /// A veto only. The resident writer must still prove its own running
+    /// executor, exact proposal and reviewed native target at admission.
+    pub(crate) fn resident_send_allowed(&self, hgs: &std::path::Path) -> bool {
+        let snapshot = self.snapshot();
+        self.shared.allowed
+            && self.shared.hgs == hgs
+            && snapshot.connected
+            && snapshot.executable_upgrade.is_none()
+            && !self.shared.stopped.load(Ordering::Acquire)
+            && self.shared.business_permitted_for(&snapshot)
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn verified_send_source(&self, source: &(String, u64, u64), fresh: bool) -> bool {
         let snapshot = self.snapshot();

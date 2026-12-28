@@ -52,24 +52,29 @@ private bytes, the pending operation and a synthetic recipient's inbox.
 There is no dependency from this path to either bundled product. The
 host-rendered views are available in a development entry only.
 
-The live part of step 2 is still open. Integrate a bounded executor with
-background service drain and replacement. Pass a redacted projection of
-one selected run with a cursor. Keep one waiting and one executing slot
-per installation. Verify actor latency under fleet load. Register one
-provider-qualified page and tab, with native effect review outside both.
-Introduce a distinct extension principal and send permit. A subprocess
-with an empty environment could be classified as a person by the CLI.
-Never dispatch guest actions as CLI commands, reuse a person's consent
-or widen the owner-approved question route. Bind the native permit to
-the exact review and check the installation at ledger admission. Keep
-the guest state database separate from the desktop schema.
+The [resident preview](resident-services.md) runs the same guest in the Linux
+background service. The CLI and desktop can install and display a module
+without a host rebuild. One local Codex run supplies a sampled idle, busy or
+offline projection. A restart or review gap produces a fresh snapshot. Each
+installation has one current view and at most one proposal. The worker
+coalesces samples and waits for an invocation to finish before admitting
+another. The registry, state, timer, pending review and admission journal
+use a separate SQLite store. The desktop database schema is unchanged.
 
-Use a separate WhiteWh-style author fixture on Linux. It defines its own
-Task, Attempt and StageRun, makes a scheduling decision, renders a page and
-a session tab, observes a selected session and requests one confirmed send.
-The Teams preview stays off. Trace zero calls to either bundled product.
-Exercise a restart after acceptance and before the result, including the
-unknown case. Compare the host binary before and after installation.
+A distinct extension principal checks the approved text and destination
+under the installation lease. Only the installed desktop can confirm a
+proposal. The ordinary input writer checks the exact run, readiness and
+queue again. An uncertain original cannot be resent. No guest operation
+routes through CLI commands, a person's authority, or an owner-approved
+question route. The guest cannot read the fleet, run a native helper,
+or access the bundled Tasks or Teams modules.
+
+[The service trial](../tests/test_resident_service.py) uses a scripted
+Codex with a real desktop background runtime. It can run a second, unrelated
+observer on the same CLI. The terminal fixture and the native dialog tests
+exercise separate boundaries. The [load trial](../tests/test_resident_load.py)
+uses 20,000 saved sessions and one live fixture. Full product replacement,
+a public installation channel and operational testing on macOS remain open.
 
 Use short Wasm invocations supervised by the native background service.
 Each invocation receives a bounded event and private state and returns a

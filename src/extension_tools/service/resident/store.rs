@@ -1,0 +1,335 @@
+//! Dedicated store: no desktop schema migration. Read at most four records.
+//! Recheck the entire persisted image and the exact module inside the write
+//! transaction after any external work. No database lock surrounds a guest.
+use super::{verified, Entry, Pin, Result, CAPACITY};
+use crate::sqlite_file;
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub(super) fn path(state: &Path) -> PathBuf {
+    state.join("resident-services-v1")
+}
+
+pub(super) struct Store {
+    db: Connection,
+    root: PathBuf,
+}
+
+fn private(p: &Path, directory: bool) -> Result<()> {
+    let m = p.symlink_metadata().map_err(|_| "store")?;
+    // SAFETY: geteuid has no preconditions.
+    if m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o077 != 0
+        || if directory {
+            !m.is_dir()
+        } else {
+            !m.is_file() || m.nlink() != 1
+        }
+    {
+        return Err("store");
+    }
+    Ok(())
+}
+
+fn connect(root: &Path) -> Result<Store> {
+    private(root, true)?;
+    let path = root.join("services.sqlite3");
+    let expected = sqlite_file::private(&path).map_err(|_| "store")?;
+    let db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| "store")?;
+    sqlite_file::bind_private(&db, &path, expected).map_err(|_| "store")?;
+    db.busy_timeout(Duration::from_millis(80))
+        .map_err(|_| "store")?;
+    db.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;",
+    )
+    .map_err(|_| "store")?;
+    Ok(Store {
+        db,
+        root: root.into(),
+    })
+}
+
+fn encode(entry: &Entry) -> Result<Vec<u8>> {
+    entry.validate()?;
+    serde_json::to_vec(entry).map_err(|_| "store")
+}
+
+fn load(db: &Connection, s: &Entry) -> Result<Vec<u8>> {
+    let (body, module): (Vec<u8>, Vec<u8>) = db
+        .query_row(
+            "SELECT body,module FROM services WHERE generation=? AND id=? AND retired=0
+        AND length(body)<=32768 AND length(module)<=65536",
+            params![s.pin.generation.to_string(), s.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "stale")?;
+    if body != encode(s)? {
+        return Err("stale");
+    }
+    verified(&module, &s.sha256)?;
+    Ok(module)
+}
+
+impl Store {
+    /// A fresh, already locked inode for each supervisor lifetime. Process
+    /// death releases its lock without requiring any shutdown write. The
+    /// file is a liveness hint only and never supplies send authority.
+    pub fn publish(&self, epoch: &str) -> Result<File> {
+        use std::io::Write;
+        let mut staging = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| "store")?;
+        staging.as_file().try_lock().map_err(|_| "busy")?;
+        staging.write_all(epoch.as_bytes()).map_err(|_| "store")?;
+        staging
+            .persist(self.root.join("active"))
+            .map_err(|_| "store")
+    }
+
+    pub fn active(&self) -> Option<String> {
+        use std::io::Read;
+        let path = self.root.join("active");
+        private(&path, false).ok()?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let mut epoch = String::new();
+        (&file).take(37).read_to_string(&mut epoch).ok()?;
+        (super::uuid(&epoch)
+            && matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ))
+        .then_some(epoch)
+    }
+
+    pub fn running(&self, s: &Entry) -> bool {
+        self.active().as_deref() == Some(s.epoch.as_str())
+    }
+
+    pub fn open(root: &Path) -> Result<Option<Self>> {
+        if root
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(None);
+        }
+        connect(root).map(Some)
+    }
+
+    pub fn install(root: &Path, entry: &Entry, module: &[u8]) -> Result<()> {
+        let mut store = match Self::open(root)? {
+            Some(db) => db,
+            None => {
+                // Only expose a complete, closed database. A crash or competing
+                // first install cannot publish a partially initialized registry.
+                let parent = root.parent().ok_or("store")?;
+                let staging = tempfile::Builder::new()
+                    .prefix(".resident-")
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir_in(parent)
+                    .map_err(|_| "store")?;
+                let stage = staging.path();
+                sqlite_file::create(&stage.join("services.sqlite3")).map_err(|_| "store")?;
+                let db = connect(stage)?;
+                db.db.execute_batch("BEGIN IMMEDIATE;
+                    CREATE TABLE services(
+                        generation TEXT PRIMARY KEY,id TEXT NOT NULL,retired INTEGER NOT NULL DEFAULT 0,
+                        body BLOB NOT NULL CHECK(length(body)<=32768),
+                        module BLOB NOT NULL CHECK(length(module)<=65536)
+                    ) STRICT;
+                    CREATE UNIQUE INDEX current_id ON services(id) WHERE retired=0;
+                    CREATE TABLE journal(
+                        token TEXT PRIMARY KEY, generation TEXT NOT NULL, review BLOB NOT NULL CHECK(length(review)<=8192),
+                        accepted INTEGER NOT NULL DEFAULT 0
+                    ) STRICT;
+                    COMMIT;").map_err(|_|"store")?;
+                drop(db);
+                File::open(stage)
+                    .and_then(|f| f.sync_all())
+                    .map_err(|_| "store")?;
+                sqlite_file::publish(stage, root).map_err(|_| "busy")?;
+                let _ = staging.keep();
+                connect(root)?
+            }
+        };
+        File::open(root.parent().ok_or("store")?)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "store")?;
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "busy")?;
+        let (live, total): (usize, usize) = tx
+            .query_row(
+                "SELECT COALESCE(SUM(retired=0),0),COUNT(*) FROM services",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| "store")?;
+        if live >= CAPACITY || total >= 64 {
+            return Err("capacity");
+        }
+        verified(module, &entry.sha256)?;
+        tx.execute(
+            "INSERT INTO services(generation,id,body,module) VALUES(?,?,?,?)",
+            params![
+                entry.pin.generation.to_string(),
+                entry.id,
+                encode(entry)?,
+                module
+            ],
+        )
+        .map_err(|_| "installed")?;
+        tx.commit().map_err(|_| "store")
+    }
+
+    pub fn list(&self) -> Result<Vec<Entry>> {
+        let mut query=self.db.prepare("SELECT generation,id,body,length(body) FROM services WHERE retired=0 ORDER BY id LIMIT 5")
+            .map_err(|_|"store")?;
+        let mut rows = query.query([]).map_err(|_| "store")?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next().map_err(|_| "store")? {
+            if entries.len() >= CAPACITY || row.get::<_, usize>(3).map_err(|_| "store")? > 32768 {
+                return Err("store");
+            }
+            let bytes = row
+                .get_ref(2)
+                .map_err(|_| "store")?
+                .as_blob()
+                .map_err(|_| "store")?;
+            let entry: Entry = serde_json::from_slice(bytes).map_err(|_| "store")?;
+            if row.get::<_, String>(0).map_err(|_| "store")? != entry.pin.generation.to_string()
+                || row.get::<_, String>(1).map_err(|_| "store")? != entry.id
+                || encode(&entry)? != bytes
+            {
+                return Err("store");
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
+    pub fn get(&self, pin: &Pin) -> Result<Entry> {
+        self.list()?
+            .into_iter()
+            .find(|e| e.pin == *pin)
+            .ok_or("stale")
+    }
+
+    pub fn lease(&self, s: &Entry) -> Result<File> {
+        let path = self.root.join(format!("{}.lock", s.pin.generation));
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| "store")?;
+        private(&path, false)?;
+        f.try_lock().map_err(|_| "busy")?;
+        Ok(f)
+    }
+
+    pub fn module(&self, s: &Entry) -> Result<Vec<u8>> {
+        load(&self.db, s)
+    }
+
+    pub fn retire(&mut self, s: &Entry) -> Result<()> {
+        if s.enabled || s.pending.is_some() {
+            return Err("enabled");
+        }
+        let n = self
+            .db
+            .execute(
+                "UPDATE services SET retired=1 WHERE generation=? AND retired=0 AND body=?",
+                params![s.pin.generation.to_string(), encode(s)?],
+            )
+            .map_err(|_| "busy")?;
+        if n != 1 {
+            return Err("stale");
+        }
+        Ok(())
+    }
+
+    pub fn save(&mut self, old: &Entry, next: &mut Entry) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "busy")?;
+        if next.enabled {
+            load(&tx, old)?;
+        }
+        if !old.admitted && next.admitted {
+            let review = next.review()?;
+            let n = tx
+                .execute(
+                    "INSERT INTO journal(token,generation,review) SELECT ?,?,?
+                WHERE (SELECT COUNT(*) FROM journal)<4096",
+                    params![
+                        review.token.to_string(),
+                        old.pin.generation.to_string(),
+                        serde_json::to_vec(&review).map_err(|_| "store")?
+                    ],
+                )
+                .map_err(|_| "store")?;
+            if n != 1 {
+                return Err("capacity");
+            }
+        }
+        next.pin.revision = old.pin.revision.checked_add(1).ok_or("capacity")?;
+        let n = tx
+            .execute(
+                "UPDATE services SET body=? WHERE generation=? AND retired=0 AND body=?",
+                params![encode(next)?, old.pin.generation.to_string(), encode(old)?],
+            )
+            .map_err(|_| "busy")?;
+        if n != 1 {
+            return Err("stale");
+        }
+        tx.commit().map_err(|_| "store")
+    }
+
+    pub fn accept(&self, entry: &Entry) -> Result<()> {
+        let review = entry.review()?;
+        let n = self
+            .db
+            .execute(
+                "UPDATE journal SET accepted=1 WHERE token=? AND generation=? AND review=?",
+                params![
+                    review.token.to_string(),
+                    entry.pin.generation.to_string(),
+                    serde_json::to_vec(&review).map_err(|_| "store")?
+                ],
+            )
+            .map_err(|_| "store")?;
+        if n != 1 {
+            return Err("store");
+        }
+        Ok(())
+    }
+
+    pub fn accepted(&self, entry: &Entry) -> Result<bool> {
+        let review = entry.review()?;
+        self.db
+            .query_row(
+                "SELECT accepted FROM journal WHERE token=? AND generation=? AND review=?",
+                params![
+                    review.token.to_string(),
+                    entry.pin.generation.to_string(),
+                    serde_json::to_vec(&review).map_err(|_| "store")?
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|_| "store")
+    }
+}

@@ -1,0 +1,139 @@
+import { For, Show, createEffect, createMemo, on, onCleanup } from "solid-js";
+import { residents, type ResidentChange, type Resident } from "../../extensions/resident";
+import { sessionResidents } from "../../extensions/residentWorkspace";
+import { tr } from "../../i18n";
+import { selected } from "../../store/ui";
+import { pageHidden } from "../../store/visibility";
+import { Icon } from "../lib/icons";
+import "../styles/resident-services.css";
+
+function status(item: Resident) {
+  if (residents.issue()) return tr("Status unknown");
+  if (!item.enabled) return tr("Disabled");
+  switch (item.status) {
+    case "idle": return tr("Ready");
+    case "busy": return tr("Session busy");
+    case "waiting": return tr("Waiting for session");
+    case "paused": return tr("Paused");
+    case "offline": return tr("Session offline");
+    case "fault": return tr("Service stopped");
+  }
+}
+
+function issue() {
+  switch (residents.issue()) {
+    case "unavailable": return tr("Could not check local services. Refresh to see their current status.");
+    case "stale": return tr("This service changed. Refresh before continuing.");
+    case "busy": return tr("The service is busy. Refresh in a moment.");
+    case "invalid": return tr("This action is unavailable. Refresh to review the service.");
+    case "unknown": return tr("The result is unknown. Refresh and check the session before continuing.");
+  }
+}
+
+function receipt(item: Resident) {
+  switch (item.last?.outcome) {
+    case "accepted": return tr("Last message accepted for delivery.");
+    case "refused": return tr("Last message declined.");
+    case "unknown": return tr("Delivery unknown. Further sends are blocked. Check the session.");
+  }
+}
+
+function ServiceCard(props: { item: Resident; tab: boolean; visible: () => boolean }) {
+  // Each card is keyed by its snapshot. Neither a late click nor a render
+  // during native confirmation can substitute another target or proposal.
+  const item = props.item;
+  const view = props.tab ? item.tab : item.page;
+  const historical = !item.enabled || item.status === "fault" || item.status === "paused";
+  let mounted = true;
+  const can = (action: ResidentChange) => residents.can(item, view, action);
+  const change = (action: ResidentChange) =>
+    void residents.change(item, view, action, () => mounted && !pageHidden() && props.visible());
+  onCleanup(() => { mounted = false; });
+  return <article class="resident-card" aria-label={item.id}>
+    <header>
+      <div>
+        <h3><bdi>{item.id}</bdi></h3>
+        <bdi>{item.target.name}</bdi>
+      </div>
+      <span class="resident-status" classList={{ ready: !residents.issue() && item.enabled && item.status === "idle" }}>{status(item)}</span>
+    </header>
+    <Show when={item.status === "paused" && !residents.issue()}>
+      <p class="resident-warning">{tr("Local services need the Zerus background service on Linux. Check Settings > Background service, then refresh.")}</p>
+    </Show>
+    <section class="resident-view" aria-label={tr("Service content")}>
+      <Show when={historical}><small>{tr("Last saved view")}</small></Show>
+      <h4><bdi>{view.title}</bdi></h4>
+      <Show when={view.rows.length}><dl><For each={view.rows}>{row =>
+        <div><dt><bdi>{row.label}</bdi></dt><dd><bdi>{row.value}</bdi></dd></div>
+      }</For></dl></Show>
+      <Show when={!historical && !item.pending && item.last?.outcome !== "unknown" && view.actions.length > 0}>
+        <div class="resident-actions"><For each={view.actions}>{action => {
+          const request = { op: "act", id: action.id } as const;
+          return <button type="button" class="btn" disabled={!can(request)}
+            onClick={() => change(request)}><bdi>{action.label}</bdi></button>;
+        }}</For></div>
+      </Show>
+    </section>
+    <Show when={receipt(item)}>{message =>
+      <p classList={{ "resident-warning": item.last?.outcome === "unknown" }}>{message()}</p>
+    }</Show>
+    <Show when={item.pending}>{pending =>
+      <aside class="resident-review">
+        <h4>{item.admitted ? tr("Awaiting receipt") : tr("Proposed message")}</h4>
+        <bdi>{pending().text}</bdi>
+        <Show when={!historical && !item.admitted && item.last?.outcome !== "unknown"}>
+          <p>{item.status === "idle" ? tr("Confirm the message and recipient in Zerus before sending.")
+            : tr("Sending is available when the session is ready.")}</p>
+          <div class="resident-actions">
+            <button type="button" class="btn primary" disabled={!can({ op: "approve" })}
+              onClick={() => change({ op: "approve" })}>{tr("Review and send…")}</button>
+            <button type="button" class="btn" disabled={!can({ op: "reject" })}
+              onClick={() => change({ op: "reject" })}>{tr("Reject")}</button>
+          </div>
+        </Show>
+      </aside>
+    }</Show>
+    <Show when={!props.tab}>
+      <footer>
+        <details><summary>{tr("Service identity")}</summary><code>SHA-256 {item.sha256}</code></details>
+        <Show when={item.enabled}>
+          <button type="button" class="btn ghost" disabled={!can({ op: "revoke" })}
+            onClick={() => change({ op: "revoke" })}>{tr("Revoke access…")}</button>
+        </Show>
+      </footer>
+    </Show>
+  </article>;
+}
+
+function Services(props: { tab: boolean }) {
+  const list = createMemo(() => props.tab ? sessionResidents(selected()) : residents.entries());
+  createEffect(on(() => !pageHidden() && residents.available(), active => {
+    if (active) void residents.refresh();
+  }));
+  createEffect(() => {
+    if (pageHidden() || !residents.available() || residents.issue() || !list().some(item => item.enabled)) return;
+    const timer = setInterval(() => void residents.refresh(), 3000);
+    onCleanup(() => clearInterval(timer));
+  });
+  return <section class="resident-services">
+    <div class="resident-body">
+      <header>
+        <h2>{tr("Local services")}</h2>
+        <button type="button" class="btn" disabled={residents.saving() || residents.reading()} onClick={() => void residents.refresh()}>
+          <Icon name="refresh-cw" size={14} />{tr("Refresh")}
+        </button>
+      </header>
+      <Show when={issue()}>{message => <p role="alert" class="resident-warning">{message()}</p>}</Show>
+      <Show when={!list().length && !residents.issue()}>
+        <p>{residents.reading() ? tr("Loading…") : props.tab ? tr("No services for this session.")
+          : tr("No services installed on this computer. Refresh after installing one.")}</p>
+      </Show>
+      <For each={list()}>{item =>
+        <ServiceCard item={item} tab={props.tab} visible={() => list().includes(item)} />
+      }</For>
+    </div>
+  </section>;
+}
+
+export const ResidentScreen = () => <Services tab={false} />;
+export const ResidentTab = () => <Services tab={true} />;

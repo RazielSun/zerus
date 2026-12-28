@@ -35,6 +35,8 @@ import { storefrontFields } from "../../../extensions/catalogStorefront";
 import { TeamHandoffs } from "../TeamHandoff";
 import { WasmMetrics } from "./WasmMetrics";
 import { platform } from "../../../store/shortcuts";
+import { residents } from "../../../extensions/resident";
+import { setPage } from "../../../store/ui";
 import { AgentTeamsCard, teamsPreviewState } from "./Teams";
 import { ExtensionCard } from "./ExtensionCard";
 import { openSettings, type SectionId } from "./sections";
@@ -435,6 +437,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     { value: "publishers", label: tr("Publishers") },
     { value: "sources", label: tr("Sources") },
     ...(platform !== "windows" && packages.supported() ? [{ value: "wasm", label: tr("Executable metrics") }] : []),
+    ...(residents.available() ? [{ value: "services", label: tr("Local services") }] : []),
     ...(packages.supported() ? [
       { value: "handoffs", label: tr("Team handoffs") },
       { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
@@ -446,6 +449,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (key === "import") return browse("import");
     if (key === "publishers" || key === "sources" || key === "wasm" || key === "handoffs") return auxiliary(key);
     claimReview();
+    if (key === "services") return setPage("services");
     if (key === "profiles") setProfiles(true);
     if (key === "order") setLayout("launchers");
     if (key === "diagnostics") setDiagnosing(true);

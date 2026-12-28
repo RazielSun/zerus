@@ -11,7 +11,7 @@ use wasmi::{
 };
 use zerus_client_core::{
     actions::{Exit, Invocation},
-    run::run_isolated_limited,
+    run::run_isolated_joined,
 };
 
 use super::super::worker_limits as limits;
@@ -54,7 +54,7 @@ pub(super) fn invoke(module: &[u8], input: &[u8]) -> Reply {
         request_id: None,
     };
     let start = Instant::now();
-    let reply = run_isolated_limited(Path::new("/proc/self/exe"), &request, &[], MAX_IO);
+    let reply = run_isolated_joined(Path::new("/proc/self/exe"), &request, MAX_IO);
     if start.elapsed() >= TIMEOUT || matches!(reply, Ok(Exit::TimedOut)) {
         return Err("timeout");
     }

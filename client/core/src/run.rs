@@ -128,29 +128,66 @@ pub fn run_isolated_limited(
     environment: &[(&str, &str)],
     stdout_cap: usize,
 ) -> Result<Exit, TooLarge> {
-    limited(
+    limited(program, inv, environment, stdout_cap, isolated_pipes())
+}
+
+fn isolated_pipes() -> Pipes {
+    Pipes {
+        clear_environment: true,
+        require_complete: true,
+        stderr_cap: Some(STDERR_CAP),
+        spawn: Some(Box::new(|command, input| {
+            if let Some(parent) = Path::new(command.get_program())
+                .parent()
+                .map(Path::to_owned)
+            {
+                command.current_dir(parent);
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            custody::stdio_only(command)?;
+            spawn_helper(command, input)
+        })),
+        ..Pipes::default()
+    }
+}
+
+/// Strict exchange for a trusted, single-process Linux worker with an
+/// independent lifetime limit and no ability to pass on its descriptors.
+/// Wait for pipe workers even on timeout. Never call on an actor or UI
+/// thread, or for general external programs that might leave pipes open.
+#[cfg(target_os = "linux")]
+pub fn run_isolated_joined(
+    program: &Path,
+    inv: &Invocation,
+    stdout_cap: usize,
+) -> Result<Exit, TooLarge> {
+    let completion = Arc::new(Completion::new());
+    let exited = completion.child();
+    let result = limited(
         program,
         inv,
-        environment,
+        &[],
         stdout_cap,
         Pipes {
-            clear_environment: true,
-            require_complete: true,
-            stderr_cap: Some(STDERR_CAP),
-            spawn: Some(Box::new(|command, input| {
-                if let Some(parent) = Path::new(command.get_program())
-                    .parent()
-                    .map(Path::to_owned)
-                {
-                    command.current_dir(parent);
-                }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                custody::stdio_only(command)?;
-                spawn_helper(command, input)
-            })),
-            ..Pipes::default()
+            child_exited: Some(exited),
+            completion: Some(completion.clone()),
+            ..isolated_pipes()
         },
-    )
+    );
+    if matches!(result, Ok(Exit::StartFailed(_))) {
+        return result;
+    }
+    loop {
+        match completion.join() {
+            Retirement::Pending => thread::sleep(POLL),
+            Retirement::Retired => return result,
+            Retirement::Failed => {
+                return Ok(Exit::Abnormal {
+                    stderr: "worker retirement unverified".into(),
+                })
+            }
+        }
+    }
 }
 
 /// Console-free Windows helper with bounded termination cleanup. A pending

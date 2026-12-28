@@ -6,6 +6,7 @@
 //! `app.state::<settings::Store>().0.number("processes/activeSeconds")`.
 
 pub mod extension_packages;
+pub(crate) mod resident;
 pub(crate) mod wasm_metrics;
 mod profile_export;
 pub use profile_export::*;

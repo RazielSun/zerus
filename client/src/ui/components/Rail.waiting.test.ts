@@ -13,7 +13,7 @@ vi.mock("../sessions/background-menu", () => ({ expandAllCollapsedEntry: () => (
 vi.mock("../sessions/newsession-view", () => ({ newSessionFromRail: vi.fn() }));
 vi.mock("../../store/desk", () => ({ openAbout: vi.fn() }));
 vi.mock("../../store/buildInfo", () => ({ appBuildInfo: () => undefined, refreshAppBuildInfo: vi.fn(async () => {}) }));
-vi.mock("../../store/shortcuts", () => ({ shortcutTooltip: (text: string) => text }));
+vi.mock("../../store/shortcuts", () => ({ platform: "linux", shortcutTooltip: (text: string) => text }));
 vi.mock("../../store/teams", async () => {
   const { createSignal } = await import("solid-js");
   const [available, setAvailable] = createSignal<boolean | undefined>(undefined);
