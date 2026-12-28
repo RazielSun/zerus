@@ -98,6 +98,59 @@ impl Host {
         }
         Ok(row)
     }
+    // Read a bounded summary when only input readiness is needed. Apply
+    // the same remote machine and session checks as an Activity page.
+    fn inspect(&self, id: &Identity, row: &ViewRow, after: Option<i64>) -> Result<Value> {
+        let s = &id.selection;
+        let mut args = Vec::new();
+        if !s.computer.is_empty() {
+            args.push(format!("@{}", s.computer));
+        }
+        args.extend([
+            "inspect".into(),
+            row.name.clone(),
+            "--session-id".into(),
+            s.session.clone(),
+        ]);
+        if let Some(after) = after {
+            args.extend(["--after".into(), after.to_string()]);
+        } else {
+            args.push("--summary".into());
+        }
+        args.push("--skip-processes".into());
+        zerus_client_core::worktrees::guard(&mut args, &id.machine);
+        let inv = Invocation {
+            args,
+            stdin: None,
+            timeout: Duration::from_secs(12),
+            request_id: None,
+        };
+        let Ok(Exit::Code {
+            code: 0, stdout, ..
+        }) = zerus_client_core::run_limited(
+            &zerus_client_core::default_hgs(),
+            &inv,
+            &[],
+            if after.is_some() {
+                16 * 1024 * 1024
+            } else {
+                128 * 1024
+            },
+        )
+        else {
+            return Err(OFFLINE);
+        };
+        let d: Value = serde_json::from_slice(&stdout).map_err(|_| OFFLINE)?;
+        let run = row.run_id.as_deref().ok_or(CHANGED)?;
+        if d["session_id"] != s.session
+            || d["conversation_id"] != s.conversation
+            || d["run_id"] != run
+            || self.current(id)?.run_id != row.run_id
+        {
+            return Err(CHANGED);
+        }
+        Ok(d)
+    }
 }
 
 impl super::Sessions for Host {
@@ -124,48 +177,28 @@ impl super::Sessions for Host {
 
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<Page> {
         let row = self.current(id)?;
-        let s = &id.selection;
-        let mut args = Vec::new();
-        if !s.computer.is_empty() {
-            args.push(format!("@{}", s.computer));
-        }
-        args.extend([
-            "inspect".into(),
-            row.name.clone(),
-            "--session-id".into(),
-            s.session.clone(),
-            "--after".into(),
-            after.to_string(),
-            "--skip-processes".into(),
-        ]);
-        zerus_client_core::worktrees::guard(&mut args, &id.machine);
-        let inv = Invocation {
-            args,
-            stdin: None,
-            timeout: Duration::from_secs(12),
-            request_id: None,
-        };
-        let Ok(Exit::Code {
-            code: 0, stdout, ..
-        }) = zerus_client_core::run_limited(
-            &zerus_client_core::default_hgs(),
-            &inv,
-            &[],
-            16 * 1024 * 1024,
-        )
-        else {
-            return Err(OFFLINE);
-        };
-        let d: Value = serde_json::from_slice(&stdout).map_err(|_| OFFLINE)?;
+        let d = self.inspect(id, &row, Some(after))?;
         let run = row.run_id.as_deref().ok_or(CHANGED)?;
-        if d["session_id"] != s.session
-            || d["conversation_id"] != s.conversation
-            || d["run_id"] != run
-            || self.current(id)?.run_id != row.run_id
-        {
+        Page::inspect(&d, run, &id.selection.conversation, updates)
+    }
+
+    fn previous_pending(&self, id: &Identity, run: &str, queued: bool) -> Result<bool> {
+        let row = self.current(id)?;
+        if row.run_id.as_deref() != Some(run) {
             return Err(CHANGED);
         }
-        Page::inspect(&d, run, &s.conversation, updates)
+        // Keep ordinary delivery unchanged for other providers. A positive
+        // live refusal also enters this check if the gate raced our read.
+        if !queued && row.agent != "codex" {
+            return Ok(false);
+        }
+        if row.attention.is_some() || matches!(row.phase.as_deref(), Some("approval" | "input")) {
+            return Ok(queued);
+        }
+        let d = self.inspect(id, &row, None)?;
+        // Legacy snapshots with no readiness field can still use the
+        // existing guarded first send, never establish readiness for a retry.
+        Ok(d["previous_message_pending"].as_bool().unwrap_or(queued))
     }
 
     fn prepare(&self, id: &Identity) -> Result<String> {
@@ -263,16 +296,17 @@ impl super::Sessions for Host {
             request,
             id.machine.clone(),
         )) {
-            Ok(Outcome::Done { receipt, .. }) => {
+            Ok(actions::ExternalResult::PendingInput) => Err(InputFailure::Pending),
+            Ok(actions::ExternalResult::Finished(Outcome::Done { receipt, .. })) => {
                 let prompt = receipt["native_input"]["prompt_id"]
                     .as_str()
                     .filter(|p| !p.is_empty() && p.len() <= 160)
                     .map(|p| format!("claude:{p}"));
                 Ok(prompt)
             }
-            Ok(Outcome::Failed { .. }) => Err(InputFailure::Refused(
-                "Zerus could not send this message. Check the session.",
-            )),
+            Ok(actions::ExternalResult::Finished(Outcome::Failed { .. })) => Err(
+                InputFailure::Refused("Zerus could not send this message. Check the session."),
+            ),
             _ => Err(InputFailure::Unknown(
                 "Delivery is uncertain. Check Activity before resending.",
             )),

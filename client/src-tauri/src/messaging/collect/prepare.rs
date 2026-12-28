@@ -171,7 +171,10 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                     || self.store.links.iter().enumerate().any(|(idx, l)| {
                         idx != i
                             && l.batches.iter().any(|b| {
-                                b.id == other.id && b.phase == Phase::Ready && !b.unavailable
+                                b.id == other.id
+                                    && b.phase == Phase::Ready
+                                    && b.waiting_run.is_none()
+                                    && !b.unavailable
                             })
                     })
                 {

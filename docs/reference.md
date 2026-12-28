@@ -2978,6 +2978,13 @@ note goes through immediately. Messages arriving together can be grouped.
 Telegram identifies albums, but separate forwards have no shared selection
 identifier. Start a manual collection if you plan to take longer between items.
 
+If the agent has yet to accept the previous message, the bot shows a
+silent **Queued** card. You can cancel the message on that card. Zerus
+keeps the encrypted queue across desktop restarts and sends ready messages
+in order once the agent accepts the previous input. If the session restarts,
+the bot asks you to send the queued message again. An uncertain delivery
+is never retried automatically.
+
 While you collect materials, Zerus can download attachments and transcribe
 voice notes using your enabled provider. Cancelling stops delivery to the
 agent. It cannot retract audio already sent to a speech provider. Collections

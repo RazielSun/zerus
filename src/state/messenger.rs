@@ -86,6 +86,33 @@ fn prepare_with(args: &mut Vec<String>, verified: impl FnOnce(bool) -> bool) -> 
     Some(Scope(SOURCE.with(|slot| slot.replace(source))))
 }
 
+/// Only the live, durable pre-input refusal can call this. No historic
+/// receipt, diagnostic text or terminal output can authorize another offer.
+pub(super) fn pending_input(
+    request: &str,
+    name: &str,
+    run: &str,
+    conversation: &str,
+    digest: &str,
+) -> Option<Value> {
+    SOURCE.with(|slot| {
+        let binding = slot.borrow();
+        let source = binding.as_ref()?;
+        (source.request == request
+            && source.name == name
+            && !conversation.is_empty()
+            && !run.is_empty())
+        .then(|| {
+            json!({
+                "schema": 1, "proof":"native_input_lock", "status":"previous_input_pending",
+                "machine":source.machine, "session_id":source.session, "provider":source.provider,
+                "request_id":request, "name":name, "run_id":run, "conversation_id":conversation,
+                "input_sha256":digest
+            })
+        })
+    })
+}
+
 impl Source {
     fn stamp(&self, receipt: &mut Value, record: &Value, machine: &str) {
         if self.machine == machine
@@ -320,6 +347,23 @@ mod tests {
                         args.drain(2..4);
                     }
                     assert_eq!(args, plain);
+                    let wait = pending_input(&request, "codex/p/s", "run", "thread", "hash");
+                    assert_eq!(wait.is_some(), verified);
+                    if let Some(wait) = wait {
+                        assert_eq!(
+                            wait["session_id"],
+                            if selected {
+                                json!(session)
+                            } else {
+                                Value::Null
+                            }
+                        );
+                        assert_eq!(wait["provider"], TELEGRAM);
+                        assert_eq!(wait["machine"], machine);
+                        assert_eq!(wait["status"], "previous_input_pending");
+                    }
+                    assert!(pending_input("other", "codex/p/s", "run", "thread", "hash").is_none());
+                    assert!(pending_input(&request, "other", "run", "thread", "hash").is_none());
                     let mut receipt = json!({"request_id":request,"name":"codex/p/s","run_id":"run","conversation_id":"thread"});
                     let mut record = receipt.clone();
                     record["session_id"] = json!(session);

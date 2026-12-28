@@ -277,6 +277,7 @@ mod tests {
             reason: reason.into(),
             waiting: true,
             idle_refusal: false,
+            previous_pending: false,
             native_accept: false,
             dialog: None,
         }

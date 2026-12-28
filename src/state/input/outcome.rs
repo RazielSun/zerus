@@ -205,6 +205,7 @@ mod tests {
             reason: "settings may have been typed".into(),
             waiting: true,
             idle_refusal: false,
+            previous_pending: false,
             native_accept: false,
             dialog: None,
         };

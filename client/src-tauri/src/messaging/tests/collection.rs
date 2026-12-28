@@ -405,3 +405,181 @@ fn oversized_album_cannot_send_a_partial_followup_after_restart() {
         .text
         .contains("not sent"));
 }
+
+#[test]
+fn comment_and_forward_wait_in_order_across_restart_and_keep_their_own_cards() {
+    let (_temp, mut w) = fixture();
+    w.host.pending_input.set(true);
+    poll(&mut w, vec![msg(9, 7, -17)]);
+    poll(&mut w, vec![forward(msg(10, 7, -17), 10, false)]);
+    assert_eq!(w.store.links[0].batches.len(), 2);
+    w.store.links[0].batches[1].expire();
+    w.tick().unwrap();
+    w.tick().unwrap();
+    assert_eq!(w.host.probes.get(), 1);
+    let queued = load(&w.file);
+    assert_eq!(queued.offset, 11);
+    assert!(queued.valid_collections());
+    assert_eq!(queued.links[0].inbox.len(), 2);
+    assert!(queued.links[0].cursor.requests.is_empty());
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("private prompt"));
+    let ids = queued.links[0]
+        .batches
+        .iter()
+        .map(|b| {
+            assert_eq!(b.waiting_run.as_deref(), Some("run"));
+            b.card.unwrap()
+        })
+        .collect::<Vec<_>>();
+    {
+        let api = w.api.as_ref().unwrap();
+        let cards = api.cards.borrow();
+        for (i, id) in ids.iter().enumerate() {
+            let view = &cards.iter().rev().find(|c| c.1 == *id).unwrap().2;
+            assert!(view.text.contains("Queued"), "{view:?}");
+            assert_eq!(view.reply_to, Some([9, 60][i]));
+        }
+        assert!(api.sent.borrow().is_empty());
+    }
+    w.store = queued;
+    w.store.recover();
+    w.host.pending_input.set(false);
+    poll(&mut w, vec![msg(9, 7, -17)]);
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+    w.host.pending_input.set(true);
+    w.tick().unwrap();
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+    w.host.pending_input.set(false);
+    w.store.links[0].batches[0].check_after = None;
+    w.tick().unwrap();
+    w.tick().unwrap();
+    let sent = w.host.deliveries.borrow();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], "private prompt");
+    assert!(sent[1].contains("Origin"));
+    let api = w.api.as_ref().unwrap();
+    for id in ids {
+        assert_eq!(
+            api.cards
+                .borrow()
+                .iter()
+                .filter(|c| c.1 == id && c.2.text.contains("accepted"))
+                .count(),
+            1
+        );
+    }
+    assert!(w.store.links[0].inbox.is_empty());
+    assert!(w.store.links[0].batches.is_empty());
+}
+
+#[test]
+fn pending_gate_race_restores_only_known_unsent_items_and_honors_cancel_or_run_change() {
+    for mode in ["cancel", "changed", "send", "unknown"] {
+        let (_temp, mut w) = fixture();
+        w.host.gate_race.set(true);
+        poll(&mut w, vec![msg(10, 7, -17)]);
+        w.tick().unwrap();
+        let saved = load(&w.file);
+        assert!(saved.links[0].cursor.requests.is_empty());
+        assert_eq!(saved.links[0].inbox.len(), 1);
+        assert!(saved.links[0].batches[0].card.is_some());
+        assert!(!saved.links[0].sending);
+        match mode {
+            "cancel" => {
+                let cancel = button(&w, 11, Action::Cancel);
+                poll(&mut w, vec![cancel]);
+            }
+            "changed" => w.store.links[0].batches[0].waiting_run = Some("previous-run".into()),
+            "unknown" => w.host.uncertain_send.set(true),
+            _ => {}
+        }
+        if let Some(b) = w.store.links[0].batches.first_mut() {
+            b.check_after = None;
+        }
+        w.tick().unwrap();
+        w.store = load(&w.file);
+        w.store.recover();
+        w.tick().unwrap();
+        assert_eq!(
+            w.host.deliveries.borrow().len(),
+            usize::from(matches!(mode, "send" | "unknown"))
+        );
+        assert!(w.store.links[0].inbox.is_empty());
+        assert_eq!(w.store.links[0].uncertain, mode == "unknown");
+        if mode == "changed" {
+            assert!(w
+                .api
+                .as_ref()
+                .unwrap()
+                .cards
+                .borrow()
+                .last()
+                .unwrap()
+                .2
+                .text
+                .contains("restarted"));
+        }
+    }
+}
+
+#[test]
+fn pending_input_during_speech_keeps_the_transcript_and_releases_the_recognizer() {
+    let (_temp, mut w) = fixture();
+    voice_inbox(&mut w, "private transcript");
+    w.host.speech_hold.store(true, Ordering::Release);
+    w.tick().unwrap();
+    assert!(w.voice_job.is_some());
+    w.host.pending_input.set(true);
+    w.tick().unwrap();
+    assert_eq!(w.host.probes.get(), 0);
+    w.host.speech_hold.store(false, Ordering::Release);
+    finish_voice(&mut w);
+    assert!(w.host.deliveries.borrow().is_empty());
+    assert!(!std::fs::read_to_string(&w.file)
+        .unwrap()
+        .contains("private transcript"));
+    w.store = load(&w.file);
+    w.store.recover();
+    assert!(w.store.links[0].batches[0].card.is_some());
+    w.host.pending_input.set(false);
+    settle(&mut w);
+    assert_eq!(
+        *w.host.deliveries.borrow(),
+        vec!["caption\nprivate transcript"]
+    );
+    assert_eq!(w.host.speech.lock().unwrap().len(), 1);
+    assert_eq!(w.api.as_ref().unwrap().downloads.borrow().len(), 1);
+}
+
+#[test]
+fn a_raced_album_reuses_the_card_and_keeps_all_attachments() {
+    let (_temp, mut w) = fixture();
+    poll(&mut w, vec![photo(9), photo(10)]);
+    let card = w.store.links[0].batches[0].card.unwrap();
+    w.host.gate_race.set(true);
+    w.store.links[0].batches[0].expire();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while w.host.gate_race.get() {
+        w.tick().unwrap();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let saved = load(&w.file);
+    assert_eq!(saved.links[0].inbox.len(), 2);
+    assert_eq!(saved.links[0].batches[0].card, Some(card));
+    assert!(saved.receipts.is_empty());
+    w.store.links[0].batches[0].check_after = None;
+    settle(&mut w);
+    assert_eq!(w.host.deliveries.borrow().len(), 1);
+    assert_eq!(w.host.attachments.borrow().len(), 2);
+    assert!(w
+        .api
+        .as_ref()
+        .unwrap()
+        .cards
+        .borrow()
+        .iter()
+        .all(|c| c.1 == card));
+}
