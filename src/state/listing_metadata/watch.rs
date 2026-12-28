@@ -3,14 +3,24 @@ use super::*;
 
 const START_RETRY_BUDGET: Duration = Duration::from_millis(400);
 
-// Only an admission timeout can carry this marker. Once a walk opens,
-// a later failure must pay the normal backoff for all the work it did.
-#[derive(Debug)]
-struct AdmissionSleep(Duration);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WatchAdmission {
+    Initial,
+    Replacement,
+    LiveRetry,
+}
 
-impl std::fmt::Display for AdmissionSleep {
+// Only a failure before page one carries a marker. A later failure must
+// pay the normal backoff for all the work it did.
+#[derive(Debug)]
+enum AdmissionWait {
+    Initial(Duration),
+    LiveRetry,
+}
+
+impl std::fmt::Display for AdmissionWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Waiting for the initial catalog publication")
+        f.write_str("Waiting for catalog publication")
     }
 }
 
@@ -63,13 +73,20 @@ impl WatchWalk {
     }
 
     pub(crate) fn admission_sleep(error: &anyhow::Error) -> Duration {
-        error.downcast_ref::<AdmissionSleep>().map_or(Duration::ZERO, |s| s.0)
+        match error.downcast_ref::<AdmissionWait>() {
+            Some(AdmissionWait::Initial(slept)) => *slept,
+            _ => Duration::ZERO,
+        }
     }
 
-    pub(crate) fn start(root: &Path, initial: bool) -> anyhow::Result<Self> {
+    pub(crate) fn yielded_to_live(error: &anyhow::Error) -> bool {
+        matches!(error.downcast_ref::<AdmissionWait>(), Some(AdmissionWait::LiveRetry))
+    }
+
+    pub(crate) fn start(root: &Path, admission: WatchAdmission) -> anyhow::Result<Self> {
         Self::start_with_retry(
             root,
-            initial,
+            admission,
             #[cfg(all(test, target_os = "linux"))]
             || {},
         )
@@ -77,10 +94,12 @@ impl WatchWalk {
 
     pub(super) fn start_with_retry(
         root: &Path,
-        initial: bool,
+        admission: WatchAdmission,
         #[cfg(all(test, target_os = "linux"))] mut before_reopen: impl FnMut(),
     ) -> anyhow::Result<Self> {
         let started = Instant::now();
+        let initial = admission == WatchAdmission::Initial;
+        let quick = admission == WatchAdmission::LiveRetry;
         let until = started + START_RETRY_BUDGET;
         let until = storage::listing_scope::deadline().map_or(until, |outer| until.min(outer));
         let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
@@ -90,7 +109,9 @@ impl WatchWalk {
         let mut delay = Duration::from_millis(20);
         let mut waiting_since = None;
         let mut result = Self::start_once(root, certificate.as_mut());
-        while result.as_ref().is_err_and(publication_pending) {
+        // A live retry follows a failed full wait. Always try a fresh cut,
+        // but never sleep on the catalog worker if it still cannot open.
+        while !quick && result.as_ref().is_err_and(publication_pending) {
             waiting_since.get_or_insert_with(Instant::now);
             // Both cold scans and a sustained burst of hooks can outlast
             // this wait. Retry quickly once, then bound repeated opens
@@ -125,6 +146,7 @@ impl WatchWalk {
             let finished = Instant::now();
             let outcome = match &result {
                 Ok(_) => "admitted",
+                Err(error) if publication_pending(error) && quick => "yielded",
                 Err(error) if publication_pending(error) => "timeout",
                 Err(_) => "refused",
             };
@@ -140,7 +162,8 @@ impl WatchWalk {
             }));
         }
         match result {
-            Err(error) if initial && publication_pending(&error) => Err(error.context(AdmissionSleep(slept))),
+            Err(error) if initial && publication_pending(&error) => Err(error.context(AdmissionWait::Initial(slept))),
+            Err(error) if quick && publication_pending(&error) => Err(error.context(AdmissionWait::LiveRetry)),
             other => other,
         }
     }
@@ -567,7 +590,7 @@ impl WatchCut {
 
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn observe(root: &Path) -> anyhow::Result<Self> {
-        Ok(WatchWalk::start(root, false)?.original)
+        Ok(WatchWalk::start(root, WatchAdmission::Replacement)?.original)
     }
 
     pub(crate) fn revision(&self) -> i64 {

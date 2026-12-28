@@ -25,7 +25,7 @@ mod writer;
 
 use crate::cli::{Error, Result};
 use crate::config::Config;
-use crate::state::watch_source as source;
+use crate::state::{watch_source as source, WatchAdmission};
 use activity::Subscription;
 use catalog::{Digest32, Packed, Sent};
 use serde_json::{json, Value};
@@ -47,9 +47,17 @@ const LIVE_SAMPLE_LIMIT: usize = 20;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Minimum spacing for listings and ordinary row refreshes.
 const LISTING_GAP: Duration = Duration::from_millis(500);
-/// macOS can still be draining file events a pulse after the hook. Start
-/// the bounded live read then, retaining ordinary spacing between reads.
-const LIVE_PROBE_DELAY: Duration = if cfg!(target_os = "macos") { PULSE } else { LISTING_GAP };
+/// One recheck between pulses gives a pending publication time to settle.
+const PUBLICATION_RECHECK: Duration = Duration::from_millis(100);
+/// If Linux is still behind at the recheck, request a verified live read.
+/// The existing spacing and work budget still govern its dispatch.
+const LIVE_PROBE_DELAY: Duration = if cfg!(target_os = "linux") {
+    PUBLICATION_RECHECK
+} else if cfg!(target_os = "macos") {
+    PULSE
+} else {
+    LISTING_GAP
+};
 /// What no file shows is probed this often: a session that starts, ends, is
 /// killed, renamed, attached or detached, an exited agent process, ended
 /// background work, a session that has not reported a hook event yet
@@ -368,7 +376,7 @@ impl RevisionRetry {
         // A live hook often races the worker's 60 ms coalescing window.
         // Try once between pulses, with no change to the overall deadline.
         (self.since == self.last && !self.journals.is_empty())
-            .then(|| self.since + Duration::from_millis(100))
+            .then(|| self.since + PUBLICATION_RECHECK)
     }
 
     fn merge(self, journal: Journal) -> Journal {
@@ -656,14 +664,14 @@ impl Listing {
     fn read(
         config: &Config,
         indexed: bool,
-        initial: bool,
+        admission: WatchAdmission,
         startup: &Startup,
         prefix: &mut Prefix,
     ) -> anyhow::Result<Self> {
         let structure = source::structure_now().ok();
         let (listing, cut, changes, saved_checks) = if indexed {
             let crate::cli::IndexedListing { listing, cut, changes, saved_checks } =
-                crate::cli::local_indexed_listing(config, initial, startup, prefix)?;
+                crate::cli::local_indexed_listing(config, admission, startup, prefix)?;
             (listing, Some(cut), changes, saved_checks)
         } else {
             (crate::cli::local_listing(config)?, None, Vec::new(), Default::default())
@@ -718,7 +726,7 @@ impl Listing {
             staged.insert(key.clone(), Sent::of(row, digests[index]));
         }
         anyhow::ensure!(staged.len() == staged_rows, "Duplicate staged key");
-        if initial && indexed && std::env::var_os("ZERUS_WATCH_PROFILE").is_some() {
+        if admission == WatchAdmission::Initial && indexed && std::env::var_os("ZERUS_WATCH_PROFILE").is_some() {
             eprintln!("ZERUS_WATCH_STAGE={}", json!({
                 "rows": staged_rows, "pages": prefix.pages(),
                 "prepare_ms": confirmation.duration_since(assembled).as_millis(),
@@ -765,35 +773,41 @@ fn read_refresh(
 ) -> RefreshResult {
     #[cfg(test)]
     crate::state::pause_watch_paging("refresh", None).map_err(|error| error.to_string())?;
+    let unavailable = |reason: &'static str| {
+        if std::env::var_os("ZERUS_WATCH_PROFILE").is_some() {
+            eprintln!("ZERUS_WATCH_REFRESH_UNAVAILABLE={reason}");
+        }
+        Ok(None)
+    };
     match probe {
         Some(Probe::All | Probe::Checked(..)) => {
             let refs: Vec<_> = if let Some(Probe::Checked(indices, checks)) = probe {
                 if !checks.unchanged(|index, row| roster.get(index).is_some_and(|(key, old)| {
                     *key == catalog::key(row) && catalog::row_digest(old) == catalog::row_digest(row)
                 })) {
-                    return Ok(None);
+                    return unavailable("saved_check");
                 }
                 indices.iter().map(|&i| &roster[i].1).collect()
             } else {
                 roster.iter().map(|(_, row)| row).collect()
             };
-            let Ok(probe) = source::probe(&refs) else { return Ok(None) };
+            let Ok(probe) = source::probe(&refs) else { return unavailable("probe_read") };
             if Some(probe.structure) != structure {
-                return Ok(None);
+                return unavailable("probe_structure");
             }
             wanted.extend(probe.stale);
             native |= refs.iter().any(|row| row["name"].as_str().is_some_and(source::native));
         }
         Some(Probe::Structure) if wanted.is_empty()
-            && (structure.is_none() || source::structure_now().ok() != structure) => return Ok(None),
+            && (structure.is_none() || source::structure_now().ok() != structure) => return unavailable("empty_structure"),
         _ => {}
     }
     let mut wait = Duration::ZERO;
     let mut rows = Vec::new();
     if !wanted.is_empty() {
-        let Some((derived, observed, blocked)) = source::rows(&wanted)? else { return Ok(None) };
+        let Some((derived, observed, blocked)) = source::rows(&wanted)? else { return unavailable("terminal_rows") };
         if Some(observed) != structure {
-            return Ok(None);
+            return unavailable("terminal_structure");
         }
         rows = derived;
         wait = blocked;
@@ -805,7 +819,7 @@ fn read_refresh(
             .map(|(key, _)| key.as_str())
             .collect();
         if derived.len() != listed.len() || derived.iter().any(|row| !listed.remove(catalog::key(row).as_str())) {
-            return Ok(None);
+            return unavailable("native_membership");
         }
         rows.extend(derived);
     }
@@ -1135,7 +1149,10 @@ impl<'a> Watch<'a> {
         }
         self.publication_retry_until = None;
         self.publication_walk_only = if self.listing_due.is_none() {
-            RevisionRetry::publication_pending(cause)
+            // Saved-row publication can time out before the next journal
+            // event. Allow live reads during that wait without extending
+            // the revision retry or moving the required walk.
+            cause == "point_pending" || RevisionRetry::publication_pending(cause)
         } else {
             self.publication_walk_only && RevisionRetry::transient(cause)
         };
@@ -1167,6 +1184,22 @@ impl<'a> Watch<'a> {
         Some(due)
     }
 
+    fn admission(&self, now: Instant) -> WatchAdmission {
+        if !self.listed {
+            return WatchAdmission::Initial;
+        }
+        #[cfg(target_os = "macos")]
+        if self.publication_retry_until.is_some() && self.can_defer_publication()
+            && now.saturating_duration_since(self.publication_activity) < 3 * PULSE
+            && self.settled_live_subset().is_some()
+        {
+            return WatchAdmission::LiveRetry;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = now;
+        WatchAdmission::Replacement
+    }
+
     /// Re-runs the `ls --json --local --no-archives` builder, paged when indexed.
     fn list(&mut self, now: Instant) {
         if !self.indexed && !self.legacy_observed {
@@ -1178,6 +1211,7 @@ impl<'a> Watch<'a> {
         if self.indexed && self.snapshot_sent && self.pending && !self.catalog_resync {
             self.emit_catalog();
         }
+        let admission = self.admission(now);
         self.point_clean = false;
         self.point_pending_since = None;
         self.publication_retry_until = None;
@@ -1217,7 +1251,7 @@ impl<'a> Watch<'a> {
             crate::state::watch_source::enter_listing_worker();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let (listing, requests) = workspaces::capture(initial && indexed, &sender, || {
-                    Listing::read(&config, indexed, initial, &startup, &mut prefix)
+                    Listing::read(&config, indexed, admission, &startup, &mut prefix)
                 });
                 let mut listing = listing?;
                 listing.workspaces = workspaces::Plan::from_rows(&listing.rows, &listing.packed, &requests);
@@ -1322,6 +1356,11 @@ impl<'a> Watch<'a> {
                 self.schedule(now + DEBOUNCE, "publication_pending");
                 if retry_only {
                     self.publication_retry_until = Some(now + FULL);
+                    // Dispatch consumed pending row hints. A short attempt
+                    // can end before the first in-walk terminal sample.
+                    if crate::state::WatchWalk::yielded_to_live(&error) {
+                        self.probe_live_subset(Instant::now(), true);
+                    }
                 }
                 return;
             }
@@ -1378,7 +1417,13 @@ impl<'a> Watch<'a> {
         let mut successful = false;
         let wait = match result {
             Ok(rows) => {
-                let wait = rows.and_then(|(rows, wait)| self.apply_refresh(rows, &requests).then_some(wait));
+                let wait = rows.and_then(|(rows, wait)| {
+                    let applied = self.apply_refresh(rows, &requests);
+                    if !applied && self.listing_counters.is_some() {
+                        eprintln!("ZERUS_WATCH_REFRESH_UNAVAILABLE=row_identity");
+                    }
+                    applied.then_some(wait)
+                });
                 successful = wait.is_some();
                 wait.unwrap_or_else(|| {
                     self.schedule(started, "row_refresh_unavailable");
@@ -3662,11 +3707,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn pending_live_interval_can_request_a_probe_at_its_existing_recheck() {
+        let start = Instant::now();
+        let interval = Journal::Names(BTreeSet::from(["example".into()]));
+        let retry = RevisionRetry::keep(start, start, interval, Duration::ZERO).unwrap();
+        let due = retry.recheck_due().unwrap();
+        assert_eq!(due, start + Duration::from_millis(100));
+        assert!(retry.first_live_probe(due));
+        let retained = RevisionRetry::keep(start, due, retry.merge(Journal::Unchanged), Duration::ZERO).unwrap();
+        assert!(retained.recheck_due().is_none());
+        assert!(!retained.first_live_probe(start + PULSE));
+    }
+
+    #[test]
     fn live_probe_crosses_the_grace_period_only_once_per_retained_interval() {
         let start = Instant::now();
-        let due = start + if cfg!(target_os = "macos") { PULSE } else { LISTING_GAP };
+        let due = start + LIVE_PROBE_DELAY;
         let mut retry = RevisionRetry::keep(start, start, Journal::Unchanged, Duration::ZERO).unwrap();
-        assert!(!retry.first_live_probe(start + Duration::from_millis(100)));
+        assert!(!retry.first_live_probe(due - Duration::from_millis(1)));
         assert!(retry.first_live_probe(due));
         retry.last = due;
         assert!(!retry.first_live_probe(due + PULSE));

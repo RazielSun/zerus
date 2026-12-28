@@ -513,7 +513,7 @@ def elapsed_ms(report, previous):
 
 def walk_work(path, begin, end, settled):
     """Separate sample work from all replacements through the final barrier."""
-    sample = dict(admitted=0, timeouts=0, refused=0, admission_retries=0,
+    sample = dict(admitted=0, timeouts=0, yielded=0, refused=0, admission_retries=0, admission_ms=0,
                   pages=0, rows=0, final_pages=0, validated=0)
     replacements = None
     origin = None
@@ -527,9 +527,11 @@ def walk_work(path, begin, end, settled):
             if line.startswith(b"ZERUS_WATCH_WALK="):
                 entry = json.loads(line.split(b"=", 1)[1])
                 if entry["stage"] == "start":
-                    key = {"admitted": "admitted", "timeout": "timeouts", "refused": "refused"}[entry["outcome"]]
+                    key = {"admitted": "admitted", "timeout": "timeouts",
+                           "yielded": "yielded", "refused": "refused"}[entry["outcome"]]
                     delta[key] = 1
                     delta["admission_retries"] = entry["start_wait_count"]
+                    delta["admission_ms"] = entry["finish_ms"] - entry["start_ms"]
                     if origin is not None:
                         # Leave one probe interval on either side of the safety timer.
                         elapsed = entry["start_ms"] - origin
@@ -542,15 +544,21 @@ def walk_work(path, begin, end, settled):
                         replacements["starts_by_window"] = [0, 0, 0]
                         continue
                     delta["validated"] = 1
+            elif line.startswith(b"ZERUS_WATCH_REFRESH_UNAVAILABLE="):
+                reason = line.split(b"=", 1)[1].strip()
+                if reason not in (b"saved_check", b"probe_read", b"probe_structure", b"empty_structure",
+                                  b"terminal_rows", b"terminal_structure", b"native_membership", b"row_identity"):
+                    raise RuntimeError("Unknown row refresh failure")
+                delta["unavailable_" + reason.decode()] = 1
             elif line.startswith(b"watch-page rows="):
                 delta["pages"] = 1
                 delta["rows"] = int(line.split(b" ", 2)[1].split(b"=")[1])
                 delta["final_pages"] = line.rstrip().endswith(b" next=false")
             for key, value in delta.items():
                 if begin <= offset < end:
-                    sample[key] += value
+                    sample[key] = sample.get(key, 0) + value
                 if replacements is not None:
-                    replacements[key] += value
+                    replacements[key] = replacements.get(key, 0) + value
     return sample, replacements
 
 
