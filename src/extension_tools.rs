@@ -15,6 +15,9 @@ mod plan;
 mod propose;
 mod publish;
 mod runner;
+mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod worker_limits;
 
 #[path = "../crates/extension-contract/src/tools/author.rs"]
 mod author;
@@ -38,6 +41,7 @@ hgs extension plan FILE --next-node N                preview a portable Teams ph
 hgs extension propose --describe                     preview a Teams decision against pinned evidence
 hgs extension run --help                             run a pinned offline Wasm metric with an explicit grant
 hgs extension wasm --help                            package, install and run local Wasm metrics
+hgs extension service --describe                     test an independent scheduler with synthetic sessions
 hgs extension dev FILE                               preview synthetic results locally
 hgs extension validate FILE                          check APIs, grants and package digest
 hgs extension submit FILE [--previous FILE]          prepare a local catalog proposal on stdout
@@ -142,6 +146,11 @@ fn deliver(args: &[OsString]) -> delivery::Result<String> {
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     // Read one extra argument so excess inputs are rejected, never truncated.
     let args: Vec<_> = args.take(catalog::MAX_ARGS + 2).collect();
+    if let [cmd, rest @ ..] = args.as_slice() {
+        if cmd == "service" {
+            return service::run(rest);
+        }
+    }
     if matches!(
         args.first().and_then(|cmd| cmd.to_str()),
         Some(

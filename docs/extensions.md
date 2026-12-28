@@ -1806,3 +1806,8 @@ Inspector 1.3 computes the requested failure percentage directly from its
 existing histogram. Expanding to general code requires a separate proposal
 covering OS confinement, inherited descriptors, total resident memory,
 process lifetime, revocation and trust in the reported result.
+
+For a scheduler with its own records, use the [Linux service
+lab](extension-service-lab.md). It exercises a separate stateful guest
+protocol, synthetic observations, two views and a disposable inbox.
+It grants no desktop or live session authority.
