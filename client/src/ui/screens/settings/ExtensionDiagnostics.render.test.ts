@@ -14,7 +14,7 @@ import {
 import { packageReference } from "../../../extensions/profilePackages";
 import { captureProfile } from "../../../extensions/profiles";
 import { launcherVisible } from "../../../extensions/providerVisibility";
-import { extensionConfigured, extensionEnabled, extensionIds } from "../../../extensions/registry";
+import { extensionConfigured, extensionEnabled, extensionIds, TASKS_ID } from "../../../extensions/registry";
 import { createRetainedReport } from "../../../extensions/retainedActivity";
 import { restoreSettings, setSetting, settingsReady } from "../../../store/settings";
 import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
@@ -72,7 +72,7 @@ it("temporarily suppresses every optional display slot without overwriting profi
   click("Troubleshoot extensions");
   click("Pause in this window");
   expect(extensionsPaused()).toBe(true);
-  expect(extensionIds.some(extensionEnabled)).toBe(false);
+  expect(extensionIds.filter(extensionEnabled)).toEqual([TASKS_ID]);
   expect(extensionConfigured("overview.machines")).toBe(true);
   expect(layout.visible("machines")).toBe(true);
   expect(launcherVisible("codex")).toBe(false);

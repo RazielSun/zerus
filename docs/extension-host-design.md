@@ -42,9 +42,29 @@ native code loads into the desktop.
   cursors, pending originals and attempt receipts. Only the replica library
   accesses Loro. Keep the original data on disk through disable and rollback.
 
-## Next proof before a wider SDK
+## Independent proof before a wider SDK
 
-Build a separate WhiteWh-style author fixture on Linux. It defines its own
+The [service lab](extension-service-lab.md) implements the synthetic part
+of step 2. Run the [author example](../examples/shift-service) against a
+frozen Linux CLI. The guest owns the two tasks, attempts, stage runs,
+dependencies, retry rule and views. A separate local database holds
+private bytes, the pending operation and a synthetic recipient's inbox.
+There is no dependency from this path to either bundled product. The
+host-rendered views are available in a development entry only.
+
+The live part of step 2 is still open. Integrate a bounded executor with
+background service drain and replacement. Pass a redacted projection of
+one selected run with a cursor. Keep one waiting and one executing slot
+per installation. Verify actor latency under fleet load. Register one
+provider-qualified page and tab, with native effect review outside both.
+Introduce a distinct extension principal and send permit. A subprocess
+with an empty environment could be classified as a person by the CLI.
+Never dispatch guest actions as CLI commands, reuse a person's consent
+or widen the owner-approved question route. Bind the native permit to
+the exact review and check the installation at ledger admission. Keep
+the guest state database separate from the desktop schema.
+
+Use a separate WhiteWh-style author fixture on Linux. It defines its own
 Task, Attempt and StageRun, makes a scheduling decision, renders a page and
 a session tab, observes a selected session and requests one confirmed send.
 The Teams preview stays off. Trace zero calls to either bundled product.
@@ -73,7 +93,7 @@ the missing primitive before adding a new widget or method.
 
 ### Operations to prove
 
-These are design constraints, not available permissions. Scope every grant
+These constraints apply to future live permissions. Scope every grant
 to the installed publisher, package digest, generation, computer, project
 and operation. Bind opaque handles at issue and recheck at use. Version
 each consumed interface by major and minimum minor independently of the

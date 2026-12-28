@@ -394,6 +394,19 @@ class TaskCommands(Fixture):
         self.assertIn("no project", self.hgs("list", "--project", "missing", ok=False))
         self.assertIn("no task", self.hgs("get", "orchard/T-zzzzzz", ok=False))
 
+    def test_named_card_titles_are_never_options(self):
+        for title in ("--backlog", "--start", "--title", "--request-id", "--team",
+                      "--agent", "--position", "--host", "--content-json"):
+            with self.subTest(title=title):
+                request = str(uuid.uuid4())
+                created = self.hgs("add", "--project", "project-1", "--title", title,
+                                   "--request-id", request, "--target", "any", text="")["task"]
+                self.assertEqual((created["uuid"], created["stage"], created["title"]),
+                                 (request, "todo", title))
+        explicit = self.hgs("add", "--project", "project-1", "--title", "--backlog",
+                            "--backlog", text="")["task"]
+        self.assertEqual((explicit["stage"], explicit["title"]), ("backlog", "--backlog"))
+
     def test_named_card_creation_recovery_and_independent_rename(self):
         request = str(uuid.uuid4())
         args = ("add", "--project", "project-1", "--title", "Title only", "--request-id", request)

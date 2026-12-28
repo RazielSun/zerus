@@ -3,8 +3,8 @@
 //! subscribed. Worker threads read the list, so the stream's loop never waits
 //! for the task store. A project is read again when a stat of its store
 //! changes and at least every 30 s, at most once a second; the snapshot goes
-//! out only when the list changed. Its last page carries `{project, damaged,
-//! digest}`, the digest identifying the list.
+//! out when the list changed or a failed read invalidated it. Its last
+//! page carries `{project, damaged, digest}`, the digest identifying the list.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 const SAFETY: Duration = Duration::from_secs(30);
 /// Reads of one project start at least this far apart.
 const GAP: Duration = Duration::from_secs(1);
+/// One contested project must yield to other subscriptions on the same worker.
+const LOCK_WAIT: Duration = Duration::from_millis(40);
 /// Threads that read lists.
 pub(crate) const WORKERS: usize = 1;
 /// The longest project a subscription names, as the task store accepts it.
@@ -41,21 +43,58 @@ pub(crate) struct Job {
 pub(crate) struct Done {
     pub token: u64,
     pub key: String,
-    /// The `task list` object, an error of it, or None when the
-    /// subscription ended before the read started.
+    /// None means no read was available. A still-subscribed project retries
+    /// on a later pulse. A cancelled job no longer matches the token.
     pub value: Option<Result<Value, String>>,
+}
+
+/// One attempt, including the catalog lookup, without holding the catalog
+/// and project locks together. Busy projects return to the ordinary pulse
+/// schedule instead of keeping a worker in a retry loop.
+fn snapshot(config: &super::Config, job: &Job) -> crate::cli::Result<Option<Value>> {
+    let deadline = Instant::now() + LOCK_WAIT;
+    let Some((here, projects)) =
+        crate::swarm::identity_and_projects_until(config, deadline).map_err(super::fail)?
+    else {
+        return Ok(None);
+    };
+    if job.cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    if job.window.is_none() {
+        // Keep the full list's caller check. The project is data, never a flag.
+        super::actor(&here, &[], false)?;
+    }
+    let project = super::project_in(&projects, &job.key)?;
+    let machines = super::machine_routes(config, here);
+    let wait = deadline.saturating_duration_since(Instant::now());
+    let Some(store) =
+        super::ProjectStore::open_within(&config.state.join("replica"), &project.0, wait)
+            .map_err(super::fail)?
+    else {
+        return Ok(None);
+    };
+    if job.cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    match job.window {
+        None => super::listing(config, project, store, None, machines),
+        Some(limit) => super::window(config, project, store, limit as usize, machines),
+    }
+    .map(Some)
 }
 
 /// Runs one read with `list` (`task list --project KEY --json`, or the
 /// window of each stage when the subscription asked for one).
-fn read(job: Job, list: impl Fn(&str, Option<u32>) -> Result<Value, String>) -> Done {
-    let Job { token, key, window, cancelled } = job;
-    if cancelled.load(Ordering::SeqCst) {
-        return Done { token, key, value: None };
-    }
-    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list(&key, window)))
-        .unwrap_or_else(|_| Err("the task list failed".into()));
-    Done { token, key, value: Some(value) }
+fn read(job: Job, list: impl FnOnce(&Job) -> Result<Option<Value>, String>) -> Done {
+    let value = if job.cancelled.load(Ordering::SeqCst) {
+        None
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list(&job)))
+            .unwrap_or_else(|_| Err("the task list failed".into()))
+            .transpose()
+    };
+    Done { token: job.token, key: job.key, value }
 }
 
 /// Worker threads that read lists with this computer's configuration.
@@ -75,12 +114,9 @@ impl Pool {
                 .name(format!("hgs-watch-tasks-{index}"))
                 .spawn(move || {
                     let config = crate::config::Config::load().map_err(|error| error.to_string());
-                    let list = |project: &str, window: Option<u32>| match (&config, window) {
-                        (Ok(config), None) => super::listing(config, project).map_err(|error| error.to_string()),
-                        (Ok(config), Some(limit)) => {
-                            super::window(config, project, limit as usize).map_err(|error| error.to_string())
-                        }
-                        (Err(error), _) => Err(error.clone()),
+                    let list = |job: &Job| match &config {
+                        Ok(config) => snapshot(config, job).map_err(|error| error.to_string()),
+                        Err(error) => Err(error.clone()),
                     };
                     loop {
                         let job = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).recv();
@@ -250,12 +286,18 @@ impl Tasks {
     pub(crate) fn done(&mut self, done: Done, store: impl Fn(&str) -> Vec<PathBuf>) -> Option<String> {
         let project = self.projects.get_mut(&done.key).filter(|project| project.token == done.token)?;
         project.running = false;
-        if std::mem::take(&mut project.again) {
+        if std::mem::take(&mut project.again) || done.value.is_none() {
             project.due = Some(project.started + GAP);
         }
         let listing = match done.value? {
             Ok(listing) => listing,
-            Err(error) => return Some(error),
+            Err(error) => {
+                // tasks_failed invalidates the client's list. Even an identical
+                // next read must restore it and no older snapshot may follow.
+                project.sent = None;
+                project.unsent = None;
+                return Some(error);
+            }
         };
         if project.store.is_none() {
             if let Some(id) = listing["project"]["id"].as_str() {
@@ -263,9 +305,9 @@ impl Tasks {
             }
         }
         let digest = digest(&listing);
-        if project.sent.as_deref() != Some(digest.as_str()) {
-            project.unsent = Some((listing, digest));
-        }
+        // Replace a deferred B even when this read returns to the sent A.
+        project.unsent =
+            (project.sent.as_deref() != Some(digest.as_str())).then_some((listing, digest));
         None
     }
 
@@ -317,6 +359,100 @@ mod tests {
     }
 
     #[test]
+    fn a_reverted_change_replaces_the_snapshot_waiting_for_the_writer() {
+        let now = Instant::now();
+        let mut tasks = Tasks::new();
+        let first = tasks.subscribe("project", Some(2), now);
+        let a = listing("project", &["a"]);
+        tasks.done(result(&first, a.clone()), |_| vec![]);
+        tasks.flush(|_, _, _| true);
+        let second = tasks.job("project", now + GAP, None).unwrap();
+        tasks.done(result(&second, listing("project", &["b"])), |_| vec![]);
+        tasks.flush(|_, _, _| false);
+        assert!(tasks.pending());
+
+        let reverted = tasks.job("project", now + GAP * 2, None).unwrap();
+        tasks.done(result(&reverted, a), |_| vec![]);
+        assert!(!tasks.pending());
+        tasks.flush(|_, _, _| panic!("the client already has the latest snapshot"));
+    }
+
+    #[test]
+    fn a_failed_read_discards_a_deferred_list_and_resends_an_identical_recovery() {
+        let now = Instant::now();
+        let mut tasks = Tasks::new();
+        let first = tasks.subscribe("project", None, now);
+        let a = listing("project", &["a"]);
+        tasks.done(result(&first, a.clone()), |_| vec![]);
+        tasks.flush(|_, _, _| true);
+        let second = tasks.job("project", now + GAP, None).unwrap();
+        tasks.done(result(&second, listing("project", &["b"])), |_| vec![]);
+        tasks.flush(|_, _, _| false);
+        assert!(tasks.pending());
+
+        let failed = tasks.job("project", now + GAP * 2, None).unwrap();
+        let done = read(failed, |_| Err("read failed".into()));
+        assert_eq!(tasks.done(done, |_| vec![]).as_deref(), Some("read failed"));
+        assert!(!tasks.pending());
+        let retry = tasks.pulse(now + GAP * 2 + SAFETY, |_| 1).pop().unwrap();
+        tasks.done(result(&retry, a.clone()), |_| vec![]);
+        assert!(tasks.pending());
+        tasks.flush(|_, list, _| list == &a);
+        assert!(!tasks.pending());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_project_yields_to_another_project_and_retries_only_while_subscribed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = super::super::Config {
+            home: root.to_string_lossy().into_owned(),
+            dir: root.join("config"),
+            state: root.to_owned(),
+            selves: vec!["local".into()],
+            peers: Vec::new(),
+            base_peers: Vec::new(),
+            peers_from_environment: false,
+            machines: BTreeMap::new(),
+            tab: false,
+            tab_colors: String::new(),
+        };
+        let here = uuid::Uuid::new_v4().to_string();
+        for id in ["held", "free"] {
+            crate::swarm::fixture_project(&config, &here, id);
+        }
+        let now = Instant::now();
+        let mut tasks = Tasks::new();
+        let held = tasks.subscribe("held", Some(1), now);
+        let free = tasks.subscribe("free", Some(1), now);
+        let lock = zerus_replica::ProjectStore::open(&root.join("replica"), "held").unwrap();
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for job in [held, free] {
+                let done = read(job, |job| snapshot(&config, job).map_err(|error| error.to_string()));
+                send.send(done).unwrap();
+            }
+        });
+        let deferred = receive.recv_timeout(SECOND * 5).expect("a busy lock must yield");
+        assert_eq!(deferred.key, "held");
+        assert_eq!(deferred.value, None);
+        assert_eq!(tasks.done(deferred, |_| vec![]), None);
+        let ready = receive.recv_timeout(SECOND * 5).expect("the next project must be served");
+        assert_eq!(ready.value.unwrap().unwrap()["project"]["id"], "free");
+        worker.join().unwrap();
+        drop(lock);
+
+        assert!(tasks.pulse(now + GAP / 2, |_| 0).is_empty());
+        let retry = tasks.pulse(now + GAP, |_| 0).pop().unwrap();
+        assert_eq!(retry.key, "held");
+        tasks.unsubscribe("held");
+        let cancelled = read(retry, |_| panic!("unsubscribed retry took a lock"));
+        assert_eq!(tasks.done(cancelled, |_| vec![]), None);
+        assert!(tasks.pulse(now + GAP * 2, |_| 0).is_empty());
+    }
+
+    #[test]
     fn refusing_a_window_preserves_the_original_subscription_and_allows_refresh_at_capacity() {
         use zerus_watch_protocol::{TASKS_SUBSCRIPTIONS, TASKS_WINDOW};
         let now = Instant::now();
@@ -363,7 +499,7 @@ mod tests {
         let mut state = Tasks::new();
         let job = state.subscribe("project", Some(7), start);
         assert_eq!(job.window, Some(7));
-        let seen = read(job, |_, window| Ok(json!({"window": window})));
+        let seen = read(job, |job| Ok(Some(json!({"window": job.window}))));
         assert_eq!(seen.value, Some(Ok(json!({"window": 7}))));
         assert_eq!(state.done(seen, |_| Vec::new()), None);
         let again = state.pulse(start + SAFETY, |_| 0);
@@ -397,14 +533,15 @@ mod tests {
         state.defer(job, start);
         assert!(state.pulse(start + GAP / 2, |_| 0).is_empty());
         for old in receiver.try_iter() {
-            let done = read(old, |_, _| panic!("a cancelled task must not read"));
+            let done = read(old, |_| panic!("a cancelled task must not read"));
             assert!(done.value.is_none());
             assert_eq!(state.done(done, |_| Vec::new()), None);
         }
         assert!(!state.pending());
         let retry = state.pulse(start + GAP, |_| 0).pop().expect("retry before the safety interval");
         assert!(pool.run(retry).is_ok());
-        assert_eq!(state.done(read(receiver.try_recv().unwrap(), |_, _| Ok(listing("project", &["latest"]))), |_| Vec::new()), None);
+        let latest = read(receiver.try_recv().unwrap(), |_| Ok(Some(listing("project", &["latest"]))));
+        assert_eq!(state.done(latest, |_| Vec::new()), None);
         let mut rows = Vec::new();
         state.flush(|_, list, _| { rows = list["tasks"].as_array().unwrap().clone(); true });
         assert_eq!(rows, vec![json!({"text":"latest"})]);
@@ -467,9 +604,9 @@ mod tests {
         let late = result(&job, listing("project-2", &["x"]));
         assert_eq!(tasks.done(late, |_| vec![]), None);
         assert!(!tasks.pending());
-        assert!(read(job, |_, _| panic!("a cancelled read ran")).value.is_none());
+        assert!(read(job, |_| panic!("a cancelled read ran")).value.is_none());
         let job = tasks.subscribe("project-3", None, start);
-        assert_eq!(read(job, |_, _| panic!("boom")).value, Some(Err("the task list failed".into())));
+        assert_eq!(read(job, |_| panic!("boom")).value, Some(Err("the task list failed".into())));
         assert_eq!(summary(&listing("p", &["a"]), "d"), json!({"project":{"id":"p","name":"orchard"},"damaged":[],"digest":"d"}));
     }
 }

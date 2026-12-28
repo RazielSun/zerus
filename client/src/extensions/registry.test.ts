@@ -70,7 +70,24 @@ it("isolates an incompatible registration from both reads and writes and never r
   expect(check).toHaveBeenCalledTimes(registry.extensionIds.length);
 });
 
-it("never maps a native service to a preference or a profile switch", async () => {
+it("keeps required Tasks active before preferences load and during diagnostics", async () => {
+  const api = await import("./registry");
+  const { setExtensionsPaused } = await import("./diagnostics");
+  preferences.settingsAvailable.mockReturnValue(false);
+  try {
+    expect(api.extensionConfigured(api.TASKS_ID)).toBe(true);
+    expect(api.extensionEnabled(api.TASKS_ID)).toBe(true);
+    setExtensionsPaused(true);
+    expect(api.extensionEnabled(api.TASKS_ID)).toBe(true);
+    expect(preferences.settingsAvailable).not.toHaveBeenCalled();
+    expect(preferences.flag).not.toHaveBeenCalled();
+  } finally {
+    setExtensionsPaused(false);
+    preferences.settingsAvailable.mockReturnValue(true);
+  }
+});
+
+it("never maps a native or required service to a preference or a profile switch", async () => {
   const api = await import("./registry");
   expect(api.profileExtensionIds).not.toContain(api.TASKS_ID);
   expect(api.preferenceIds).not.toContain(api.TASKS_ID);

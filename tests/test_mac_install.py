@@ -6,6 +6,7 @@ import shlex
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -262,7 +263,8 @@ fi
         retained = shlex.split(copy_line.removeprefix('copy='))[0].split()
         for tree in (cli_tar, retained):
             for path in (
-                'extensions/tasks/cli', 'extensions/agent-teams/tasks',
+                'extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
+                'extensions/agent-teams/tasks/policy/mod.rs',
                 'examples/extensions/team-plan.json', 'examples/extensions/wasm-catalog.json',
                 'client/core/tests/support/fake_hgs_launcher.rs',
                 'crates/extension-contract/examples/studio.json',
@@ -325,6 +327,45 @@ fi
         result = self.run_install('fixture-mac', '--no-tray')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config(), original)
+
+    def test_linked_sources_travel_as_selected_files(self):
+        source = self.root / 'source'
+        included = ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/mod.rs',
+                    'extensions/agent-teams/tasks/policy/mod.rs')
+        excluded = ('extensions/tasks/cli/local.secret', 'extensions/tasks/cli/target/generated.rs',
+                    'extensions/agent-teams/tasks/.private/notes.rs',
+                    'extensions/agent-teams/tasks/policy/guide.md')
+        for name in included + excluded:
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        # Use the actual installer, archiver and SSH fixture. This small
+        # checkout supplies only the linked trees to the CLI archive.
+        script = source / 'mac-install.sh'
+        script.write_bytes((REPO / 'mac-install.sh').read_bytes())
+        tar = shutil.which('tar')
+        self.assertIsNotNone(tar)
+        self.script(self.bin / 'tar', f'''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args[:3] == ["czf", "-", "-C"]:
+    args = args[:4] + [path for path in args[4:] if path.startswith(("extensions/tasks/cli", "extensions/agent-teams/tasks"))]
+os.execv({tar!r}, ["tar", *args])
+''')
+
+        def install():
+            return subprocess.run(['bash', str(script), 'fixture-mac', '--no-tray'],
+                                  env=self.env, input='', text=True, capture_output=True, timeout=30)
+        result = install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build = self.home / '.local/src/hgs/.rust-build'
+        for name in included:
+            self.assertEqual((build / name).read_text(), name)
+        for name in excluded:
+            self.assertFalse((build / name).exists(), name)
+        (source / 'extensions/tasks/cli/linked.rs').symlink_to('local.secret')
+        self.assertNotEqual(install().returncode, 0)
+        self.assertFalse((build / 'extensions/tasks/cli/linked.rs').is_symlink())
 
     def test_moved_sources_do_not_survive_on_the_mac(self):
         (self.bin / 'tar').unlink()  # pack and unpack for real

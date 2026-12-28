@@ -124,7 +124,7 @@ function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id
   const change = (on: boolean) => status.save(() => setExtensionEnabled(props.id, on));
   const feature = extensions[props.id];
   const required = isRequiredExtension(props.id);
-  const enabled = () => required || extensionConfigured(props.id);
+  const enabled = () => extensionConfigured(props.id);
   const paused = () => !required && enabled() && extensionsPaused();
   const available = () => featureSupported(props.id) && (required || settingsAvailable());
   const details = createMemo(() => featureDetails(props.id));

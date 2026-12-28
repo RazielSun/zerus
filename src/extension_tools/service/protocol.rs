@@ -1,0 +1,157 @@
+//! Only this projection crosses the guest boundary. No native handles, pins or paths.
+use super::sandbox;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+pub(super) type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Output {
+    pub state: String,
+    pub wake_ms: Option<u32>,
+    pub page: View,
+    pub tab: View,
+    pub intent: Option<Intent>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct View {
+    title: String,
+    rows: Vec<Row>,
+    actions: Vec<Action>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    label: String,
+    value: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Action {
+    id: u32,
+    label: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Intent {
+    pub text: String,
+}
+
+pub(super) fn label(s: &str, limit: usize) -> bool {
+    !s.trim().is_empty() && s.len()<=limit &&
+    !s.chars().any(|c| c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+impl Output {
+    pub fn offers(&self, id: u32) -> bool {
+        self.page
+            .actions
+            .iter()
+            .chain(&self.tab.actions)
+            .any(|a| a.id == id)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.state.len() > 4096
+            || !self.state.len().is_multiple_of(2)
+            || !self.state.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.wake_ms.is_some_and(|ms| !(10..=60_000).contains(&ms))
+            || self
+                .intent
+                .as_ref()
+                .is_some_and(|i| self.wake_ms.is_some() || !label(&i.text, 512))
+        {
+            return Err("output");
+        }
+        let mut ids = BTreeSet::new();
+        for v in [&self.page, &self.tab] {
+            if !label(&v.title, 80)
+                || v.rows.len() > 12
+                || v.actions.len() > 4
+                || !v
+                    .rows
+                    .iter()
+                    .all(|r| label(&r.label, 80) && label(&r.value, 160))
+                || !v
+                    .actions
+                    .iter()
+                    .all(|a| a.id != 0 && ids.insert(a.id) && label(&a.label, 80))
+            {
+                return Err("view");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum Event {
+    Init,
+    Status(u32),
+    Wake,
+    Receipt(u32),
+    Act(u32),
+}
+
+pub(super) fn step(module: &[u8], state: &str, cursor: u32, event: Event) -> Result<Output> {
+    let (kind, value) = match event {
+        Event::Init => (0, 0),
+        Event::Status(status) => (1, status),
+        Event::Wake => (2, 0),
+        Event::Receipt(result) => (3, result),
+        Event::Act(id) => (4, id),
+    };
+    let mut input = Vec::with_capacity(16 + state.len());
+    for word in [state.len() as u32, kind, value, cursor] {
+        input.extend(word.to_le_bytes());
+    }
+    input.extend(state.as_bytes());
+    let bytes = sandbox::invoke(module, &input)?;
+    let output: Output = serde_json::from_slice(&bytes).map_err(|_| "output")?;
+    output.validate()?;
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_bounded_descriptions_can_cross_the_boundary() {
+        let view = json!({"title":"Ready","rows":[],"actions":[{"id":7,"label":"Run"}]});
+        let mut out =
+            json!({"state":"abcd","page":view,"tab":{"actions":[], "title":"Status","rows":[]}});
+        let parse = |v: &serde_json::Value| {
+            serde_json::from_value::<Output>(v.clone())
+                .unwrap()
+                .validate()
+        };
+        assert_eq!(parse(&out), Ok(()));
+        for (path, bad) in [
+            ("/state", json!("1")),
+            ("/state", json!("fe".repeat(2049))),
+            ("/page/title", json!("x\u{202e}yz")),
+            ("/tab/actions", view["actions"].clone()),
+            (
+                "/page/rows",
+                json!(vec![json!({"label":"x","value":"1"}); 13]),
+            ),
+        ] {
+            let mut probe = out.clone();
+            *probe.pointer_mut(path).unwrap() = bad;
+            assert!(parse(&probe).is_err());
+        }
+        out["wakeMs"] = json!(1);
+        assert!(parse(&out).is_err());
+        out["wakeMs"] = json!(10);
+        out["intent"] = json!({"text":"go"});
+        assert!(parse(&out).is_err());
+        out["intent"]["target"] = json!("foreign");
+        assert!(serde_json::from_value::<Output>(out).is_err());
+    }
+}

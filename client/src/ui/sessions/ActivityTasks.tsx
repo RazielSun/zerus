@@ -56,8 +56,7 @@ export function ActivityTaskLink(props: { body?: string }) {
       pending = true;
       try {
         await openLinkedReference(target.project, target.ref, {
-          resolve: resolveTaskReference, open: openTask, unchanged,
-          notify: (...args) => { if (unchanged()) notify(...args); },
+          resolve: resolveTaskReference, open: openTask, unchanged, notify,
         });
       } finally { pending = false; }
     };

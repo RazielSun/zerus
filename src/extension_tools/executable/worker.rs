@@ -7,7 +7,7 @@ use wasmi::{
     TrapCode,
 };
 
-mod limits;
+use super::super::worker_limits as limits;
 
 pub(super) fn receive(digest: &str, validate_only: bool) -> Result<String> {
     super::package::admit_module(digest)?;
