@@ -100,6 +100,20 @@ class LiveStatusStages(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 delta(old, invalid)
 
+    def test_group_lock_cost_includes_all_sessions_and_omits_incomplete_details(self):
+        sample = dict(acquired=10, wait=8, held=2, terminal=.1, publish=1.5,
+                      prepare=.1, reserve=.5, file_sync=.25, dir_sync=.25)
+        locks = {"a": [sample, dict(sample, acquired=12)],
+                 "b": [dict(sample, acquired=14), dict(sample, acquired=16, reserve=1)]}
+        metrics = bench["group_locks"](locks, "a", None)
+        self.assertEqual(metrics["hooks_held"], 8)
+        self.assertEqual(metrics["hooks_reserve"], 2.5)
+        self.assertEqual(metrics["hooks_file_sync"], 1)
+        self.assertEqual(metrics["hooks_dir_sync"], 1)
+        self.assertNotIn("hooks_wait", metrics)
+        del locks["b"][1]["reserve"]
+        self.assertNotIn("hooks_reserve", bench["group_locks"](locks, "a", None))
+
     def test_only_requested_saved_sessions_require_canonical_reads(self):
         generate = runpy.run_path(str(Path(__file__).with_name("search-scale.py")))["generate"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -145,6 +159,9 @@ class LiveStatusStages(unittest.TestCase):
             metrics = group(journal.locks, b, dict(focus_dispatch=1.5, focus_read=5))
             self.assertEqual(metrics["focus_stop_acquired"], 6)
             self.assertEqual(metrics["hooks_held"], 4)
+            self.assertEqual(metrics["hooks_terminal"], 1)
+            self.assertEqual(metrics["hooks_publish"], 2)
+            self.assertNotIn("hooks_reserve", metrics)
             self.assertEqual(metrics["hooks_during_read"], 3)
             self.assertNotIn("hooks_during_read", group(journal.locks, a, None))
             for samples in ([stop], [sample, stop, stop], [stop, sample], [dict(sample, held_us=799), stop],

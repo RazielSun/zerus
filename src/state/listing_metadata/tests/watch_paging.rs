@@ -1115,11 +1115,13 @@ fn busy_gate_preserves_prepared_events_and_includes_later_writes() {
     fixture.replace_prompt(fixture.names.first().unwrap(), "Before contention");
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert!(!step.done && step.entries == 0);
+    assert!(step.publisher_busy);
     fixture.replace_prompt(fixture.names.first().unwrap(), "Replaced during contention");
     fixture.replace_prompt(fixture.names.last().unwrap(), "During contention");
     drop(gate);
     fixture.stage_next_point();
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(!step.publisher_busy);
     assert_eq!(step.cloned_rows, 0);
     let after = step.published_cut.unwrap();
     assert_eq!(after.generation, cut.generation);

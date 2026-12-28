@@ -36,6 +36,38 @@ fn publish(root: &Path, work: &mut Option<repair::Background>) -> coverage::Cut 
 }
 
 #[test]
+fn only_a_warm_certified_worker_yields_after_losing_the_gate() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let file = path(&root);
+    let mut row = live_record();
+    let write = |row: &Value| {
+        write_at(&root, &file, row, |publication| {
+            storage::atomic_observed(&file, &row.to_string(), publication)
+        }).unwrap();
+    };
+    write(&row);
+    let mut work = None;
+    let gate = Store::open(&root).unwrap();
+    let cold = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(!cold.publisher_busy && !cold.complete);
+    drop(gate);
+    let cut = publish(&root, &mut work);
+    row["phase"] = json!("working");
+    row["activity"] = json!("busy");
+    write(&row);
+    work.as_mut().unwrap().await_points(1);
+    let gate = Store::open(&root).unwrap();
+    let pending = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+    assert!(pending.publisher_busy && !pending.complete && pending.published_cut.is_none());
+    assert!(!repair::background_at(&root, &mut None).unwrap().publisher_busy);
+    drop(gate);
+    let next = publish(&root, &mut work);
+    assert_eq!(next.generation, cut.generation);
+    assert_eq!(next.high_water, cut.high_water + 1);
+}
+
+#[test]
 fn live_versions_survive_a_staging_failure_and_reject_late_changes() {
     for case in ["rollback", "delete", "rename"] {
         let dir = fixture();
