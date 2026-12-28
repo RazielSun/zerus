@@ -2552,9 +2552,21 @@ class LiveListingIndex(test_pause.Harness):
         for record,path in sources:
             record['recovery_user_text']='r'*(8<<10);path.write_text(json.dumps(record))
         self.hgs('listing-index','enable','--json')
-        def status():return json.loads(self.hgs('listing-index','status','--json'))
-        self.wait(lambda:status()['state']=='ready')
-        previous=status()['generation'];aggregate=seed_aggregate(self.state,previous)
+
+        def status():
+            return json.loads(self.hgs('listing-index', 'status', '--json'))
+
+        # A second status call can already describe a different cut.
+        initial = None
+
+        def initial_ready():
+            nonlocal initial
+            initial = status()
+            return initial['state'] == 'ready'
+
+        self.wait(initial_ready)
+        previous = initial['generation']
+        aggregate = seed_aggregate(self.state, previous)
         self.assertEqual(aggregate[0],213);self.assertGreater(aggregate[1],512<<10)
         live_path = sources[0][1]
         previous = binding_revision(self.state, previous, live_path)
@@ -2568,7 +2580,20 @@ class LiveListingIndex(test_pause.Harness):
             # source revision and file stamp in the current ready generation.
             revision = current['binding_revision']
             self.assertGreater(revision, previous)
-            self.wait(lambda: binding_revision(self.state, status()['generation'], live_path) == revision)
+
+            def same_revision():
+                sample = status()
+                # Status uses a zero SQLite busy timeout. Retry the observation
+                # only, keeping the successful body and its exact revision.
+                if sample['state'] == 'building' or (
+                    sample['state'] == 'unavailable'
+                    and sample.get('reason') == 'The session listing is busy. Try again shortly.'
+                ):
+                    return False
+                self.assertEqual(sample['state'], 'ready', sample)
+                return binding_revision(self.state, sample['generation'], live_path) == revision
+
+            self.wait(same_revision)
             previous = revision
             rows=body['sessions']
             expected={str(path):path.read_bytes() for _,path in sources}
