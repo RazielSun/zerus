@@ -993,3 +993,36 @@ it("shows the ordered permissions derived by native preview and never echoes arb
   expect(host.textContent).not.toContain("private source text");
   expect(mutations).toEqual([]);
 });
+
+it("recovers team handoffs by original request and pages history even after all packages were removed", async () => {
+  const { mutations } = await mount([], true);
+  const requestId = "10000000-1111-4444-aaaa-000000000001";
+  const item = {
+    requestId, status: "unknown", title: "Verify routing",
+    source: { id: "local.studio", packageRevision: 7, revision: 3, digest: "a".repeat(64), epoch: "b".repeat(64),
+      task: "check", memberId: "20000000-1111-4444-aaaa-000000000002", attempt: 1, stage: 1, round: 1,
+      team: "30000000-1111-4444-aaaa-000000000003", project: "example-project" },
+  };
+  const port = vi.fn().mockResolvedValueOnce({ items: [item], next: 7 })
+    .mockResolvedValueOnce({ ...item, status: "refused" })
+    .mockResolvedValueOnce({ items: [], next: 7 })
+    .mockResolvedValueOnce({ items: [] });
+  const original = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation((name, args) => name === "extension_team_handoff" ? port(args.request) : original(name, args));
+  host.querySelector<HTMLButtonElement>(".extension-more")!.click();
+  expect(port).not.toHaveBeenCalled();
+  host.querySelector<HTMLButtonElement>('[role=option][data-value="handoffs"]')!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain(item.title));
+  expect(host.querySelector(".th-history")?.textContent).toContain("Delivery unconfirmed.");
+  button("Check result").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("No task was created."));
+  expect(button("Open in Tasks")).toBeUndefined();
+  button("Older").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("Could not read team handoffs."));
+  button("Latest").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("No team handoffs yet."));
+  button("Back to My extensions").click();
+  expect(host.querySelector(".th-history")).toBeNull();
+  expect(port.mock.calls).toEqual([[{ op: "history" }], [{ op: "check", requestId }], [{ op: "history", before: 7 }], [{ op: "history" }]]);
+  expect(mutations).toEqual([]);
+});

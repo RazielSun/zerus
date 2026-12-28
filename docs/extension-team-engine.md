@@ -13,6 +13,10 @@ takes work through the desktop or CLI. Development and verification require
 different member IDs. This is a credential boundary. A lead who issues both
 tokens must still give them to different people or processes.
 
+The local desktop owner can [hand an assignment to a native team](#send-work-to-a-native-team).
+This host action creates a separate project task after native confirmation.
+It adds no write permission or command to the package.
+
 ## Try it without changing your installation
 
 From a trusted checkout on Linux, run the comparison with matching installed
@@ -65,6 +69,48 @@ also run the background scheduler across reopened stores.
    An author may omit, order or retitle views. A hidden view does not
    restrict access. Session tabs retain their exact conversation scope.
    Open the full board for the plan.
+
+## Send work to a native team
+
+1. Enable the [Agent Teams preview](agent-teams.md#switching-the-preview-on)
+   and use a running or paused team on this computer.
+2. As the local owner, open a protected board and select a developer task
+   in **Assigned**. Choose **Send to a team…**, pick the team and its
+   project, then **Review and send…**. Reviewer work stays on the board
+   to preserve its independent review rules.
+3. Check the native confirmation. It names the project and team, the full
+   proposed title, the package, task, stage, attempt and board member. Only
+   the title goes into the new task. It must fit in 512 UTF-8 bytes.
+   Cancel to leave both systems unchanged.
+4. On confirmation, Zerus rechecks the installation and the exact assignment.
+   Changed work needs a fresh review. The native service checks the team
+   revision, project, queue and preview. The new project task starts in
+   **To do**. Native Teams chooses its worker and applies its own routing.
+
+The board assignment remains unchanged. Decide who will do the work before
+handing it off. A board member ID does not identify a native session.
+Native task acceptance does not submit or accept the board task. Disabling
+or removing the package never cancels the project task or stops agents.
+This operation is distinct from linking an existing task on a board row.
+
+Open **Settings → Extensions → More → Team handoffs** to find a previous
+decision, including after removal. History is local, newest first, in pages
+of 20. The package and remote board clients cannot read it.
+
+| Result | Next step |
+|---|---|
+| Queued | Open the project task to follow native execution. |
+| Created only | Open the existing task. Inspect its current status before using the normal Send to team action there. |
+| Refused | The service confirmed that no task was created for this request. |
+| Unconfirmed | Check the original result. A check cannot send work or grant consent. |
+
+After confirmation, one installation, task and attempt can reserve only one
+native request. A crash between saving the reservation and offering it to
+the service may leave a permanently unknown result. A missing reply or
+an unavailable service is never permission to replay. Preserve the
+[private history and board files together](extension-boards.md#storage-and-recovery).
+The CLI describes availability in `teamEngine.nativeHandoff` under
+`hgs extension board --describe`. It cannot approve or perform the handoff.
 
 ## Operate from another client
 

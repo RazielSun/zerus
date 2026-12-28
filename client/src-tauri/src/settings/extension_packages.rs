@@ -3,6 +3,7 @@
 mod advisories;
 pub mod board;
 mod compatibility;
+pub mod handoff;
 mod incidents;
 mod kit;
 mod operation;

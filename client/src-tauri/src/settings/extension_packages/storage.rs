@@ -489,20 +489,30 @@ impl Packages {
         self.board_request(text, false)
     }
 
-    pub(super) fn board_request(&self, text: &str, window: bool) -> Result<serde_json::Value> {
-        let request =
-            zerus_extension_contract::board::Request::parse(text).map_err(|_| Error::Invalid)?;
+    pub(super) fn live_directory(&self) -> Result<&Path> {
         if self.path.file_name() != Some(std::ffi::OsStr::new("extension-packages-v1.json")) {
             return Err(Error::Permissions);
         }
+        self.directory()?;
+        self.path.parent().ok_or(Error::Storage)
+    }
+
+    // Both board writes and handoff admission must exclude cross-process
+    // package changes. Never hold this lock across a dialog or native RPC.
+    pub(super) fn with_board<T>(
+        &self,
+        read: impl FnOnce(&Path, &Snapshot) -> Result<T>,
+    ) -> Result<T> {
+        let dir = self.live_directory()?;
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         let (_lock, snapshot, _) = self.open_with_contention()?;
-        super::board::execute(
-            &request,
-            self.path.parent().ok_or(Error::Storage)?,
-            &snapshot,
-            window,
-        )
+        read(dir, &snapshot)
+    }
+
+    pub(super) fn board_request(&self, text: &str, window: bool) -> Result<serde_json::Value> {
+        let request =
+            zerus_extension_contract::board::Request::parse(text).map_err(|_| Error::Invalid)?;
+        self.with_board(|dir, snapshot| super::board::execute(&request, dir, snapshot, window))
     }
 
     pub(super) fn drive(&self, id: &str) -> Result<bool> {

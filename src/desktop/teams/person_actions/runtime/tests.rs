@@ -338,6 +338,33 @@ fn native_v2_workers_are_bounded_and_one_wait_does_not_block_the_actor() {
 
 #[test]
 fn native_task_original_is_reserved_before_document_and_only_its_receipt_recovers() {
+    let draft = wire::TaskDraft {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        team: TEAM.into(),
+        action: wire::Action::NewTask {
+            project: "example-project".into(),
+            title: "Native task original".into(),
+            backlog: true,
+            role: None,
+            pipeline: None,
+        },
+    };
+    verify_task_original(draft, zerus_replica::Stage::Backlog);
+}
+
+// The desktop extension adapter must submit the exact same typed draft
+// that native Teams admits. Run it through real project and queue storage,
+// including result lookup after restart and rejection of a second offer.
+#[test]
+fn extension_team_handoff_is_one_native_task_even_after_losing_the_reply() {
+    let draft = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/extension-team-intake.json"
+    ))
+    .unwrap();
+    verify_task_original(draft, zerus_replica::Stage::Todo);
+}
+
+fn verify_task_original(draft: wire::TaskDraft, stage_expected: zerus_replica::Stage) {
     let (h, mut runtime, _, _owner) = sample();
     let home = h.store.team(TEAM).unwrap().unwrap().home;
     crate::swarm::fixture_project(&runtime.config, &home, "example-project");
@@ -352,17 +379,6 @@ fn native_task_original_is_reserved_before_document_and_only_its_receipt_recover
         store::person_actions::migrate(&tx).unwrap();
         tx.commit().unwrap();
     }
-    let draft = wire::TaskDraft {
-        request_id: uuid::Uuid::new_v4().to_string(),
-        team: TEAM.into(),
-        action: wire::Action::NewTask {
-            project: "example-project".into(),
-            title: "Native task original".into(),
-            backlog: true,
-            role: None,
-            pipeline: None,
-        },
-    };
     let queue = Arc::new(Queue::default());
     runtime
         .query(
@@ -422,7 +438,11 @@ fn native_task_original_is_reserved_before_document_and_only_its_receipt_recover
         .load_complete(&draft.request_id)
         .unwrap();
     assert_eq!(doc.team().unwrap().unwrap().team, TEAM);
-    assert_eq!(doc.stage().unwrap(), zerus_replica::Stage::Backlog);
+    assert_eq!(doc.stage().unwrap(), stage_expected);
+    let wire::Action::NewTask { title, .. } = &draft.action else {
+        unreachable!()
+    };
+    assert_eq!(doc.title(), *title);
     drop(project);
     runtime.scope.service_epoch = uuid::Uuid::new_v4().to_string();
     let queue = Arc::new(Queue::default());

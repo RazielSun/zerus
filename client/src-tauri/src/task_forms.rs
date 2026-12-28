@@ -867,13 +867,18 @@ fn submit_team_native(
         })
         .transpose()?;
     let had_original = original.is_some();
+    use crate::desktop_service::team_person_actions::TaskReview;
     match crate::desktop_service::team_person_actions::run_task(
         app,
         service,
         actions,
         &draft,
         original,
-        recover,
+        if recover {
+            TaskReview::Check
+        } else {
+            TaskReview::Native
+        },
         |original| {
             slot.stored.form_state.insert(
                 "team_native_original".into(),

@@ -32,6 +32,7 @@ import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import { ExtensionUpdates, usePackageUpdates } from "./ExtensionUpdates";
 import { storefrontFields } from "../../../extensions/catalogStorefront";
+import { TeamHandoffs } from "../TeamHandoff";
 import { WasmMetrics } from "./WasmMetrics";
 import { platform } from "../../../store/shortcuts";
 import { AgentTeamsCard, teamsPreviewState } from "./Teams";
@@ -161,6 +162,8 @@ const filters = {
   catalog: trNoop("Catalog"),
 };
 type Filter = keyof typeof filters;
+type Secondary = "publishers" | "sources" | "updates" | "wasm" | "handoffs";
+const primary = (key: Filter | Secondary): key is Filter => Object.hasOwn(filters, key);
 const normalize = (s: string) => s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const names = (s: string) => s + " " + tr(s);
 const optionNames = (owner: ExtensionId | "local-packages") => optionIds
@@ -168,13 +171,14 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates" | "wasm">("all");
+  const [filter, setFilter] = createSignal<Filter | Secondary>("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
   const publishing = () => filter() === "publishers";
   const sources = () => filter() === "sources";
   const updating = () => filter() === "updates";
   const metrics = () => filter() === "wasm";
-  const managing = () => !metrics() && !updating() && !publishing() && !sources() && filter() !== "catalog";
+  const handoffs = () => filter() === "handoffs";
+  const managing = () => primary(filter()) && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [diagnosing, setDiagnosing] = createSignal(false);
   const [developer, setDeveloper] = createSignal(false);
@@ -313,7 +317,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     (filter() === "all" && words().length > 0 && matches("WebAssembly Wasm", names(trNoop("Executable metrics")))));
   const noMatches = () => {
     const key = filter();
-    return key !== "publishers" && key !== "sources" && key !== "updates" && key !== "wasm" && !counts()[key];
+    return primary(key) && !counts()[key];
   };
   function select(key: Filter) {
     batch(() => {
@@ -370,6 +374,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       setFilter("packages");
       setPackageTools(true);
     }
+    if (destination.anchor === "extension-handoffs") setFilter("handoffs");
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-wasm" && platform !== "windows") setFilter("wasm");
@@ -409,15 +414,15 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       target?.focus();
     });
   }
-  function auxiliary(key: "updates" | "publishers" | "sources" | "wasm") {
+  function auxiliary(key: Secondary) {
     claimReview();
     setLinked(undefined);
     setMetricLink(undefined);
     const current = filter();
-    if (current !== "updates" && current !== "publishers" && current !== "sources" && current !== "wasm") setReturnTo(current);
+    if (primary(current)) setReturnTo(current);
     setFilter(key);
   }
-  const secondary = () => metrics() || publishing() || sources() || updating();
+  const secondary = () => !primary(filter());
   const catalogSide = () => (secondary() ? returnTo() : filter()) === "catalog";
   const moreOptions = () => [
     { value: "profiles", label: tr("Profiles…") },
@@ -427,6 +432,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     { value: "sources", label: tr("Sources") },
     ...(platform !== "windows" && packages.supported() ? [{ value: "wasm", label: tr("Executable metrics") }] : []),
     ...(packages.supported() ? [
+      { value: "handoffs", label: tr("Team handoffs") },
       { value: "import", label: tr("Import…"), disabled: repository()?.pending === "write" },
       { value: "packages", label: tr("Package tools") },
       { value: "developer", label: tr("Developer tools") },
@@ -434,7 +440,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   ];
   function more(key: string) {
     if (key === "import") return browse("import");
-    if (key === "publishers" || key === "sources" || key === "wasm") return auxiliary(key);
+    if (key === "publishers" || key === "sources" || key === "wasm" || key === "handoffs") return auxiliary(key);
     claimReview();
     if (key === "profiles") setProfiles(true);
     if (key === "order") setLayout("launchers");
@@ -502,7 +508,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               <Icon name="box" size={17} />{tr(filters.catalog)}<span>{counts().catalog}</span>
             </button>
           </div>
-          <Show when={!metrics() && !sources() && !updating() && !linked()}>
+          <Show when={!handoffs() && !metrics() && !sources() && !updating() && !linked()}>
             <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
               value={publishing() ? publisherQuery() : query()}
               onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
@@ -533,6 +539,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={publishing()}>
         <ExtensionPublishers query={publisherQuery()} clear={() => setPublisherQuery("")} />
       </Show>
+      <Show when={handoffs()}><TeamHandoffs /></Show>
       <Show when={metrics()}>
         <Show when={platform !== "windows" && packages.supported()}
           fallback={<p role="alert">{tr("Executable metrics require a compatible local Zerus CLI on Linux or macOS.")}</p>}>

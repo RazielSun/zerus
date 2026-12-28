@@ -1,0 +1,10 @@
+{
+  "request_id": "11ea5eb5-66cf-4639-b1fb-4b1003219bb1",
+  "team": "00000000-0000-4000-8000-00000000beef",
+  "action": {
+    "kind": "new_task",
+    "project": "example-project",
+    "title": "Check the release",
+    "backlog": false
+  }
+}
