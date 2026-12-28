@@ -13009,6 +13009,17 @@ directory verifies the original parent and child without syncing the
 unchanged parent. Creation still requires an exclusive publish and a
 parent sync. Session file and directory syncs remain mandatory. See the
 [concurrent hook measurements](benchmarks/2026-12-20-hook-writers.md).
+
+On local APFS, the final ordinary PreToolUse, PostToolUse or Stop write
+orders the staged session file before its atomic rename. A full flush
+of the pinned parent directory then covers both phases on the same
+volume. Watch and the other state writers keep the same lock protocol.
+Neither the publication witness nor the hook can report a committed
+write at the intermediate barrier. Unsupported barriers use the normal
+file and directory syncs. An I/O error leaves the operation unconfirmed
+and the index can recover from the actual binding. See the
+[APFS measurements and recovery tests](benchmarks/2026-12-28-hook-sync.md).
+
 An ordinary Codex PostToolUse hook on macOS checks the indexed Advisor
 setting before walking the process tree. A pending context still requires
 the original caller before output or acknowledgement. Task tools retain

@@ -5,6 +5,15 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 pub(super) mod listing_scope;
+#[cfg(target_os = "macos")]
+pub(super) mod hook_sync;
+
+#[derive(Default)]
+struct WriteOptions<'a> {
+    #[cfg(target_os = "macos")]
+    ordered_hook: bool,
+    timing: Option<&'a mut HookLockTiming>,
+}
 
 pub(super) const ATOMIC_PREFIX: &str = ".hgs-";
 
@@ -123,7 +132,7 @@ pub(super) fn atomic_observed(
     contents: &str,
     publication: Option<&mut super::listing_metadata::Publication>,
 ) -> Result<()> {
-    atomic_checked(path, contents, publication, || Ok(()), None)
+    atomic_checked(path, contents, publication, || Ok(()), WriteOptions::default())
 }
 
 fn atomic_checked(
@@ -131,8 +140,9 @@ fn atomic_checked(
     contents: &str,
     mut publication: Option<&mut super::listing_metadata::Publication>,
     check: impl FnOnce() -> Result<()>,
-    mut timing: Option<&mut HookLockTiming>,
+    options: WriteOptions<'_>,
 ) -> Result<()> {
+    let mut timing = options.timing;
     refuse_picker_io()?;
     let parent = path.parent().ok_or("cannot write file without parent")?;
     cut_write()?;
@@ -144,6 +154,10 @@ fn atomic_checked(
     temp.write_all(contents.as_bytes())
         .map_err(|e| e.to_string())?;
     if let Some(t) = &mut timing { t.file_start = t.elapsed(); }
+    #[cfg(target_os = "macos")]
+    let ordered = hook_sync::stage(temp.as_file(), parent, options.ordered_hook)
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     if let Some(t) = &mut timing { t.file_end = t.elapsed(); }
     if let Some(p) = publication.as_deref_mut() {
@@ -153,9 +167,12 @@ fn atomic_checked(
     let file = crate::platform::persist(temp, path).map_err(|e| e.to_string())?;
     let sync_parent = || {
         let started = timing.as_ref().map(|t| t.elapsed());
-        let result = crate::platform::sync_dir(parent).map_err(|e| e.to_string());
+        #[cfg(target_os = "macos")]
+        let result = ordered.finish(parent);
+        #[cfg(not(target_os = "macos"))]
+        let result = crate::platform::sync_dir(parent);
         if let (Some(t), Some(start)) = (timing, started) { t.dir_sync = t.elapsed() - start; }
-        result
+        result.map_err(|e| e.to_string())
     };
     if let Some(p) = publication {
         sync_parent()?;
@@ -802,10 +819,20 @@ pub(super) fn own_path(record: &Value) -> Result<PathBuf> {
 }
 
 pub(super) fn write(record: &mut Value) -> Result<()> {
-    write_profiled(record, None)
+    write_with(record, WriteOptions::default())
 }
 
-pub(super) fn write_profiled(record: &mut Value, timing: Option<&mut HookLockTiming>) -> Result<()> {
+pub(super) fn write_hook(record: &mut Value, activity_only: bool, timing: Option<&mut HookLockTiming>) -> Result<()> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = activity_only;
+    write_with(record, WriteOptions {
+        #[cfg(target_os = "macos")]
+        ordered_hook: activity_only,
+        timing,
+    })
+}
+
+fn write_with(record: &mut Value, options: WriteOptions<'_>) -> Result<()> {
     refuse_picker_io()?;
     record["updated"] = json!(now());
     let (path, by_id) = write_path(record)?;
@@ -817,7 +844,7 @@ pub(super) fn write_profiled(record: &mut Value, timing: Option<&mut HookLockTim
     {
         native_domain::check_legacy_creation(string(record, "name"))?;
     }
-    atomic_record_profiled(&path, record, timing)?;
+    atomic_record_with(&path, record, options)?;
     if by_id {
         // A session in the ID layout never writes at a label's path.
         session_index::note(record, session_index::Kind::IdRecord);
@@ -931,17 +958,17 @@ pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> 
 
 /// Saved live/archive writes compact command previews and settled job history.
 pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
-    atomic_record_profiled(path, record, None)
+    atomic_record_with(path, record, WriteOptions::default())
 }
 
-fn atomic_record_profiled(path: &Path, record: &mut Value, timing: Option<&mut HookLockTiming>) -> Result<()> {
+fn atomic_record_with(path: &Path, record: &mut Value, options: WriteOptions<'_>) -> Result<()> {
     ensure_session_id(record);
     if path.starts_with(root()) {
         session_detail::prepare(record)?;
     } else {
         processes::compact(record);
     }
-    publish_record_profiled(path, record, || Ok(()), timing)
+    publish_record_with(path, record, || Ok(()), options)
 }
 
 // Process-index witnesses are part of the bytes. Encode after the witness
@@ -959,33 +986,33 @@ pub(super) fn publish_record(
     record: &mut Value,
     check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    publish_record_profiled(path, record, check, None)
+    publish_record_with(path, record, check, WriteOptions::default())
 }
 
-fn publish_record_profiled(
+fn publish_record_with(
     path: &Path,
     record: &mut Value,
     check: impl FnOnce() -> Result<()>,
-    timing: Option<&mut HookLockTiming>,
+    options: WriteOptions<'_>,
 ) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::process_index_writer::write_at(&root(), path, record, |record| {
-        let mut timing = timing;
-        if let Some(t) = &mut timing { t.process_end = t.elapsed(); }
+        let mut options = options;
+        if let Some(t) = &mut options.timing { t.process_end = t.elapsed(); }
         super::listing_metadata::write_at(&root(), path, record, |publication| {
-            if let Some(t) = &mut timing { t.listing_end = t.elapsed(); }
-            atomic_checked(path, &record_contents(record)?, publication, check, timing)
+            if let Some(t) = &mut options.timing { t.listing_end = t.elapsed(); }
+            atomic_checked(path, &record_contents(record)?, publication, check, options)
         })
     })?;
     #[cfg(windows)]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
-        let _ = timing;
+        let _ = options;
         check()?;
         atomic_record_windows(path, &record_contents(record)?, publication)
     })?;
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
-        atomic_checked(path, &record_contents(record)?, publication, check, timing)
+        atomic_checked(path, &record_contents(record)?, publication, check, options)
     })?;
     super::archive_references::note(path, record);
     Ok(())
