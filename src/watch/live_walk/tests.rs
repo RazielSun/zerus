@@ -118,6 +118,60 @@ fn checked_saved_rows_keep_their_probe_and_only_defer_a_bounded_live_retry() {
 }
 
 #[test]
+fn live_admission_requires_a_lone_retry_and_recent_activity_on_a_delivered_roster() {
+    held_walk_with(32, |watch, _| {
+        let now = watch.listed_at.unwrap();
+        watch.catalog_job = None;
+        watch.listing_due = Some(now);
+        #[cfg(target_os = "macos")]
+        { watch.publication_activity = now; }
+        assert!(watch.admission(now) == WatchAdmission::Replacement);
+        watch.publication_retry_until = Some(now + FULL);
+        assert_eq!(watch.admission(now) == WatchAdmission::LiveRetry, cfg!(target_os = "macos"));
+        assert!(watch.admission(now + 3 * PULSE) == WatchAdmission::Replacement);
+        watch.catalog_resync = true;
+        assert!(watch.admission(now) == WatchAdmission::Replacement);
+        watch.catalog_resync = false;
+        watch.listed = false;
+        assert!(watch.admission(now) == WatchAdmission::Initial);
+        watch.listed = true;
+        watch.schedule(now, "revision_tombstone");
+        assert!(watch.admission(now) == WatchAdmission::Replacement);
+    });
+}
+
+#[test]
+fn pending_saved_publication_allows_live_reads_without_delaying_the_walk() {
+    held_walk_with(32, |watch, _| {
+        let start = watch.listed_at.unwrap();
+        watch.catalog_job = None;
+        watch.listing_due = None;
+        watch.listing_pace.cost = Duration::from_secs(3);
+        watch.listing_pace.spent = true;
+        watch.live_subset = Some(catalog::LiveSubset::Checked((0..32).collect(), Default::default()));
+        watch.schedule(start + Duration::from_secs(4), "point_pending");
+        let due = start + Duration::from_secs(12);
+        assert_eq!(watch.listing_due, Some(due));
+
+        let event = start + Duration::from_secs(7);
+        let (extended, budget) = watch.live_retry_policy(Some("revision_unready"));
+        assert!(extended);
+        assert_eq!(budget, Duration::ZERO);
+        watch.probe_live_subset(event, extended);
+        watch.schedule(event + DEBOUNCE, "revision_unready");
+        watch.defer_live_retry(event);
+        assert_eq!(watch.refresh_deadline(), Some(event));
+        assert_eq!(watch.stale.len(), 32);
+        assert_eq!(watch.listing_due, Some(due));
+        assert_eq!(watch.publication_retry_until, None);
+        assert_eq!((watch.source_revision, watch.journal_max), (51, 72));
+
+        watch.schedule(event, "row_refresh_unavailable");
+        assert_eq!(watch.live_retry_policy(Some("revision_unready")), (false, Duration::ZERO));
+    });
+}
+
+#[test]
 fn large_roster_serves_new_activity_between_failed_publication_attempts() {
     let n = 32;
     held_walk_with(n, |watch, _| {

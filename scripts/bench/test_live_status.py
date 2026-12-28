@@ -27,13 +27,15 @@ class LiveStatusStages(unittest.TestCase):
             self.assertIsNone(scale["last_counter"](log, prefix, cut=3))
 
     def test_walk_work_separates_timeouts_partial_reads_and_validation(self):
-        def marker(stage, outcome, retries=0, at=0):
-            entry = dict(stage=stage, outcome=outcome, start_wait_count=retries, start_ms=at, finish_ms=at)
+        def marker(stage, outcome, retries=0, at=0, duration=0):
+            entry = dict(stage=stage, outcome=outcome, start_wait_count=retries, start_ms=at, finish_ms=at + duration)
             return b"ZERUS_WATCH_WALK=" + json.dumps(entry).encode() + b"\n"
 
         page = b"watch-page rows=512 page_ms=7 total_ms=7 next=true\n"
         initial = marker("start", "admitted") + page + marker("finish", "validated", at=5000)
-        active = (marker("start", "timeout", 6, 299999) + marker("start", "admitted", 2, 300000) + page
+        initial += b"ZERUS_WATCH_REFRESH_UNAVAILABLE=saved_check\n"
+        active = (marker("start", "timeout", 6, 299999, 391) + marker("start", "admitted", 2, 300000) + page
+                  + marker("start", "yielded", at=307000, duration=7)
                   + marker("start", "admitted", at=310000) + b"watch-page rows=20 page_ms=5 total_ms=5 next=false\n"
                   + marker("finish", "publication_pending") + b"ZERUS_WATCH_COUNTERS={}\n")
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,10 +45,10 @@ class LiveStatusStages(unittest.TestCase):
             start, end = len(initial), len(initial + active)
             work, replacements = bench["walk_work"](log, start, end, log.stat().st_size)
             self.assertEqual(work,
-                             dict(admitted=2, timeouts=1, refused=0, admission_retries=8,
+                             dict(admitted=2, timeouts=1, yielded=1, refused=0, admission_retries=8, admission_ms=398,
                                   pages=2, rows=532, final_pages=1, validated=0))
             self.assertEqual(replacements, dict(work, admitted=3, pages=3, rows=1044,
-                                                validated=1, starts_by_window=[1, 1, 2]))
+                                                validated=1, starts_by_window=[1, 2, 2], unavailable_saved_check=1))
             with self.assertRaises(RuntimeError):
                 bench["walk_work"](log, start, end, log.stat().st_size - 1)
 

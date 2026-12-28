@@ -13050,9 +13050,18 @@ periodic full check for such indexed catalogs runs every five minutes.
 Once a listing has started after that deadline, a failed publication
 keeps its required retry. Further pulses do not reissue the same timer
 request while that retry is pending. A new invalidation still schedules
-its own check. Within a listing attempt, opening the index starts with
-a 20 ms retry and doubles the wait up to 100 ms within the original
-400 ms budget. See the [sustained load measurements](benchmarks/2026-12-28-watch-replacements.md).
+its own check. Initial and ordinary listing attempts retry opening the
+index after 20 ms and double the wait up to 100 ms within a 400 ms
+budget. See the [sustained load measurements](benchmarks/2026-12-28-watch-replacements.md).
+
+On macOS a lone retry of a failed publication can check one fresh
+snapshot without sleeping between opens. This requires a delivered,
+uncongested catalog with a verified set of 1–128 live terminals and
+publication activity within the last three pulses. A pending result
+leaves the full listing due and requests a fresh live read, subject to
+normal pacing. No partial result is admitted. After a successful open,
+every page and final check follows the ordinary path. An independent
+invalidation or a quiet retry keeps the full admission budget.
 
 While the first local catalog is loading, the unfiltered desktop Sessions
 view can show up to eight local names as noninteractive placeholders.
@@ -13101,12 +13110,15 @@ window to five seconds from the first failure for a verified set of
 Elsewhere the smaller set requires full saved-row coverage for an
 extension and gets up to the previous walk duration, capped at five
 seconds. A current page with unmatched stamps gets only the original
-window. Watch can probe live terminals after 250 ms on macOS or 500 ms
-elsewhere, and again on new activity during recovery. Above 20 terminals,
-the extension requires a delayed index and no queued listing. While
-cost pacing delays a first walk requested solely for a pending index
-publication, or between failed publication attempts, new activity can
-trigger a verified live read even on a stamp mismatch. This opens no
+window. On Linux, if publication is still behind at the 100 ms recheck,
+Watch can already request the bounded live read. The grace period is
+250 ms on macOS and 500 ms elsewhere. New activity can request another
+probe during recovery. See the [live read measurements](benchmarks/2026-12-28-live-admission.md).
+Above 20 terminals, the extension requires a delayed index and no
+queued listing. While cost pacing delays a first walk requested solely
+for a pending index publication (including a saved-row check), or
+between failed publication attempts, new activity can trigger a
+verified live read even on a stamp mismatch. This opens no
 new revision window and cannot defer the first walk. Any competing
 invalidation ends this extra sampling opportunity.
 The normal terminal, identity and cost checks apply. The probe neither

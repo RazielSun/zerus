@@ -3159,7 +3159,7 @@ pub(crate) struct IndexedListing {
 
 pub(crate) fn local_indexed_listing(
     config: &Config,
-    initial: bool,
+    admission: state::WatchAdmission,
     startup: &crate::watch::Startup,
     prefix: &mut crate::watch::Prefix,
 ) -> anyhow::Result<IndexedListing> {
@@ -3168,7 +3168,8 @@ pub(crate) fn local_indexed_listing(
     // The first page cannot open until the worker has published a cut.
     // Request it once on this listing thread, before the admission wait.
     state::repair_listing_watch(&root);
-    let walk = state::WatchWalk::start(&root, initial).inspect_err(|error| {
+    let initial = admission == state::WatchAdmission::Initial;
+    let walk = state::WatchWalk::start(&root, admission).inspect_err(|error| {
         if initial && state::listing_publication_pending(error) {
             startup.publish(startup.sample(&root), |body| prefix.preview(body));
         }

@@ -503,7 +503,7 @@ fn watch_waits_for_a_matching_certificate_before_opening_a_walk() {
     let state = fixture.state.clone();
     let started = Instant::now();
     let mut current_revision = None;
-    let walk = WatchWalk::start_with_retry(&state, true, || {
+    let walk = WatchWalk::start_with_retry(&state, WatchAdmission::Initial, || {
         // The rejected read has closed its SQLite transaction. Complete the
         // writer before reopening so they cannot race to recover the WAL.
         assert!(started.elapsed() >= Duration::from_millis(20));
@@ -524,6 +524,26 @@ fn watch_waits_for_a_matching_certificate_before_opening_a_walk() {
 }
 
 #[test]
+fn live_retry_checks_a_fresh_cut_once_and_keeps_a_failed_admission_pending() {
+    let mut fixture = Fixture::new(1);
+    let (generation, revision) = fixture.publish(0);
+    let read = |state: &Path| WatchWalk::start_with_retry(state, WatchAdmission::LiveRetry, || {
+        panic!("live admission slept and reopened the store")
+    });
+    assert_eq!(read(&fixture.state).unwrap().finish(&fixture.state).unwrap().0.revision(), revision);
+    gap(&fixture.state);
+    let Err(error) = read(&fixture.state) else { panic!("gap admitted") };
+    assert!(publication_pending(&error));
+    assert!(WatchWalk::yielded_to_live(&error));
+    assert_eq!(WatchWalk::admission_sleep(&error), Duration::ZERO);
+    fixture.add(10);
+    let (_, current) = fixture.publish(generation);
+    let fresh = read(&fixture.state).unwrap();
+    assert_eq!(fresh.page(None, 10).unwrap().rows.len(), fixture.names.len());
+    assert_eq!(fresh.finish(&fixture.state).unwrap().0.revision(), current);
+}
+
+#[test]
 fn watch_refuses_an_unresolved_gap_or_intent_after_the_admission_wait() {
     for (gap_lost, initial) in [(true, true), (false, true), (true, false)] {
         let mut fixture = Fixture::new(1);
@@ -536,11 +556,13 @@ fn watch_refuses_an_unresolved_gap_or_intent_after_the_admission_wait() {
         }
         let started = Instant::now();
         let mut retries = 0;
-        let error = match WatchWalk::start_with_retry(&fixture.state, initial, || retries += 1) {
+        let admission = if initial { WatchAdmission::Initial } else { WatchAdmission::Replacement };
+        let error = match WatchWalk::start_with_retry(&fixture.state, admission, || retries += 1) {
             Ok(_) => panic!("Watch opened a walk without current coverage"),
             Err(error) => error,
         };
         assert!(publication_pending(&error), "{error}");
+        assert!(!WatchWalk::yielded_to_live(&error));
         let elapsed = started.elapsed();
         let slept = WatchWalk::admission_sleep(&error);
         assert_eq!(slept > Duration::ZERO, initial);
@@ -1256,7 +1278,7 @@ fn distinct_source_bursts_renew_the_base_without_cloning_or_losing_the_predecess
     let mut fixture = Fixture::new(96);
     fixture.publish(0);
     let original = fixture.reader().active_cut().unwrap().unwrap();
-    let walking = WatchWalk::start(&fixture.state, false).unwrap();
+    let walking = WatchWalk::start(&fixture.state, WatchAdmission::Replacement).unwrap();
     let applied = WatchCut::observe(&fixture.state).unwrap();
     assert!(!walking.retired(&fixture.state));
     let names: Vec<_> = fixture.names.iter().cloned().collect();
