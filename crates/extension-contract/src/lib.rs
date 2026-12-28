@@ -1,5 +1,5 @@
-//! Schema 1 describes built-in projections. A host may show validated IDs.
-//! A manifest cannot supply free-form text, a reader or an address to open.
+//! Schema 1 describes built-in projections. A host may show validated IDs
+//! and short view titles. A manifest cannot supply code or an address to open.
 //!
 //! Use [`Preview::parse`] on the original JSON text. Serde decoding is for
 //! stored records, which must be rechecked with [`Preview::verify`] or
@@ -13,6 +13,7 @@ pub mod board;
 mod catalog;
 mod contracts;
 mod edition;
+mod engine;
 pub mod incidents;
 mod index;
 mod signed;
@@ -21,12 +22,13 @@ pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
 pub use contracts::{
     compatibility, slot_contracts, QueryContract, SlotContract, SlotRequirement,
-    BOARD_WORKFLOW_SINCE, TOOL_PERCENTAGE_SINCE,
+    BOARD_WORKFLOW_SINCE, TEAM_ENGINE_SINCE, TOOL_PERCENTAGE_SINCE,
 };
 pub use edition::{
     verify_catalog_target, verify_signed_catalog, CatalogCheckpoint, CatalogEdition,
     MAX_EDITION_SPAN, MAX_EDITION_TIME,
 };
+pub use engine::{Engine, EngineView};
 pub use index::{
     verify_index, verify_index_history, ExtensionIndex, INDEX_PAGE_SIZE, MAX_INDEX_BYTES,
     MAX_INDEX_ITEMS, MAX_INDEX_PAGE_BYTES, MAX_INDEX_PUBLISHERS,
@@ -105,6 +107,12 @@ pub struct Contribution {
         skip_serializing_if = "Option::is_none"
     )]
     pub workflow: Option<Workflow>,
+    #[serde(
+        default,
+        deserialize_with = "engine::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub engine: Option<Engine>,
 }
 
 /// A host can also derive these declarations for an authoring tool. The
@@ -145,7 +153,13 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
             if query != board::WORKSPACE {
                 return Err(Error::Invalid);
             }
-            workflow.validate()?;
+            if let Some(engine) = &item.engine {
+                engine.validate(workflow)?;
+            } else {
+                workflow.validate()?;
+            }
+        } else if item.engine.is_some() {
+            return Err(Error::Invalid);
         }
         if !features.contains(&slot) {
             features.push(slot);

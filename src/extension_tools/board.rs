@@ -1,4 +1,5 @@
 //! Host-owned provider boards. Never synthesize a receipt or retry a mutation.
+mod engine;
 mod replica;
 use super::{
     delivery::{hex, issue, Result},
@@ -22,7 +23,7 @@ pub(super) fn recovery(code: &str, envelope: &Value) -> Value {
         Some(Action::Job) => "Never replay. Read action jobs for this task with job.op status and job.id equal to jobId. Compare receipts by requestId.",
         Some(Action::Protect) => "Never replay. Check Board access in the local desktop as owner. If protection succeeded, revoke the lost lead credential and issue a new one. Its token cannot be recovered.",
         Some(Action::Grant) => "Never replay. Read receipt by requestId as lead or owner. If the grant committed, revoke the lost memberId before issuing another credential.",
-        Some(Action::List | Action::History | Action::Events | Action::Sync | Action::Watch | Action::Receipt | Action::Members | Action::Jobs) =>
+        Some(Action::Plan | Action::Journal | Action::List | Action::History | Action::Events | Action::Sync | Action::Watch | Action::Receipt | Action::Members | Action::Jobs) =>
             "The board read was not confirmed. Check access and resume from the last confirmed cursor.",
         _ => "Never replay an uncertain write. Read receipt by requestId and compare the current task or membership.",
     };
@@ -80,6 +81,7 @@ fn describe() -> Value {
         "limits":{"task":"^[a-z0-9][a-z0-9_-]{0,63}$","title":160,"assignee":60,"note":500,
             "text":"Trimmed nonempty text. Only notes may contain line breaks."},
         "workflow":"create → todo, start → working (new attempt), submit → review, return → todo, accept → next stage or accepted (final). Reassign unfinished tasks to a different label and reset to todo.",
+        "teamEngine":engine::describe(),
         "packageWorkflow":{"api":"board.workflow/1","starter":["hgs","extension","create","ember.workflow","workflow"],
             "create":"If list supplies workflow, set stages to exactly workflow.stages[].id in order. Never supply the policy, round or escalated.",
             "row":"Use each task's pinned workflow after upgrades. Return goes to onReturn and increments round. At maxRounds the task remains in review with escalated=true. Only reassignment restarts it at stage 1, round 1. Attempts remain monotonic.",
@@ -479,6 +481,7 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
                 .is_some_and(zerus_extension_contract::board::uuid)
     };
     match req["action"].as_str() {
+        Some("plan" | "journal" | "engine") => engine::confirms(&req, response, rev),
         Some("list") => response["tasks"].as_array().is_some_and(|p| {
             p.len() <= PAGE_SIZE
                 && response.get("workflow").is_none_or(workflow)
@@ -557,6 +560,9 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
         Some("watch") => response["changed"] == json!(req["revision"].as_u64() != Some(rev)),
         Some("receipt") => {
             (valid_receipt(&response["receipt"])
+                || (req["api"] == "board.tasks/1"
+                    && response["protected"] == true
+                    && engine::receipt(&response["receipt"]))
                 || (matches!(
                     response["receipt"]["action"].as_str(),
                     Some("protect" | "grant" | "revoke")

@@ -505,6 +505,15 @@ impl Packages {
         )
     }
 
+    pub(super) fn drive(&self, id: &str) -> Result<bool> {
+        if self.path.file_name() != Some(std::ffi::OsStr::new("extension-packages-v1.json")) {
+            return Err(Error::Permissions);
+        }
+        let _access = self.access.try_lock().map_err(|_| Error::Busy)?;
+        let (_lock, snapshot, _) = self.open_with_contention()?;
+        super::board::pump(self.path.parent().ok_or(Error::Storage)?, &snapshot, id)
+    }
+
     pub(super) fn read(&self) -> Result<Snapshot> {
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         self.open().map(|(_, snapshot, _)| snapshot)

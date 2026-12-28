@@ -8,6 +8,7 @@ use tauri::State;
 
 mod auth;
 mod database;
+mod engine;
 mod jobs;
 pub(super) use database::ensure_removable;
 pub(super) use database::provision;
@@ -100,6 +101,39 @@ pub(super) fn execute(
         .contributions()
         .iter()
         .find_map(|c| c.workflow.as_ref());
-    database::exchange(dir, key, req, &mut reply, window, workflow)?;
+    let engine = item
+        .manifest
+        .contributions()
+        .iter()
+        .find_map(|c| c.engine.as_ref());
+    database::exchange(dir, key, req, &mut reply, window, workflow, engine)?;
     Ok(reply)
+}
+
+// A background pass is admitted under the same package lock as a normal
+// request. Even if more than one desktop process wakes, SQLite records a
+// single checkpoint per revision and no external effect can escape it.
+pub(super) fn pump(dir: &Path, snapshot: &Snapshot, id: &str) -> Result<bool> {
+    let item = snapshot
+        .packages
+        .iter()
+        .find(|p| p.manifest.id() == id)
+        .ok_or(Error::Stale)?;
+    if !item.enabled || snapshot.blocked(&item.manifest, &item.digest) {
+        return Err(Error::Permissions);
+    }
+    item.manifest.validate()?;
+    let policy = item
+        .manifest
+        .contributions()
+        .iter()
+        .find_map(|c| c.workflow.as_ref().zip(c.engine.as_ref()))
+        .ok_or(Error::Permissions)?;
+    let key = item
+        .board_key
+        .as_deref()
+        .filter(|s| uuid(s))
+        .ok_or(Error::Storage)?;
+    let mut db = database::database(dir, key, false)?;
+    engine::pump(&mut db, snapshot.revision, &item.digest, policy)
 }

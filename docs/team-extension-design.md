@@ -1,12 +1,12 @@
 # Extending Agent Teams
 
-The built-in `workspace.agent-teams` owns the desktop workspace and a
-statically selected native service. A publisher can already contribute a
-phase summary, describe a plan, calculate a local metric or prepare a
-decision for review. A package cannot register a native service, add
-arbitrary screens or run an unattended scheduler. The interfaces below
-separate shipped behavior from the contracts still needed to support
-independent task engines.
+An installed [team planner](extension-team-engine.md) can now manage its own
+assignments on a protected board. It can select, order and name four host
+views, declare routing and scheduling rules or work with an independent
+planner through reviewed commands. No package acquires authority over
+native agents or project Tasks. The built-in `workspace.agent-teams` owns
+the native service selected at compile time. Installing a team workspace
+does not transfer that service's authority or change an existing session.
 
 ## Installed boundaries
 
@@ -55,11 +55,18 @@ results. Keep any host-specific steps visible.
 | Gate | Comparison to run | Coverage |
 |---|---|---|
 | Review routing | Return to implementation, accept on the second round or escalate on exhaustion. Change the return destination with another package. | Shared fixture, native rule tests and public board operations below. |
-| Staffing | Hand work from an implementer to an eligible reviewer. Exclude current and previous implementers. Escalate a vacancy. | Per-task membership and a distinct submitting credential exist. Automatic staffing is missing. |
-| Dependency graph | Start independent tasks in parallel, block joins, reject cycles, edit a running plan. | Plan preview and independent board rows exist. Dependency admission is missing. |
-| Workspace composition | Replace the task editor and lead and member views using only published descriptors. | A fixed board page and session tab exist. Custom view composition is missing. |
-| Background execution | Resume after restart, disconnect, cancel and drain, without duplicate actions. | Event pages, offline reads and single-use manifest jobs exist. Provider scheduling is missing. |
-| Independent replacement | Install, upgrade and disable an externally supplied team engine while preserving agents and native Tasks. | Only the built-in service supplies the whole lifecycle. |
+| Staffing | Separate implementation from review and handle missing staff. | Per-stage member assignments, prior-author exclusion, vacancy inbox and exact attempts on protected engine tasks. |
+| Dependency graph | Start independent tasks in parallel, block joins, reject cycles, edit a running plan. | Validated DAG, editable pending tasks and parallel handoffs. |
+| Workspace composition | Replace the task editor and lead and member views using published descriptors. | Ordered designer, graph, inbox and member views. The session tab remains scoped to its bound rows. |
+| Background execution | Resume after restart, disconnect, cancel and drain, without duplicate actions. | Opt-in assignments with a transactional checkpoint, no remote process launches. |
+| Independent replacement | Install, upgrade and disable a separately supplied planner. | Alternative board planners can run the same workflow. Native process custody, project Task dispatch and new native surfaces remain unavailable to them. |
+
+The [full comparison](extension-team-engine.md#try-it-without-changing-your-installation)
+uses four different installations on the same host. Two use FIFO and LIFO,
+one uses a custom priority list, and one delegates a proposal to a standalone
+program through an explicit caller. The program does not inherit credentials.
+Passing this comparison establishes which parts of team planning can already
+be replaced. It cannot certify full parity with the native Teams service.
 
 ### Run the routing comparison
 
@@ -88,6 +95,7 @@ keeps the same task and stage IDs and repeats verification on a return.
 The first package sends work back to implementation. Neither package
 requires native team membership, agents or a publication account.
 
+This first test uses ordinary board rows, without a team engine.
 Native Teams creates a separate verification assignment and can accept a
 passing result automatically. The package uses explicit host review of each
 stage. Escalation leaves it awaiting reassignment on its own board. No

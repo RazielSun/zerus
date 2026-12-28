@@ -52,8 +52,11 @@ impl Watch {
 impl Packages {
     pub(crate) fn watch(&self, app: tauri::AppHandle) {
         let path = self.path.clone();
+        let packages = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut watch = Watch::default();
+            let mut candidates = Vec::new();
+            let mut refresh = false;
             loop {
                 let file = path.clone();
                 let Ok(stamp) = tauri::async_runtime::spawn_blocking(move || sample(&file)).await
@@ -61,7 +64,36 @@ impl Packages {
                     return;
                 };
                 if watch.invalidate(stamp) {
+                    refresh = true;
                     let _ = app.emit_to(crate::MAIN_WINDOW, "extension-packages-changed", ());
+                }
+                // Only discover engines on a package change. Keep at most 16
+                // hints. A single provider gets a turn per wake, and admission
+                // always reopens the current authenticated store.
+                if refresh && !watch.settling {
+                    let p = packages.clone();
+                    if let Ok(Ok(snapshot)) =
+                        tauri::async_runtime::spawn_blocking(move || p.read()).await
+                    {
+                        candidates = snapshot
+                            .packages
+                            .iter()
+                            .filter(|p| {
+                                p.enabled
+                                    && p.manifest
+                                        .contributions()
+                                        .iter()
+                                        .any(|c| c.engine.is_some())
+                            })
+                            .map(|p| p.manifest.id().to_owned())
+                            .collect();
+                        refresh = false;
+                    }
+                }
+                if let Some(id) = candidates.first().cloned() {
+                    candidates.rotate_left(1);
+                    let p = packages.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || p.drive(&id)).await;
                 }
                 // The atomic rename precedes sealing the checkpoint and
                 // releasing the writer lock. Coalesce successive commands.

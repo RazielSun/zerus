@@ -17,8 +17,16 @@ export type BoardWorkflow = {
   maxRounds: number;
   stages: { id: string; onReturn: string }[];
 };
+export type StageRole = "developer" | "reviewer";
+export type EngineView = { id: string; title: string; kind: "designer" | "graph" | "inbox" | "member" };
+export type BoardEngine = {
+  api: "team.engine/1";
+  roles: StageRole[];
+  strategy: "fifo" | "lifo" | `priority:${string}`;
+  views: EngineView[];
+};
 export type BoardProjection =
-  | { slot: "workspace.page/1"; query: "board.tasks/1"; workflow?: BoardWorkflow }
+  | { slot: "workspace.page/1"; query: "board.tasks/1"; workflow?: BoardWorkflow; engine?: BoardEngine }
   | { slot: "session.tab/1"; query: "board.assigned/1" };
 export const isBoardSlot = (value: unknown): value is BoardProjection["slot"] =>
   value === "workspace.page/1" || value === "session.tab/1";
@@ -93,6 +101,41 @@ export function validBoardWorkflow(value: unknown): value is BoardWorkflow {
 
 export function boardWorkflow(manifest: PackageManifest) {
   return manifest.contributes.find(c => c.query === "board.tasks/1")?.workflow;
+}
+
+export function boardEngine(manifest: PackageManifest) {
+  return manifest.contributes.find(c => c.query === "board.tasks/1")?.engine;
+}
+
+export function validStageRoles(roles: StageRole[], workflow: BoardWorkflow) {
+  return Array.isArray(roles) && roles.length === workflow.stages.length &&
+    roles[0] === "developer" && roles.at(-1) === "reviewer" &&
+    roles.every(role => role === "developer" || role === "reviewer");
+}
+
+function validStrategy(strategy: BoardEngine["strategy"]) {
+  if (strategy === "fifo" || strategy === "lifo") return true;
+  if (typeof strategy !== "string" || !strategy.startsWith("priority:")) return false;
+  const criteria = strategy.slice("priority:".length).split(",");
+  return criteria.length <= 3 && new Set(criteria).size === criteria.length &&
+    criteria.every(key => ["chain", "review", "rework", "unblocks"].includes(key));
+}
+
+export function validBoardEngine(engine: BoardEngine, workflow: BoardWorkflow) {
+  if (engine?.api !== "team.engine/1" || Object.keys(engine).length !== 4 ||
+    !validStageRoles(engine.roles, workflow) || !validStrategy(engine.strategy) ||
+    !Array.isArray(engine.views) || !engine.views.length || engine.views.length > 4) return false;
+  const ids = new Set<string>(), kinds = new Set<string>();
+  for (const view of engine.views) {
+    if (!validPackageLabel(view?.id) || ids.has(view.id) || Object.keys(view).length !== 3 ||
+      !["designer", "graph", "inbox", "member"].includes(view.kind) || kinds.has(view.kind) ||
+      typeof view.title !== "string" || new TextEncoder().encode(view.title).length > 40 ||
+      /[\u115f\u1160\u3164\uffa0]/u.test(view.title) ||
+      !/^[\p{Alphabetic}\p{N}](?:[\p{Alphabetic}\p{N} -]*[\p{Alphabetic}\p{N}])?$/u.test(view.title)) return false;
+    ids.add(view.id);
+    kinds.add(view.kind);
+  }
+  return true;
 }
 
 export function metricLabel(query: MetricQuery): string {
@@ -181,7 +224,8 @@ function validProjection(c: PackageContribution, manifest: PackageManifest) {
   if (c?.scope !== "selection") return false;
   // Only the host chooses a board binding. Reject extra target or action fields.
   if ("workflow" in c && (c.query !== "board.tasks/1" || !validBoardWorkflow(c.workflow))) return false;
-  if (isBoardSlot(c.slot) && (Object.keys(c).length !== ("workflow" in c ? 5 : 4) || !validPackageLabel(c.id))) return false;
+  if ("engine" in c && (c.query !== "board.tasks/1" || !c.workflow || !c.engine || !validBoardEngine(c.engine, c.workflow))) return false;
+  if (isBoardSlot(c.slot) && (Object.keys(c).length !== ("engine" in c ? 6 : "workflow" in c ? 5 : 4) || !validPackageLabel(c.id))) return false;
   if (c.query === "activity.groups/1") {
     return c.slot === "session.inspector/1" && validActivityRules(c.rules) &&
       manifest.permissions.includes("activity.groups.render/1") &&
