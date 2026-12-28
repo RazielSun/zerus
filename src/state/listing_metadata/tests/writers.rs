@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod hook_sync;
+
 #[cfg(target_os = "linux")]
 use std::os::{
     fd::AsRawFd,
