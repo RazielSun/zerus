@@ -12,7 +12,7 @@ RUST = "1.100.1"
 # Only packages whose formatting is checked in the release matrix. The CLI
 # and Tauri trees still contain legacy formatting outside that contract.
 PACKAGES = (
-    "client/core",
+    "client/core", "extensions/tasks/board", "extensions/team-planner",
     "crates/content-search", "crates/desktop-catalog", "crates/desktop-ledger",
     "crates/desktop-migration", "crates/desktop-read-policy", "crates/extension-contract",
     "crates/extension-repository", "crates/extension-wasm-lab", "crates/file-lock", "crates/freedesktop-notify",

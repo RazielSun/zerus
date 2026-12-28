@@ -42,15 +42,15 @@ P = product check, I = written rule only.
 
 | # | Refused | Check | Where |
 |---|---|---|---|
-| T1 | any `hgs task` from an unmarked process below a marked agent | ancestry walk for `HGS_SESSION`/`HGS_RUN_ID` (kept) | `src/tasks/person.rs:7-18`; `src/tasks.rs:391`, `:421`; `src/cli.rs:2000` |
-| T2 | an unproven DeepSeek tool call as the person (kept) | `hosted_agent_call()` | `src/tasks.rs:414-416` |
-| T3 | `task cutover --hold` | actor must be Person | `src/tasks/cutover.rs:38-39`; `crates/replica/src/project.rs:168-169` |
-| T4 | `task cancel-attempt` | same | `src/tasks/cancel_attempt.rs:64-69` |
-| T5 | `task review-copy --confirm` | same | `src/tasks/copy_review.rs:29-31` |
-| T6 | `task start-plan`/`start-deliver` (window Start protocol, kept) | same | `src/tasks/dispatch.rs:265-267` |
-| T7 | `task cancel` of a task sent to the caller | executor is caller | `src/tasks.rs:1942-1948` |
+| T1 | any `hgs task` from an unmarked process below a marked agent | ancestry walk for `HGS_SESSION`/`HGS_RUN_ID` (kept) | `src/caller/ancestry.rs:7-18`; `extensions/tasks/cli/mod.rs:391`, `:421`; `src/cli.rs:2000` |
+| T2 | an unproven DeepSeek tool call as the person (kept) | `hosted_agent_call()` | `extensions/tasks/cli/mod.rs:414-416` |
+| T3 | `task cutover --hold` | actor must be Person | `extensions/tasks/cli/cutover.rs:38-39`; `crates/replica/src/project.rs:168-169` |
+| T4 | `task cancel-attempt` | same | `extensions/tasks/cli/cancel_attempt.rs:64-69` |
+| T5 | `task review-copy --confirm` | same | `extensions/tasks/cli/copy_review.rs:29-31` |
+| T6 | `task start-plan`/`start-deliver` (window Start protocol, kept) | same | `extensions/tasks/cli/dispatch.rs:265-267` |
+| T7 | `task cancel` of a task sent to the caller | executor is caller | `extensions/tasks/cli/mod.rs:1942-1948` |
 | T8 | ordinary commands on a live team's task | `TaskActor::Agent`; a CLI Person passes at `:55-57` | `src/teams/tasks/policy.rs:69-74` |
-| T9 | `--target` on a task an agent files | own session only | `src/tasks.rs:1162-1164` |
+| T9 | `--target` on a task an agent files | own session only | `extensions/tasks/cli/mod.rs:1162-1164` |
 | M1 | 16 `hgs team` verbs, for every CLI caller | first word, `person_gesture_required` | `src/teams/cli.rs:34-55`; `src/desktop/teams/person_actions.rs:13-18` |
 | M2 | other team mutations by a CLI Person | caller is Person | `src/teams/cli.rs:61-62` |
 | M3 | a Person write without a window permit | writer gate | `src/teams/ops/apply.rs:119-120` |
@@ -67,7 +67,7 @@ P = product check, I = written rule only.
 | F2 | one child's `question-routing` switch | `agent_refusal()` | `src/state/question_routing.rs:147-158` |
 | F3 | `mobile-peer` forwarding (kept) | `agent_caller()` | `src/mobile_peers.rs:1436`, `:1461` |
 | D | window-only controls: automatic approvals, question-route switch and latch, maintenance policy, Terminate+Remove other-program stop, keyless input release, notification control, ownership, cache maintenance | native frontend permit | `client/core/src/desktop/ui_requests.rs:24-138`; `src/desktop/ui_authority.rs:710-739` |
-| I1 | "Only person accepts Done" (contradicted `src/tasks.rs:82`) | none for ordinary tasks (`crates/replica/src/task.rs:1102-1126`) | `src/agent_guide/tasks.md:28` |
+| I1 | "Only person accepts Done" (contradicted `extensions/tasks/cli/mod.rs:82`) | none for ordinary tasks (`crates/replica/src/task.rs:1102-1126`) | `extensions/tasks/cli/guide.md:28` |
 | I2 | "Agents cannot cancel dispatched tasks" | only T7 | `tasks.md:33` |
 | I3 | stop, kill, archive and `--with-children` need the owner's permission | none | `index.md:29-30`; `stop.md:3-4`, `:20` |
 | I4 | folder trust needs the owner; only the person trusts hooks | none for `hgs answer` (`src/state/questions.rs:971-1020`) | `launch.md:18`; `docs/reference.md:836-837` |

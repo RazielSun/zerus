@@ -1,9 +1,14 @@
-import { agentTeams } from "./agentTeams";
-import { boardWorkspace } from "./boardWorkspace";
+import { sharedWorkspaces } from "./workspaceShared";
+import { taskWorkspace } from "./taskWorkspace";
 import { featureSupported } from "./registry";
 
 // Sessions can open independently of the shell. Load only workspaces that
 // contribute session tabs, keeping unrelated discovery stores out of this path.
-// The board host checks the individual package contracts at each surface.
-export const tabWorkspaces = [...[agentTeams].filter(item => featureSupported(item.id)), boardWorkspace];
+export const sessionOnlyWorkspaces = [taskWorkspace].filter(item => featureSupported(item.id));
+const tabWorkspaces = [...sessionOnlyWorkspaces, ...sharedWorkspaces];
 export const workspaceTabs = tabWorkspaces.flatMap(item => [...item.tabs]);
+export const workspaceInspectorTabs = tabWorkspaces.flatMap(item => "inspector" in item ? [item.inspector] : []);
+
+export function mountSessionWorkspaces() {
+  for (const item of tabWorkspaces) if ("mountSession" in item) item.mountSession();
+}

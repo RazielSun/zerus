@@ -89,8 +89,13 @@ ssh -o BatchMode=yes "$host" "$setup"
 # and break its build. target/ is kept for incremental builds.
 # The mobile connector, the relay and crypto libraries it links, the replica crate and
 # the desktop crates hgs takes by path are named file by file, so no Linux target/ of
-# theirs travels either.
+# theirs travels either. The CLI also links two module trees directly and
+# embeds four examples outside the Cargo graph.
 sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_state.py tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore
+  extensions/tasks/cli extensions/agent-teams/tasks
+  extensions/tasks/board/Cargo.toml extensions/tasks/board/src
+  examples/extensions/team-plan.json examples/extensions/wasm-catalog.json
+  crates/extension-contract/examples/studio.json crates/extension-contract/examples/workflow.json
   services/mobile/connector/Cargo.toml services/mobile/connector/Cargo.lock services/mobile/connector/.cargo
   services/mobile/connector/src services/mobile/relay/Cargo.toml services/mobile/relay/src
   services/mobile/crypto/Cargo.toml services/mobile/crypto/src
@@ -99,7 +104,7 @@ sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_st
   crates/mobile-task-edit/Cargo.toml crates/mobile-task-edit/src
   crates/replica/Cargo.toml crates/replica/Cargo.lock crates/replica/.cargo crates/replica/src
   crates/watch-protocol/Cargo.toml crates/watch-protocol/Cargo.lock crates/watch-protocol/.cargo crates/watch-protocol/src
-  client/core/Cargo.toml client/core/src
+  client/core/Cargo.toml client/core/src client/core/tests/support/fake_hgs_launcher.rs
   crates/content-search/Cargo.toml crates/content-search/src
   crates/desktop-catalog/Cargo.toml crates/desktop-catalog/src
   crates/desktop-ledger/Cargo.toml crates/desktop-ledger/src
@@ -125,7 +130,7 @@ bash "$HOME/.local/src/hgs/.rust-build/install.sh"
 # their entry points after a working native binary exists, using atomic renames.
 # Preserve the CLI's mobile path dependencies in that checkout as well.
 cd "$HOME/.local/src/hgs/.rust-build"
-copy="Cargo.toml Cargo.lock build.rs .cargo src crates client/core/Cargo.toml client/core/src services/mobile/crypto/Cargo.toml services/mobile/crypto/src services/mobile/endpoint/Cargo.toml services/mobile/endpoint/src services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src scripts install.sh tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore"
+copy="Cargo.toml Cargo.lock build.rs .cargo src crates extensions/tasks/cli extensions/agent-teams/tasks extensions/tasks/board/Cargo.toml extensions/tasks/board/src examples/extensions/team-plan.json examples/extensions/wasm-catalog.json client/core/Cargo.toml client/core/src client/core/tests/support/fake_hgs_launcher.rs services/mobile/relay/src/voice_video.rs services/mobile/relay/src/voice_rejection.rs services/mobile/crypto/Cargo.toml services/mobile/crypto/src services/mobile/endpoint/Cargo.toml services/mobile/endpoint/src services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src scripts install.sh tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore"
 (cd .. && rm -rf $copy)
 tar cf - $copy | tar xf - -C ..
 for entry in hgs hgs_state.py; do
@@ -192,11 +197,13 @@ tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
   crates/desktop-migration/Cargo.toml crates/desktop-migration/src \
   crates/extension-contract/Cargo.toml crates/extension-contract/src \
   crates/extension-repository/Cargo.toml crates/extension-repository/src \
+  extensions/tasks/board/Cargo.toml extensions/tasks/board/src \
+  extensions/team-planner/Cargo.toml extensions/team-planner/src \
   crates/file-lock/Cargo.toml crates/file-lock/src \
   crates/team-plan/Cargo.toml crates/team-plan/src \
   services/mobile/windows-private/Cargo.toml services/mobile/windows-private/src \
   crates/freedesktop-notify/Cargo.toml crates/freedesktop-notify/src DEV_VERSION VERSION \
-  | ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/src/hgs && cd ~/.local/src/hgs && rm -rf client/src client/core/src client/media/src client/src-tauri/src client/src-tauri/capabilities crates/watch-protocol/src crates/desktop-read-policy/src crates/desktop-migration/src crates/extension-contract/src crates/extension-repository/src crates/file-lock/src crates/team-plan/src crates/freedesktop-notify/src && tar xzf -'
+  | ssh -o BatchMode=yes "$host" 'mkdir -p ~/.local/src/hgs && cd ~/.local/src/hgs && rm -rf client/src client/core/src client/media/src client/src-tauri/src client/src-tauri/capabilities crates/watch-protocol/src crates/desktop-read-policy/src crates/desktop-migration/src crates/extension-contract/src crates/extension-repository/src extensions/tasks/board/src extensions/team-planner/src crates/file-lock/src crates/team-plan/src crates/freedesktop-notify/src && tar xzf -'
 # Keep the snapshot inside the source tree replaced above, so a deleted
 # review cannot survive the next transfer. Never replace a pre-existing
 # catalog directory or a link belonging to another checkout.

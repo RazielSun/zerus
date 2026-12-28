@@ -15,6 +15,7 @@ on:
       - 'tests/test_agent_hint_controls.py'
       - 'examples/session_start_observer.rs'
       - 'src/**'
+      - 'extensions/**'
 
 permissions:
   contents: read

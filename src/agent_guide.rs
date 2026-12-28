@@ -33,7 +33,7 @@ const TOPICS: &[(&str, &str)] = &[
         "extension-delivery",
         include_str!("agent_guide/extension-delivery.md"),
     ),
-    ("tasks", include_str!("agent_guide/tasks.md")),
+    ("tasks", crate::tasks::GUIDE),
     ("team", include_str!("agent_guide/team.md")),
     ("team-lead", include_str!("agent_guide/team-lead.md")),
     ("team-choices", include_str!("agent_guide/team-choices.md")),

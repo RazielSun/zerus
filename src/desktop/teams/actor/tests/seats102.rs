@@ -7,7 +7,7 @@
 //! Every store row comes from the product's own writers: the real Create,
 //! bind and Add, the actor's real send up to a delivery crash boundary, the
 //! hosted child's own `Ledger::reserve_input` carrying its reply in the exact
-//! `Input::reply` shape (`src/tasks/team_deliver.rs:42-51`; `final_reply`
+//! `Input::reply` shape (`extensions/agent-teams/tasks/delivery/mod.rs:42-51`; `final_reply`
 //! adds `final`), the person's real ArchiveMember, Stop and Archive. Raw SQL
 //! is never used: `rows::handed_back` and the store pages are product reads.
 use super::*;

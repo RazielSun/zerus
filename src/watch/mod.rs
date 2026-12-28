@@ -19,7 +19,7 @@ mod stamps;
 mod startup;
 pub(crate) use startup::{Prefix, Startup};
 mod organization;
-mod tasks;
+use crate::tasks::watch as tasks;
 mod workspaces;
 mod writer;
 
@@ -3084,31 +3084,13 @@ impl<'a> Watch<'a> {
     // ---- Tasks -------------------------------------------------------------
 
     fn subscribe_tasks(&mut self, project: Option<&str>, window: Option<u32>) {
-        let Some(project) = project.filter(|project| {
-            !project.is_empty() && project.len() <= tasks::PROJECT_BYTES && !project.chars().any(char::is_control)
-        }) else {
-            self.out.error("bad_request", "a tasks subscription names its project ID", Some(topic::TASKS), None);
-            return;
+        let job = match self.tasks.follow(project, window, Instant::now()) {
+            Ok(job) => job,
+            Err((code, message, key)) => {
+                self.out.error(code, &message, Some(topic::TASKS), key);
+                return;
+            }
         };
-        if window.is_some_and(|rows| rows == 0 || rows as usize > protocol::TASKS_WINDOW) {
-            self.out.error(
-                "bad_request",
-                &format!("a tasks window is between 1 and {} rows of each stage", protocol::TASKS_WINDOW),
-                Some(topic::TASKS),
-                Some(project),
-            );
-            return;
-        }
-        if !self.tasks.contains(project) && self.tasks.len() >= protocol::TASKS_SUBSCRIPTIONS {
-            self.out.error(
-                "too_many_subscriptions",
-                &format!("a stream follows the tasks of at most {} projects", protocol::TASKS_SUBSCRIPTIONS),
-                Some(topic::TASKS),
-                Some(project),
-            );
-            return;
-        }
-        let job = self.tasks.subscribe(project, window, Instant::now());
         self.run_tasks([job]);
     }
 
@@ -3135,10 +3117,7 @@ impl<'a> Watch<'a> {
     fn tasks_done(&mut self, done: tasks::Done) {
         let key = done.key.clone();
         let config = self.config;
-        let store = |id: &str| {
-            let dir = crate::tasks::store_dir(config, id);
-            vec![dir.join("tasks"), dir]
-        };
+        let store = |id: &str| tasks::observed_paths(config, id);
         if let Some(error) = self.tasks.done(done, store) {
             self.out.failure("tasks_failed", &error, Some(topic::TASKS), Some(&key));
         }

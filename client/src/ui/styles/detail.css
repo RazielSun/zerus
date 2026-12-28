@@ -860,7 +860,7 @@
   .insp-tabs { padding: 0 6px 0 8px; border-bottom: 1px solid var(--z-color-divider); align-items: center; height: 34px; }
   .insp-tabs .tab { font-size: var(--fs-xs); padding: 0 7px; }
   .insp-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-  .insp-scroll.tasks { overflow: hidden; display: flex; flex-direction: column; }
+  .insp-scroll.contributed { overflow: hidden; display: flex; flex-direction: column; }
   .insp-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; font-size: calc(var(--fs-base) * .92); }
   .insp-h { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 4px 0 2px; font-size: var(--fs-md); }
   .insp-body > .hint { padding: 0 2px; margin-top: -4px; }

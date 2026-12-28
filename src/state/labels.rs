@@ -799,7 +799,7 @@ mod tests {
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut found = Vec::new();
-        let mut stack = vec![root.join("src")];
+        let mut stack = crate::CLI_SOURCES.map(|dir| root.join(dir)).to_vec();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -865,9 +865,9 @@ mod tests {
                 "generic bounded traversal; bindings is one retained name_routes point read, while callers select their explicit ID namespaces",
             ),
         ];
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut missing = Vec::new();
-        let mut stack = vec![source.clone()];
+        let mut stack = crate::CLI_SOURCES.map(|dir| source.join(dir)).to_vec();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -876,7 +876,7 @@ mod tests {
                     continue;
                 }
                 let relative = path
-                    .strip_prefix(source.parent().unwrap())
+                    .strip_prefix(source)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");

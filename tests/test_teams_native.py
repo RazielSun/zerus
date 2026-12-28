@@ -327,7 +327,7 @@ class TeamsContract(ClassFixture):
 
     def pinned_form(self, prompt):
         """Which acknowledgement form a delivered prompt pins: report-attempt exactly once
-        and begin-attempt at most once (src/tasks/controls.rs pin_dispatch); anything else
+        and begin-attempt at most once (extensions/tasks/cli/controls.rs pin_dispatch); anything else
         fails."""
         reports = re.findall(fixture.PINNED.format(verb='report-attempt'), prompt)
         begins = re.findall(fixture.PINNED.format(verb='begin-attempt'), prompt)

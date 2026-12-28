@@ -1,3 +1,4 @@
+import { AGENT_TEAMS_ID } from "./registry";
 import { tr } from "../i18n";
 import { notify } from "../store/actions";
 import { sendToTeam, writingTask } from "../store/taskBoard";
@@ -9,6 +10,7 @@ import { agentTeamsAvailable, taskDestinations } from "./agentTeamAccess";
 // Loaded by the task panel, separate from workspace discovery. The native
 // task writer still owns the fresh task check and any routing decision.
 export const agentTeamTasks = {
+  id: AGENT_TEAMS_ID,
   menu(project: string, task: Task) {
     if (task.stage !== "todo" && task.stage !== "backlog") return [];
     return taskDestinations(project).map(team => ({
@@ -27,6 +29,11 @@ export const agentTeamTasks = {
     if (!agentTeamsAvailable()) return;
     const team = teamTaskAt(element, project);
     if (!team || !["running", "paused"].includes(team.status)) return;
-    return (task: Task) => void sendToTeam(project, task, team.id, team.name);
+    return (task: Task) => {
+      const current = agentTeamsAvailable() && teamTaskAt(element, project);
+      if (current && current.id === team.id && ["running", "paused"].includes(current.status)) {
+        void sendToTeam(project, task, current.id, current.name);
+      }
+    };
   },
-};
+} as const;

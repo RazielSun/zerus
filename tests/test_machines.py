@@ -284,6 +284,14 @@ target.mkdir(parents=True)
 
     def test_setup_native_install_uploads_only_cli_and_preserves_remote_config(self):
         source, remote, env = self.prepare_setup()
+        linked = (
+            'extensions/tasks/cli/guide.md',
+            'extensions/tasks/cli/controls/wire/canonical.rs',
+            'extensions/agent-teams/tasks/delivery/planned.rs',
+        )
+        for path in (*linked, 'extensions/team-planner/src/lib.rs'):
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text('fixture')
         (remote / '.config/hgs').mkdir(parents=True)
         existing = remote / '.config/hgs/config'
         existing.write_text('HGS_SELF="keep-name"\nHGS_PEERS="keep-peer"\n')
@@ -303,6 +311,9 @@ target.mkdir(parents=True)
         self.assertIn('src/main.rs', names)
         self.assertIn('crates/fixture/Cargo.toml', names)
         self.assertIn('client/core/src/lib.rs', names)
+        for path in linked:
+            self.assertIn(path, names)
+        self.assertNotIn('extensions/team-planner/src/lib.rs', names)
         self.assertNotIn('client/core/target/private.secret', names)
         self.assertIn('build.rs', names)
         self.assertIn('scripts/install-macos-session-service.py', names)

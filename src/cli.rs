@@ -45,7 +45,7 @@ impl From<std::io::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
+pub(crate) const USAGE: &str = concat!(r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [-n tag] [-d] [--rc] [--dry-run] [-- args...]
        hgs extension --help             create, sign, publish and install extension packages
        hgs mobile-peers --json        guarded direct-peer discovery (mobile-peer ABI 1)
        Mobile peer catalog ABI: mobile-peer-catalog-v1
@@ -311,18 +311,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] resume <session> --fresh [-d] [--expected-run-id ID]   same settings, new conversation
        hgs notify [--bell] <session> [text]   event for the tray (no tray = no-op)
        hgs project ls [--json] | add <name> <dir> | set <name> <dir> | rm <name>
-       hgs task list|get|add|edit|move|stage|target|start|send|handoff|cancel|report|comment|settings …   project tasks (JSON; agents read one line)
-       hgs task list --project P --stage S --limit N [--after|--before CURSOR] [--if-revision R]   one indexed page
-       hgs task attachment REF --file N [--entry ID]   one task file's bytes, for metadata-only history pages
-       hgs task exchange|digests --json                 the phone's task exchange (mobile)
-       hgs task report-attempt REF --attempt UUID [--progress|--ready|--blocked] [--considered REV]   pinned execution report (report-attempt-v1)
-       hgs task begin-attempt REF --attempt UUID [--json]   inactive task-scoped acknowledgement
-       hgs task control plan|execute|status --json   inactive task controls (JSON stdin)
-       hgs task mobile-send|mobile-cancel|mobile-done --json   the phone's task actions (mobile)
-       Mobile task identity ABI: task-session-identity-v2
-       Mobile task media ABI: task-media-upload-v1
-       Mobile task edit ABI: task-admitted-edit-v1
-       hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
+"#, crate::tasks::help!(), r#"       hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
        hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
        hgs preview qwen|hermes on|off|status [--json]   per-computer agent preview switches
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
@@ -357,7 +346,7 @@ terminate/archive --with-children then end the session's live child sessions, ea
 pause/resume --all covers tracked terminal agents; OpenCode uses exact per-session controls.
 resume --all excludes Archive. kill --archive forgets only that archived entry.
 rename changes the session label while preserving its agent/project, process and conversation.
-"#;
+"#);
 
 /// Fails where this computer runs no local sessions (a Windows computer whose local
 /// sessions are not enabled). Forwarded `@host` commands never reach it.
@@ -708,7 +697,7 @@ fn help_text() -> Cow<'static, str> {
     } else {
         usage
     };
-    match crate::tasks::controls::help_marker() {
+    match crate::tasks::help_marker() {
         Some(marker) => format!("{usage}\n{marker}\n").into(),
         None => usage,
     }
@@ -1620,7 +1609,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "swarm" => crate::swarm::dispatch(&config, args, dry),
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
-        "task" => crate::tasks::dispatch(&config, args, dry),
+        crate::tasks::COMMAND => crate::tasks::dispatch(&config, args, dry),
         team_extension::COMMAND
             if (guarded || explicit_client) && team_extension::mutation(args) =>
         {
@@ -2518,7 +2507,7 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
         // Apply the same refusal as a local person action before any SSH,
         // including when a marked ancestor's child clears its own markers.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        crate::tasks::person::check()?;
+        crate::caller::ancestry::check()?;
         return Ok(());
     }
     Err(Error::new(
@@ -6082,7 +6071,7 @@ mod tests {
         // ssh. Branch on the actual refusal once, so the test is
         // deterministic in a clean tree and in an agent's process tree.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let below_agent = crate::tasks::person::check().is_err();
+        let below_agent = crate::caller::ancestry::check().is_err();
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let below_agent = false;
         for command in PERSON_ONLY_FORWARDED {

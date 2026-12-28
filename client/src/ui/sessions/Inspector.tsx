@@ -1,4 +1,4 @@
-import { For, Show, Switch, Match, Suspense, lazy, createEffect, createMemo, createResource, createSignal, onCleanup, on, type JSX } from "solid-js";
+import { For, Show, Switch, Match, createEffect, createMemo, createResource, createSignal, onCleanup, on, type JSX } from "solid-js";
 import { Icon } from "../lib/icons";
 import { selected, setSubagentOpen, setDetailTab, setSelectedKey, subagentOpen, setMenu, now } from "../../store/ui";
 import { inspectorOpen, inspectorTab, inspectorWidth, setInspectorOpen, setInspectorTab, setInspectorWidth, panelGeometry, inspectorHint, INSPECTOR_TABS, type InspectorTab } from "../../store/inspector";
@@ -10,10 +10,9 @@ import { openWorktreeReview, worktreeReviewDialog } from "../../store/worktreeCl
 import { catalog, computerFresh, computerOffline, orderedRows, sessionRowId } from "../../store/catalog";
 import { groupOf, grouping, INBOX } from "../../store/organization";
 import { detailsFromInspection, sessionIdentity, snapshotOf, terminal as hasTerminal } from "./actions-ui";
-import { tasks } from "../../store/tasks";
-import { taskProject } from "../../store/taskContext";
-import "../styles/tasks.css";
-import { object, text } from "../screens/tasks-ui";
+import { workspaceInspectorTabs } from "../../extensions/workspaceTabs";
+import { LazyBoundary } from "../lazy-boundary";
+import { object, string as text } from "../lib/json";
 import { homeShort, sessionAccount, sessionGoal, sessionPlan, usageRows } from "./inspector-data";
 import { advisorAvailability, advisorFieldOf, advisorOverdue, advisorStateLabel, type AdvisorField } from "./advisor-view";
 import { AdvisorPicker, usageLabel } from "./AdvisorPicker";
@@ -49,15 +48,9 @@ import { useNow } from "../../store/latest";
 import { activity } from "../../store/session";
 import { terminal } from "../../store/terminal";
 
-// Keep the always-visible badge eager; load the board only when its tab opens.
-const TasksPanel = lazy(() => import("../screens/Tasks").then((module) => ({ default: module.TasksPanel })));
-function TaskTabBadge() {
-  // Each stage's total: a windowed list loads only some of its rows.
-  const count = (stage: "review" | "todo") => tasks.project() === taskProject()?.id ? tasks.total(stage) : 0;
-  return <Show when={taskProject() && tasks.loaded()}><span class="tk-tabbadge"><Show when={count("review")}>{(n) => <span class="tk-tb review">{n()}</span>}</Show><Show when={count("todo")}>{(n) => <span class="tk-tb todo">{n()}</span>}</Show></span></Show>;
-}
-
-const LABEL: Record<InspectorTab, string> = { plan: trNoop("Plan & agents"), details: trNoop("Details"), worktrees: trNoop("Worktrees"), tasks: trNoop("Tasks") };
+const labels: Partial<Record<InspectorTab, string>> = { plan: trNoop("Plan & agents"), details: trNoop("Details"), worktrees: trNoop("Worktrees") };
+const contributedTab = (tab: InspectorTab) => workspaceInspectorTabs.find(item => item.id === tab);
+const tabLabel = (tab: InspectorTab) => tr(labels[tab] ?? contributedTab(tab)?.label ?? tab);
 const raw = () => selected() ? followedFor(selected()!.key).value : undefined;
 const SHELLS = new Set(["sh", "shell", "bash", "zsh", "pwsh"]);
 /** Computers whose account catalog the Inspector already asked for in this run. */
@@ -579,6 +572,16 @@ export function Inspector(props: { available: number }) {
     else if (previous) restoreFocus();
   }));
   const close = () => setInspectorOpen(false);
+  const contributed = () => contributedTab(inspectorTab());
+  function navigate(event: KeyboardEvent, tab: InspectorTab) {
+    const index = INSPECTOR_TABS.indexOf(tab), size = INSPECTOR_TABS.length;
+    const next = event.key === "ArrowRight" ? (index + 1) % size : event.key === "ArrowLeft" ? (index + size - 1) % size
+      : event.key === "Home" ? 0 : event.key === "End" ? size - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    setInspectorTab(INSPECTOR_TABS[next]);
+    panel.querySelectorAll<HTMLButtonElement>(".insp-tabs .tab")[next]?.focus();
+  }
   createEffect(() => {
     if (!geometry().floating || !inspectorOpen()) return;
     const escape = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector("dialog[open], [data-shortcut-context='none']")) { e.preventDefault(); close(); } };
@@ -593,7 +596,21 @@ export function Inspector(props: { available: number }) {
   };
   return <Show when={inspectorOpen()}><aside ref={panel} class="inspector" classList={{ floating: geometry().floating }} style={{ width: `${geometry().width}px` }} aria-label={tr("Side panel")}>
     <div class="insp-resize" tabindex="0" role="separator" aria-orientation="vertical" aria-label={tr("Side panel width")} aria-valuemin={240} aria-valuemax={900} aria-valuenow={inspectorWidth()} onPointerDown={resize} onDblClick={() => setInspectorWidth(400)} onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight", "Home"].includes(e.key)) { e.preventDefault(); setInspectorWidth(e.key === "Home" ? 400 : inspectorWidth() + (e.key === "ArrowLeft" ? 20 : -20)); } }}><i /></div>
-    <div class="insp-tabs tabs" role="tablist" aria-label={tr("Side panel tabs")}><For each={INSPECTOR_TABS}>{(tab) => <button class="tab" role="tab" classList={{ on: inspectorTab() === tab }} title={tr(LABEL[tab])} aria-selected={inspectorTab() === tab} tabindex={inspectorTab() === tab ? 0 : -1} onClick={() => setInspectorTab(tab)} onKeyDown={(e) => { const i = INSPECTOR_TABS.indexOf(tab), next = e.key === "ArrowRight" ? (i + 1) % 4 : e.key === "ArrowLeft" ? (i + 3) % 4 : e.key === "Home" ? 0 : e.key === "End" ? 3 : -1; if (next >= 0) { e.preventDefault(); setInspectorTab(INSPECTOR_TABS[next]); panel.querySelectorAll<HTMLButtonElement>(".insp-tabs .tab")[next]?.focus(); } }}><span class="tab-label">{tr(LABEL[tab])}</span>{tab === "tasks" ? <TaskTabBadge /> : null}</button>}</For><span class="grow" /><button class="icon-btn small" aria-label={tr("Collapse side panel")} data-tip={inspectorHint(tr("Collapse side panel"))} data-tip-pos="left" onClick={close}><Icon name="panel-right-close" size={14} /></button></div>
-    <div class="insp-scroll" classList={{ tasks: inspectorTab() === "tasks" }}><Switch><Match when={inspectorTab() === "plan"}><PlanAgents /></Match><Match when={inspectorTab() === "details" && selected()}><Details /></Match><Match when={inspectorTab() === "worktrees"}><Worktrees /></Match><Match when={inspectorTab() === "tasks"}><Suspense><TasksPanel /></Suspense></Match></Switch></div>
+    <div class="insp-tabs tabs" role="tablist" aria-label={tr("Side panel tabs")}>
+      <For each={INSPECTOR_TABS}>{tab => <button class="tab" role="tab"
+        classList={{ on: inspectorTab() === tab }} title={tabLabel(tab)} aria-selected={inspectorTab() === tab}
+        tabindex={inspectorTab() === tab ? 0 : -1} onClick={() => setInspectorTab(tab)} onKeyDown={event => navigate(event, tab)}>
+        <span class="tab-label">{tabLabel(tab)}</span>
+        <Show keyed when={contributedTab(tab)}>{item => <item.badge />}</Show>
+      </button>}</For>
+      <span class="grow" /><button class="icon-btn small" aria-label={tr("Collapse side panel")} data-tip={inspectorHint(tr("Collapse side panel"))} data-tip-pos="left" onClick={close}><Icon name="panel-right-close" size={14} /></button></div>
+    <div class="insp-scroll" classList={{ contributed: !!contributed() }}>
+      <Switch>
+        <Match when={inspectorTab() === "plan"}><PlanAgents /></Match>
+        <Match when={inspectorTab() === "details" && selected()}><Details /></Match>
+        <Match when={inspectorTab() === "worktrees"}><Worktrees /></Match>
+        <Match keyed when={contributed()}>{item => <LazyBoundary><item.screen /></LazyBoundary>}</Match>
+      </Switch>
+    </div>
   </aside></Show>;
 }

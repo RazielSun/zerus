@@ -7,7 +7,7 @@ import { Icon } from "../lib/icons";
 import { available, openSettings, section, setSection, settingsDestination, takeRequestedReview, type SectionId } from "./settings/sections";
 import { settingsIndex, type SettingsResult } from "./settings/search";
 import { tr } from "../../i18n";
-import { workspaceSettingsOpened } from "../../extensions/workspace";
+import { workspaceSettingsOpened } from "../../extensions/workspacePages";
 import { extensionsReady } from "../../extensions/registry";
 
 const useSettingsView = viewSlot(() => ({

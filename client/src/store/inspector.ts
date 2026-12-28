@@ -1,9 +1,10 @@
 import { createMemo } from "solid-js";
+import { inspectorRoutes } from "../extensions/registry";
 import { skin } from "../skin/runtime";
 import { chord } from "./shortcuts";
 import { settings, setSetting } from "./settings";
 
-export const INSPECTOR_TABS = ["plan", "details", "worktrees", "tasks"] as const;
+export const INSPECTOR_TABS = ["plan", "details", "worktrees", ...inspectorRoutes] as const;
 export type InspectorTab = typeof INSPECTOR_TABS[number];
 export const INSPECTOR_WIDTH = { initial: 400, min: 240, max: 900 };
 export { panelGeometry, closedCards } from "./inspector-layout";

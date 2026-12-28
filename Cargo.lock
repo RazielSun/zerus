@@ -3943,6 +3943,7 @@ dependencies = [
  "zerus-desktop-migration",
  "zerus-desktop-read-policy",
  "zerus-file-lock",
+ "zerus-tasks-board",
  "zerus-team-plan",
  "zerus-watch-protocol",
  "zerus-windows-private",
@@ -4096,6 +4097,15 @@ dependencies = [
  "sha2 0.10.9",
  "uuid",
  "zerus-file-lock",
+]
+
+[[package]]
+name = "zerus-tasks-board"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

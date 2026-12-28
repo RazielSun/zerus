@@ -32,9 +32,7 @@ fn page_call(
     limit: usize,
     before: Option<&str>,
 ) -> Result<TaskCall, String> {
-    if project.is_empty()
-        || project.len() > 128
-        || project.chars().any(char::is_control)
+    if !crate::tasks::valid_project(project)
         || !canonical_uuid(task)
         || before.is_some_and(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
     {
@@ -434,7 +432,7 @@ pub fn present(
             ]
             .contains(&key.as_str())
         });
-        crate::task_quick_review::present_history(object);
+        crate::task_view::quick_review::present_history(object);
         let id = entry["id"].as_str().map(str::to_owned);
         entry["attachments"] = files(&entry["attachments"], id.as_deref())?;
         if let Some(delivery) = entry["delivery"].as_object_mut() {

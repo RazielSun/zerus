@@ -33,18 +33,29 @@ impl Snapshot {
         for file in ["Cargo.lock", "install.sh", "hgs_state.py"] {
             snapshot.file(Path::new(file), MAX_FILE)?;
         }
-        // The CLI includes these pure shared modules by #[path], outside the
-        // Cargo package graph. Older source checkouts may not have them.
+        // These #[path] modules and include_str! inputs live outside the
+        // Cargo source trees. Older source checkouts may not have them.
         for file in [
             "services/mobile/relay/src/voice_video.rs",
             "services/mobile/relay/src/voice_rejection.rs",
+            "crates/extension-contract/examples/studio.json",
+            "crates/extension-contract/examples/workflow.json",
+            "examples/extensions/team-plan.json",
+            "examples/extensions/wasm-catalog.json",
         ] {
-            match fs::symlink_metadata(snapshot.root.join(file)) {
-                Ok(_) => {
-                    snapshot.file(Path::new(file), MAX_FILE)?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+            if snapshot.optional_source(file)? {
+                snapshot.file(Path::new(file), MAX_FILE)?;
+            }
+        }
+        // src is already a Cargo source tree. Only linked Rust modules and
+        // the embedded guide travel from the other CLI roots. Never take
+        // an entire extensions directory or discover providers at runtime.
+        for root in &crate::CLI_SOURCES[1..] {
+            if snapshot.optional_source(root)? {
+                snapshot.filtered_tree(Path::new(root), 0, |file| {
+                    file.extension().is_some_and(|ext| ext == "rs")
+                        || file == Path::new("extensions/tasks/cli/guide.md")
+                })?;
             }
         }
         snapshot.tree(Path::new("scripts"), 0)?;
@@ -143,7 +154,25 @@ impl Snapshot {
         }
         Ok(path)
     }
+    fn optional_source(&self, relative: &str) -> Result<bool> {
+        let path = self.root.join(relative);
+        match fs::symlink_metadata(&path) {
+            // A linked ancestor must not redirect an allowlisted subtree.
+            Ok(_) if fs::canonicalize(&path)? == path => Ok(true),
+            Ok(_) => Err(Error::new(1, FAILED)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
     fn tree(&mut self, relative: &Path, depth: usize) -> Result<()> {
+        self.filtered_tree(relative, depth, |_| true)
+    }
+    fn filtered_tree(
+        &mut self,
+        relative: &Path,
+        depth: usize,
+        include: fn(&Path) -> bool,
+    ) -> Result<()> {
         self.check()?;
         let path = self.source(relative)?;
         if depth > MAX_DEPTH || !fs::symlink_metadata(&path)?.is_dir() {
@@ -161,9 +190,11 @@ impl Snapshot {
             let child = relative.join(name);
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                self.tree(&child, depth + 1)?;
+                self.filtered_tree(&child, depth + 1, include)?;
             } else if kind.is_file() {
-                self.file(&child, MAX_FILE)?;
+                if include(&child) {
+                    self.file(&child, MAX_FILE)?;
+                }
             } else {
                 return Err(Error::new(1, FAILED));
             }
@@ -306,6 +337,63 @@ mod tests {
         ] {
             assert!(!snapshot.path().join(path).exists(), "{path}");
         }
+    }
+    #[test]
+    fn includes_only_linked_extension_sources_and_compiled_examples() {
+        let root = fixture();
+        let included = [
+            "extensions/tasks/cli/mod.rs",
+            "extensions/tasks/cli/guide.md",
+            "extensions/tasks/cli/controls/wire/canonical.rs",
+            "extensions/agent-teams/tasks/delivery/planned.rs",
+            "extensions/agent-teams/tasks/policy/mod.rs",
+            "crates/extension-contract/examples/studio.json",
+            "crates/extension-contract/examples/workflow.json",
+            "examples/extensions/team-plan.json",
+            "examples/extensions/wasm-catalog.json",
+        ];
+        let skipped = [
+            "extensions/tasks/cli/local.secret",
+            "extensions/tasks/cli/target/generated.rs",
+            "extensions/agent-teams/tasks/.private/notes.rs",
+            "extensions/agent-teams/tasks/policy/guide.md",
+            "extensions/team-planner/src/lib.rs",
+            "extensions/other/cli/mod.rs",
+            "examples/extensions/private.json",
+        ];
+        for path in included.into_iter().chain(skipped) {
+            let file = root.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, path).unwrap();
+        }
+        let snapshot = Snapshot::new(root.path()).unwrap();
+        for path in included {
+            assert_eq!(
+                fs::read_to_string(snapshot.path().join(path)).unwrap(),
+                path
+            );
+        }
+        for path in skipped {
+            assert!(!snapshot.path().join(path).exists(), "{path}");
+        }
+    }
+    #[test]
+    fn linked_extension_modules_use_the_same_source_limits() {
+        let root = fixture();
+        let parent = root.path().join("extensions/tasks/cli/index");
+        fs::create_dir_all(&parent).unwrap();
+        let file = fs::File::create(parent.join("oversized.rs")).unwrap();
+        file.set_len(MAX_FILE as u64 + 1).unwrap();
+        assert!(Snapshot::new(root.path()).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn refuses_redirected_extension_roots_inside_the_checkout() {
+        let root = fixture();
+        fs::create_dir_all(root.path().join("private/cli")).unwrap();
+        fs::create_dir(root.path().join("extensions")).unwrap();
+        std::os::unix::fs::symlink("../private", root.path().join("extensions/tasks")).unwrap();
+        assert!(Snapshot::new(root.path()).is_err());
     }
     #[test]
     fn snapshot_does_not_follow_later_source_changes() {

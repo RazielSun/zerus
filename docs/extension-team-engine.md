@@ -1,5 +1,7 @@
 # Build and operate a team planner
 
+This planner is a compatibility feature. New independent schedulers should follow the [extension host design](extension-host-design.md). The existing formats remain readable.
+
 Use an installed package to run a protected project plan. The package chooses
 the stages, role at each stage, routing after review, assignment order and
 workspace views. Zerus owns storage, board credentials, validation and

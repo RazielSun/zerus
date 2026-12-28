@@ -2095,6 +2095,22 @@ it("shows a new-name error in Rename and keeps valid inner spaces", async () => 
   expect(submit.disabled).toBe(false);
 });
 
+it("cycles between built-in and contributed side-panel tabs and loads Tasks only when selected", async () => {
+  await open(fixtureRow());
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>(".insp-tabs [role=tab]")];
+  expect(tabs.map(tab => tab.title)).toEqual(["Plan & agents", "Details", "Worktrees", "Tasks"]);
+  expect(host.querySelector(".tk-panel")).toBeNull();
+  tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  await vi.dynamicImportSettled();
+  expect(document.activeElement).toBe(tabs.at(-1));
+  expect(inspectorTab()).toBe("tasks");
+  expect(host.querySelector(".insp-scroll.contributed .tk-panel")).not.toBeNull();
+  tabs.at(-1)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  expect(document.activeElement).toBe(tabs[0]);
+  expect(inspectorTab()).toBe("plan");
+  expect(host.querySelector(".tk-panel")).toBeNull();
+});
+
 const routes = (["activity", "processes", "terminal"] as const).flatMap((tab) =>
   (["plan", "details", "worktrees", "tasks"] as const).map((side) => ({ tab, side })));
 it.each(routes)("retires the complete $tab / $side frame together when the catalog row disappears", async ({ tab, side }) => {

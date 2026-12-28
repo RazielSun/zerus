@@ -1,45 +1,9 @@
 //! Ordinary board mutations. Read the exact task (and reorder anchor) again
 //! before one explicit write; a failed or unknown result is never retried.
-use crate::{
-    task_details,
-    tasks_write::{Stage, TaskCall},
-};
-use serde::Deserialize;
+pub use crate::task_view::mutation::Action;
+use crate::task_view::mutation::{self, Write};
+use crate::{task_details, tasks_write::TaskCall};
 use serde_json::{Map, Value};
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Action {
-    ToBacklog,
-    ToTodo,
-    BackToTodo,
-    Accept,
-    Top,
-    Reorder {
-        anchor: String,
-        before: bool,
-    },
-    /// Sends the task into a team's queue (`task target REF team TEAM`).
-    SendToTeam {
-        team: String,
-    },
-}
-
-const CHANGED: &str = "The task changed. Nothing was changed. Refresh the task.";
-
-/// The team's reason a queue refused the task, in its own words.
-fn team_reason(error: &Value) -> String {
-    if let Some(text) = error.as_str() {
-        return text.to_owned();
-    }
-    error
-        .get("message")
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("The team refused the task.")
-        .to_owned()
-}
-const UNCONFIRMED: &str = "Task change unconfirmed. Refresh the task before changing it again.";
 
 pub fn apply(
     project: &str,
@@ -49,85 +13,27 @@ pub fn apply(
     mut run: impl FnMut(&TaskCall) -> Result<Map<String, Value>, String>,
 ) -> Result<(), String> {
     let read = task_details::document_call(project, task)?;
-    if !matches!(
-        expected_stage,
-        "todo" | "backlog" | "active" | "review" | "done"
-    ) {
-        return Err(CHANGED.into());
-    }
-    let reply = run(&read)?;
-    let detail = task_details::checked(&reply, project, task)?;
-    if detail["stage"].as_str() != Some(expected_stage) || detail["writable"] == false {
-        return Err(CHANGED.into());
-    }
-    if matches!(action, Action::Accept) && crate::task_quick_review::uses_report_review(&detail) {
-        return Err(CHANGED.into());
-    }
-    if matches!(action, Action::BackToTodo)
-        && (crate::task_quick_review::team_routed(&detail)
-            || detail["quick_review_status"] == "unresolved")
-    {
-        return Err(CHANGED.into());
-    }
-    if let Action::SendToTeam { team } = action {
-        // A card in Backlog or To do goes into the team's queue; the reply is
-        // the queue's own, and a refusal is the team's reason in its words.
-        if !matches!(expected_stage, "todo" | "backlog") || team.is_empty() {
-            return Err(CHANGED.into());
+    mutation::check_stage(expected_stage)?;
+    let detail = task_details::checked(&run(&read)?, project, task)?;
+    let write = action.resolve(&detail, expected_stage)?;
+    let call = match write {
+        Write::Stage(stage) => TaskCall::stage(project, task, stage),
+        Write::Top => TaskCall::move_top(project, task),
+        Write::SendToTeam { team } => TaskCall::target_team(project, task, team),
+        Write::Reorder { anchor, before } => {
+            let read = task_details::document_call(project, anchor)?;
+            let detail = task_details::checked(&run(&read)?, project, anchor)?;
+            mutation::check_writable(&detail, expected_stage)?;
+            TaskCall::move_next_to(project, task, anchor, before)
         }
-        let receipt = run(&TaskCall::target_team(project, task, team))?;
-        if receipt.get("task_exists").and_then(Value::as_bool) != Some(true) {
-            return Err(UNCONFIRMED.into());
-        }
-        let queue = receipt.get("team").ok_or(UNCONFIRMED)?;
-        if queue["id"].as_str() != Some(team.as_str()) {
-            return Err(UNCONFIRMED.into());
-        }
-        if let Some(error) = queue.get("error").filter(|error| !error.is_null()) {
-            return Err(team_reason(error));
-        }
-        return Ok(());
-    }
-    let (call, result_stage) = match (action, expected_stage) {
-        (Action::ToBacklog, "todo") => (TaskCall::stage(project, task, Stage::Backlog), "backlog"),
-        (Action::ToTodo, "backlog") | (Action::BackToTodo, "review" | "done") => {
-            (TaskCall::stage(project, task, Stage::Todo), "todo")
-        }
-        (Action::Accept, "review") => (TaskCall::stage(project, task, Stage::Done), "done"),
-        (Action::Top, "todo") => (TaskCall::move_top(project, task), expected_stage),
-        (Action::Reorder { anchor, before }, _) => {
-            if anchor == task {
-                return Err(CHANGED.into());
-            }
-            let anchor_call = task_details::document_call(project, anchor)?;
-            let anchor_reply = run(&anchor_call)?;
-            let anchor_detail = task_details::checked(&anchor_reply, project, anchor)?;
-            if anchor_detail["stage"].as_str() != Some(expected_stage)
-                || anchor_detail["writable"] == false
-            {
-                return Err(CHANGED.into());
-            }
-            (
-                TaskCall::move_next_to(project, task, anchor, *before),
-                expected_stage,
-            )
-        }
-        _ => return Err(CHANGED.into()),
     };
-    let receipt = run(&call)?;
-    let returned = receipt.get("task").ok_or(UNCONFIRMED)?;
-    if returned["uuid"].as_str() != Some(task)
-        || returned["project"].as_str() != Some(project)
-        || returned["stage"].as_str() != Some(result_stage)
-    {
-        return Err(UNCONFIRMED.into());
-    }
-    Ok(())
+    write.check_receipt(project, task, expected_stage, &run(&call)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks_write::Stage;
     use serde_json::json;
     const TASK: &str = "11111111-1111-4111-8111-111111111111";
     const ANCHOR: &str = "22222222-2222-4222-8222-222222222222";

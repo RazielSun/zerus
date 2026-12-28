@@ -260,6 +260,22 @@ fi
         script = (REPO / 'mac-install.sh').read_text()
         copy_line = next(line for line in script.splitlines() if line.startswith('copy="'))
         retained = shlex.split(copy_line.removeprefix('copy='))[0].split()
+        for tree in (cli_tar, retained):
+            for path in (
+                'extensions/tasks/cli', 'extensions/agent-teams/tasks',
+                'examples/extensions/team-plan.json', 'examples/extensions/wasm-catalog.json',
+                'client/core/tests/support/fake_hgs_launcher.rs',
+                'crates/extension-contract/examples/studio.json',
+                'crates/extension-contract/examples/workflow.json',
+                'services/mobile/relay/src/voice_video.rs',
+                'services/mobile/relay/src/voice_rejection.rs',
+            ):
+                self.assertTrue(any(Path(entry) == Path(path) or Path(entry) in Path(path).parents
+                                    for entry in tree), (path, tree))
+            self.assertFalse(any(name.startswith('extensions/team-planner') for name in tree))
+        for tree in (cli_tar, retained, tray_tar):
+            self.assertNotIn('extensions', tree)
+            self.assertNotIn('extensions/tasks', tree)
         for crate in cli:
             for suffix in ('Cargo.toml', 'src'):
                 required = crate / suffix
@@ -319,14 +335,30 @@ fi
         (checkout / target / 'retired/releases/1.0.0').mkdir(parents=True)
         catalog.symlink_to(target)
         (catalog / 'retired/releases/1.0.0/review.json').write_text('old review')
-        for stale in ('src/platform.rs', 'target/release/keep'):
+        for stale in ('src/platform.rs', 'target/release/keep', 'extensions/tasks/cli/removed.rs',
+                      'extensions/agent-teams/tasks/removed.rs'):
             (build / stale).parent.mkdir(parents=True, exist_ok=True)
             (build / stale).write_text('previous')
+        for path in ('extensions/team-planner/src/removed.rs', 'extensions/tasks/board/src/removed.rs',
+                     'extensions/team-planner/target/keep', 'extensions/unrelated/keep'):
+            (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+            (checkout / path).write_text('previous')
         result = self.run_install('fixture-mac')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((build / 'src/platform.rs').exists())
         self.assertTrue((build / 'src/platform/mod.rs').is_file())
         self.assertEqual((build / 'target/release/keep').read_text(), 'previous')
+        for path in ('extensions/tasks/cli/guide.md', 'extensions/tasks/cli/controls/wire/canonical.rs',
+                     'extensions/agent-teams/tasks/delivery/planned.rs', 'extensions/tasks/board/src/lib.rs'):
+            self.assertEqual((build / path).read_bytes(), (REPO / path).read_bytes())
+        self.assertFalse((build / 'extensions/tasks/cli/removed.rs').exists())
+        self.assertFalse((build / 'extensions/agent-teams/tasks/removed.rs').exists())
+        for package in ('extensions/tasks/board', 'extensions/team-planner'):
+            self.assertFalse((checkout / package / 'src/removed.rs').exists())
+            self.assertEqual((checkout / package / 'src/lib.rs').read_bytes(),
+                             (REPO / package / 'src/lib.rs').read_bytes())
+        for path in ('extensions/team-planner/target/keep', 'extensions/unrelated/keep'):
+            self.assertEqual((checkout / path).read_text(), 'previous')
         # The desktop build reads its Dev base version beside tray/.
         self.assertEqual((self.home / '.local/src/hgs/DEV_VERSION').read_text(),
                          (REPO / 'DEV_VERSION').read_text())

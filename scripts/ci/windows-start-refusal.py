@@ -101,7 +101,7 @@ def main():
          '(*info).Anonymous.ReplaceIfExists = false;',
          '(*info).Anonymous.ReplaceIfExists = true;',
          'failure_after_publication_keeps_the_original_uuid_unknown_and_never_replaces'),
-        ("uncertain-as-refused", "src/tasks/dispatch.rs",
+        ("uncertain-as-refused", "extensions/tasks/cli/dispatch.rs",
          '_ => reply("uncertain", UNCERTAIN),',
          '_ => reply("refused", UNCERTAIN),',
          'unavailable_publication_never_becomes_a_definite_refusal_or_delivery'),

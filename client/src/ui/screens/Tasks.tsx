@@ -4,7 +4,6 @@ import { Dropdown } from "../lib/Dropdown";
 import { reviewOutcome } from "./TaskReviewOutcome";
 import { QUICK_QUEUES, queueLabel, type QuickQueue } from "./quick-review";
 import { createReviewQueue, REVIEW_LANES, type ReviewLane } from "../../store/reviewQueue";
-import { agentTeamTasks } from "../../extensions/agentTeamTasks";
 import { supportsTaskStart, taskStartBlocker, startTask } from "../../store/taskStart";
 import { taskSettings } from "../../store/taskSettings";
 import { TaskStartButton } from "./TaskStartButton";
@@ -18,7 +17,7 @@ import { statusOf } from "../sessions/SessionCard";
 import { selectedTask, openTask, requestTaskRename } from "../../store/taskNavigation";
 import { tasks } from "../../store/tasks";
 import { flag, setSetting } from "../../store/settings";
-import { now, selected, setMenu } from "../../store/ui";
+import { now, selected, setMenu, type MenuEntry } from "../../store/ui";
 import { RECENT_DONE, STAGE_ICON, stageIcon, STAGE_LABEL, stageLabel, TASK_PAGE, assignmentLabel, ordinaryReviewReturn, reportReviewOnly, boardRows, boardTask, projectTask, belongsTo, keepsSessionFilter, executorRef, sessionIdentity, taskPageOffset, type Stage, type Task } from "./tasks-ui";
 import { openTaskAssignment, assigningTask, canAssign, draggedTask, setDraggedTask, taskDragStart, readTaskDrag, TASK_MIME, assign, taskAssignmentAt } from "../../store/taskAssignment";
 import { POINTER_DRAG, pointerDrag } from "../lib/pointerDrag";
@@ -40,7 +39,14 @@ const REVIEW_LABELS: Record<ReviewLane, string> = {
   triage: trNoop("Coordinator triage"), team: trNoop("Team review"),
 };
 
-export function TasksPanel() {
+// This is an integration point of the Tasks extension. A workspace with a
+// different task model has no need to import it.
+interface TaskActions {
+  menu(project: string, task: Task): readonly MenuEntry[];
+  dropAt(element: Element | null, project: string): ((task: Task) => void) | undefined;
+}
+
+export function TasksPanel(props: { actions?: readonly TaskActions[] }) {
   const [stage, setStage] = createSignal<Filter>("current"), [older, setOlder] = createSignal(false), [at, setAt] = createSignal(0);
   const [reviewLane, setReviewLane] = createSignal<ReviewLane>();
   const [quickLane, setQuickLane] = createSignal<QuickQueue>();
@@ -181,8 +187,10 @@ export function TasksPanel() {
       const tile = el?.closest<HTMLElement>(".tk-tile[data-filter]")?.dataset.filter as Filter | undefined;
       if (tile) return { tile };
       if (el && scroller.contains(el)) return { board: true };
-      const drop = agentTeamTasks.dropAt(el, projectId);
-      if (drop) return { drop };
+      for (const contribution of props.actions ?? []) {
+        const drop = contribution.dropAt(el, projectId);
+        if (drop) return { drop };
+      }
       return { assign: taskAssignmentAt(el, projectId) };
     };
     pointerDrag(e, {
@@ -223,7 +231,7 @@ export function TasksPanel() {
     { label: tr("Task details"), icon: "file-text", action: () => openTask(projectId, t.uuid) },
     { label: tr("Rename…"), icon: "pencil", disabled: !t.writable || !!writingTask(), action: () => requestTaskRename(projectId, t.uuid) },
     ...boardActions(t.stage).filter((action) => (action !== "accept" || !reportReviewOnly(t)) && (action !== "back_to_todo" || ordinaryReviewReturn(t))).map((action) => ({ label: actionLabel(action), icon: ACTION_ICON[action], disabled: !t.writable || !!writingTask(), action: () => void actOnTask(projectId, t, { kind: action }) })),
-    ...agentTeamTasks.menu(projectId, t),
+    ...(props.actions ?? []).flatMap(item => item.menu(projectId, t)),
     ...(["todo", "backlog"].includes(t.stage) && supportsTaskStart(t) ? [{ label: tr("Start task"), icon: "play", disabled: !!taskStartBlocker(projectId, t) || !!writingTask(), hint: taskStartBlocker(projectId, t), action: () => void startTask(projectId, t) }] : []),
     ...(interrupted(t.continuity) ? [{ label: tr("Resolve interruption"), icon: "triangle-alert", action: () => openTask(projectId, t.uuid) }] : t.stage === "active" ? [{ label: tr("Cancel task…"), icon: "x", danger: true, disabled: !canCancel(t) || !!writingTask(), action: () => requestTaskCancellation(projectId, t, anchor) }] : []),
     ...(canAssign(t, projectId) ? [{ label: tr("Assign to session…"), icon: "user-round-cog", disabled: !!assigningTask(), action: () => { if (project()?.id === projectId) openTaskAssignment(projectId, t, anchor); } }] : []),

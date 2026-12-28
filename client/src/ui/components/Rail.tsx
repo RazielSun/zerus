@@ -13,7 +13,7 @@ import { openAbout } from "../../store/desk";
 import { trNoop, tr } from "../../i18n";
 import { appBuildInfo, refreshAppBuildInfo } from "../../store/buildInfo";
 import { installedAppName, railVersion } from "../screens/settings/about-version";
-import { workspaceRail, type RailEntry } from "../../extensions/workspace";
+import { workspaceRail, type RailEntry } from "../../extensions/workspacePages";
 
 // The side screen switcher stays on the side (owner decision 2026-10-27).
 // Order follows SessionsWindow: brand -> Overview, New session, Sessions,

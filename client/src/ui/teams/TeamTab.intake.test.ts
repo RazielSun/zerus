@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import fromWriter from "./fixtures/task-intake.json";
-import { teamPlanPreferences } from "../../store/ui";
+import { menu, setMenu, teamPlanPreferences } from "../../store/ui";
 import { teamView } from "./fixtures";
 import type { TeamView } from "../../store/teams";
 
@@ -56,6 +56,7 @@ vi.mock("../../store/teams", async () => {
 });
 vi.mock("../lib/pointerDrag", async (original) => ({ ...await original<typeof import("../lib/pointerDrag")>(), POINTER_DRAG: true }));
 import { TeamTab } from "./TeamTab";
+import TaskPanel from "../../extensions/taskPanel";
 import { TasksPanel } from "../screens/Tasks";
 import TaskCreate from "../screens/TaskCreate";
 import { tasks } from "../../store/tasks";
@@ -81,13 +82,13 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispose?.(); dispose = undefined; tasks.follow(undefined); setDraggedTask(undefined); setWritingTask(undefined);
-  setTeamTaskCreation(undefined);
+  setTeamTaskCreation(undefined); setMenu(undefined);
   for (const notice of notices()) bus.dismiss(notice.id);
   document.body.replaceChildren(); vi.restoreAllMocks();
 });
-async function setup(panel = false) {
+async function setup(panel = false, integrated = true) {
   const host = document.createElement("div"); document.body.append(host);
-  dispose = render(() => [createComponent(TeamTab, {}), panel ? createComponent(TasksPanel, {}) : createComponent(TaskCreate, {
+  dispose = render(() => [createComponent(TeamTab, {}), panel ? createComponent(integrated ? TaskPanel : TasksPanel, {}) : createComponent(TaskCreate, {
     project: "example-project", scope: "Tasks", backlog: false, accessible: true, children: null,
   })], host);
   await tick();
@@ -193,6 +194,31 @@ it("refuses a now read-only card, and ignores drags after leaving the project or
   expect(f.board).not.toHaveBeenCalled(); f.setAvailable(true);
   const other = start("todo"); tasks.follow("other-project"); drop(host, other.data); await tick();
   expect(f.board).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("includes the optional assignment menu only with a registered provider (%s)", async integrated => {
+  publish("todo");
+  const host = await setup(true, integrated);
+  host.querySelector<HTMLButtonElement>('[data-filter="todo"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Task actions"]')!.click();
+  const labels = menu()!.items.flatMap(item => "label" in item ? [item.label] : []);
+  expect(labels).toContain("Task details");
+  expect(labels.some(label => label.startsWith("Send to team: "))).toBe(integrated);
+  expect(f.board).not.toHaveBeenCalled();
+});
+
+it("keeps the Tasks panel independent when no action provider is registered", async () => {
+  publish("todo");
+  const host = await setup(true, false);
+  host.querySelector<HTMLButtonElement>('[data-filter="todo"]')!.click();
+  const card = host.querySelector<HTMLElement>(".tk-card")!;
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(host.querySelector(".team-canvas"));
+  card.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 0, clientY: 0, pointerId: 1, button: 0, buttons: 1, isPrimary: true }));
+  window.dispatchEvent(new PointerEvent("pointermove", { clientX: 100, clientY: 100, pointerId: 1, buttons: 1 }));
+  window.dispatchEvent(new PointerEvent("pointerup", { clientX: 100, clientY: 100, pointerId: 1 }));
+  await new Promise<void>(done => setTimeout(done, 0));
+  expect(f.board).not.toHaveBeenCalled();
+  expect(card.isConnected).toBe(true);
 });
 
 it.each(["backlog", "todo", "active", "review", "done"])("handles a %s pointer drag from the Tasks side panel", async (stage) => {

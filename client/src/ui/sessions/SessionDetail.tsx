@@ -20,7 +20,7 @@ import { ShowInListButton } from "./ShowInList";
 import { AgentBadge, MachineBadge, captionText, openCodeAvailabilityCaption, statusOf, folderOf } from "./SessionCard";
 import { useFeedReturn } from "../screens/overview-return";
 import { detailTab, page, setPage, selected, setDetailTab, setMenu, subagentOpen, type MenuEntry } from "../../store/ui";
-import { workspaceTabs } from "../../extensions/workspaceTabs";
+import { mountSessionWorkspaces, workspaceTabs } from "../../extensions/workspaceTabs";
 import { activity, subagentActivity } from "../../store/session";
 import { activityReadOnly, type ActivitySource } from "../../store/activitySource";
 import { archiveActivity } from "../../store/archiveActivity";
@@ -38,8 +38,6 @@ import { HeldMessage } from "./HeldMessage";
 import { onCommand } from "../../store/shortcuts";
 import { composer } from "../../store/composer";
 import { createSubagentIdentity } from "../../store/subagentIdentity";
-import { selectedTask } from "../../store/taskNavigation";
-import { followProjectTasks } from "../../store/taskContext";
 import { inspectorOpen, inspectorTab, inspectorWidth, panelGeometry, setInspectorOpen, openInspector, inspectorHint } from "../../store/inspector";
 import { sessionGoal } from "./inspector-data";
 import { planCardVisible } from "../../extensions/layouts";
@@ -55,7 +53,6 @@ import { ComposerDialogsSlot } from "./lazy-slots";
 const TerminalTab = lazyView(() => import("./Terminal"), (m) => m.TerminalTab);
 
 const Inspector = lazy(() => import("./Inspector").then((m) => ({ default: m.Inspector })));
-const TaskView = lazy(() => import("../screens/TaskView"));
 let reportedRemovedDetail = false;
 
 // The session header and its Activity with the composer under it, after
@@ -274,7 +271,6 @@ const tabs = () => {
     { id: "terminal" as const, label: tr("Terminal"), show: !retired && (s?.discovered ? s.terminalSupported : !!terminalTexts()?.supported) && !subagentOpen() },
     { id: "native" as const, label: tr("Native UI"), show: !s?.discovered && s?.agent === "deepseek" && !subagentOpen() },
     processPanel.tab(),
-    { id: "taskview" as const, label: tr("Task View"), show: detailTab() === "taskview" && !!selectedTask() },
     ...workspaceTabs.map(item => item.entry(s)),
   ];
   return s ? detailTabs(s.key, all) : all;
@@ -284,7 +280,7 @@ const tabs = () => {
 createRoot(() => createEffect(() => { if (!tabs().find((t) => t.id === detailTab())?.show) setDetailTab("activity"); }));
 
 export function SessionDetail() {
-  followProjectTasks();
+  mountSessionWorkspaces();
   // A reply shown in Activity or Terminal for a second is read (Qt's checkViewedReply).
   followViewedReplies();
   const [available, setAvailable] = createSignal(900);
@@ -354,7 +350,7 @@ export function SessionDetail() {
                   </button>
                 )}</For>
                 <span class="grow" />
-                <Show when={!inspectorOpen()}><button class="icon-btn small" data-cmd="show-side-panel" aria-label={tr("Show side panel")} data-tip={inspectorHint(tr("Show tasks, plan, agents, details and worktrees"))} data-tip-pos="left" onClick={() => setInspectorOpen(true)}><Icon name="panel-right" size={15} /></button></Show>
+                <Show when={!inspectorOpen()}><button class="icon-btn small" data-cmd="show-side-panel" aria-label={tr("Show side panel")} data-tip={inspectorHint(tr("Show side panel"))} data-tip-pos="left" onClick={() => setInspectorOpen(true)}><Icon name="panel-right" size={15} /></button></Show>
               </div>
               <div class="tab-body">
                 <Switch>
@@ -376,7 +372,6 @@ export function SessionDetail() {
                       </ActivityView>
                     </div>
                   </Match>
-                  <Match when={detailTab() === "taskview"}><Suspense><TaskView /></Suspense></Match>
                   <Match when={detailTab() === "terminal"}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><TerminalTab /></LazyBoundary></Match>
                   <Match when={detailTab() === "native"}><NativeUiTab /></Match>
                   <Match when={detailTab() === "processes" && processPanel.enabled()}><LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><processPanel.component /></LazyBoundary></Match>
