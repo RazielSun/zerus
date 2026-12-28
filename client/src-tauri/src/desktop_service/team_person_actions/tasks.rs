@@ -27,6 +27,13 @@ fn matches(draft: &wire::TaskDraft, original: &wire::TaskOriginal) -> bool {
 
 fn outcome(original: &wire::TaskOriginal, bytes: &[u8]) -> Result<Map<String, Value>, TaskError> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| TaskError::unknown())?;
+    validated_outcome(original, &value)
+}
+
+fn validated_outcome(
+    original: &wire::TaskOriginal,
+    value: &Value,
+) -> Result<Map<String, Value>, TaskError> {
     if value["intent"] != json!(original.intent)
         || value["reply"]["request_id"] != original.plan.request_id
     {
@@ -91,6 +98,52 @@ fn outcome(original: &wire::TaskOriginal, bytes: &[u8]) -> Result<Map<String, Va
             .unwrap_or("The original team intake was refused. Nothing was replayed.")
             .into(),
     })
+}
+
+/// Work is an opt-in extension of the receipt read. Legacy replies (and
+/// older services that refuse the field) cannot impersonate a fresh read.
+pub(crate) fn read_work(
+    service: Option<Arc<Service>>,
+    original: &wire::TaskOriginal,
+) -> Option<wire::WorkSnapshot> {
+    if crate::actions::blocked() || !original.valid() {
+        return None;
+    }
+    let read = Read::new(service).ok()?;
+    if read.scope.configuration != original.intent.scope.configuration {
+        return None;
+    }
+    let bytes = read
+        .exchange(
+            None,
+            json!({
+                "op":"team_person_action_result","intent":original.intent,"work":true
+            }),
+            false,
+            None,
+        )
+        .ok()?;
+    let work = decode_work(original, &bytes)?;
+    read.current().then_some(work)
+}
+
+fn decode_work(original: &wire::TaskOriginal, bytes: &[u8]) -> Option<wire::WorkSnapshot> {
+    let wire::Action::NewTask { project, .. } = &original.plan.action else {
+        return None;
+    };
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let reply = validated_outcome(original, &value).ok()?;
+    let work: wire::WorkSnapshot = serde_json::from_value(value["work"].take()).ok()?;
+    let team = reply.get("team")?;
+    (work.valid()
+        && reply.get("ok") == Some(&Value::Bool(true))
+        && team["queued"] == true
+        && team["node"] == work.node
+        && work.team == original.plan.team
+        && work.project == *project
+        && work.task == original.plan.request_id
+        && work.revision > original.plan.expected_revision)
+        .then_some(work)
 }
 
 pub(crate) enum TaskReview {
@@ -313,6 +366,31 @@ mod tests {
         assert!(!matches(&changed, &original));
         let value = json!({"intent":original.intent,"reply":{"ok":true,"request_id":draft.request_id,"actor":{"kind":"person","person":"local","origin":"desktop_ui"},"task_exists":true,"task":{"uuid":draft.request_id,"project":"example"},"team":{"id":draft.team,"queued":true}}});
         assert!(outcome(&original, &serde_json::to_vec(&value).unwrap()).is_ok());
+        let decode = |v: &Value| decode_work(&original, &serde_json::to_vec(v).unwrap());
+        assert!(decode(&value).is_none());
+        let mut current = value.clone();
+        current["reply"]["team"]["node"] = json!(7);
+        current["work"] = json!({"project":"example","team":draft.team,"task":draft.request_id,
+            "node":7,"generation":1,"revision":12,"state":"reported",
+            "worker":"m1","binding":"d".repeat(64),"report":true,"archived":false});
+        assert!(decode(&current).unwrap().report);
+        for (field, bad) in [
+            ("project", json!("other")),
+            ("team", json!(draft.request_id)),
+            ("task", json!(draft.team)),
+            ("node", json!(1)),
+            ("generation", json!(0)),
+            ("revision", json!(8)),
+            ("binding", json!(null)),
+            ("worker", json!("\n")),
+            ("text", json!("private")),
+        ] {
+            let mut changed = current.clone();
+            changed["work"][field] = bad;
+            assert!(decode(&changed).is_none(), "{field}");
+        }
+        current["reply"]["team"]["queued"] = json!(false);
+        assert!(decode(&current).is_none());
         let mut foreign = value.clone();
         foreign["reply"]["actor"]["origin"] = json!("cli_interim");
         assert!(outcome(&original, &serde_json::to_vec(&foreign).unwrap()).is_err());

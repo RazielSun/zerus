@@ -56,6 +56,10 @@ fn load(db: &Connection) -> Result<Plan> {
     Ok(plan)
 }
 
+pub(super) fn current_plan(db: &Connection) -> Result<Value> {
+    Ok(json!(load(db)?))
+}
+
 fn apply(
     db: &Connection,
     plan: &mut Plan,

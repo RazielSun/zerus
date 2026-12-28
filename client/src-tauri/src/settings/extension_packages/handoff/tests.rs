@@ -246,3 +246,225 @@ fn assignment_yields_the_same_draft_consumed_by_the_native_service() {
         assert!(prompt.contains(s));
     }
 }
+
+fn queued_work() -> (Fixture, Source, wire::WorkSnapshot) {
+    let mut f = Fixture::new();
+    let dir = f._home.path();
+    admit(&f.store, &f.record).unwrap();
+    ledger::settle(dir, &f.record, Status::Queued).unwrap();
+    f.record.status = Status::Queued;
+    let mut source = f.record.source.clone();
+    let w = wire::WorkSnapshot {
+        project: std::mem::take(&mut source.project),
+        team: std::mem::take(&mut source.team),
+        task: f.record.original.plan.request_id.clone(),
+        revision: 10,
+        node: 1,
+        generation: 1,
+        state: wire::WorkState::Reported,
+        worker: Some("example-worker".into()),
+        binding: Some("a".repeat(64)),
+        report: true,
+        archived: false,
+    };
+    (f, source, w)
+}
+
+#[test]
+fn checking_retains_one_native_attempt_and_publishing_needs_fresh_consent() {
+    let (f, source, w) = queued_work();
+    let dir = f._home.path();
+    let plan = || f.send(json!({"action":"plan"}));
+    let before = plan();
+    let view = progress::display(dir, &f.record, &w).unwrap();
+    assert_eq!(view["worker"], "example-worker");
+    assert_eq!(view["changed"], false);
+    assert!(view.get("binding").is_none());
+    assert_eq!(plan(), before);
+    let pin = view["fingerprint"].as_str().unwrap();
+    let read = |_: &Record| Ok(w.clone());
+    let share = |approved: bool| {
+        progress::publish(&f.store, &source, &w.task, pin, read, |prompt| {
+            let message = prompt
+                .body
+                .iter()
+                .map(Text::english)
+                .collect::<Vec<_>>()
+                .join(" ");
+            for key in [&source.id, &source.task, &w.task, &w.team] {
+                assert!(message.contains(key));
+            }
+            if approved {
+                Ok(())
+            } else {
+                Err("cancelled".into())
+            }
+        })
+    };
+    assert!(progress::publish(
+        &f.store,
+        &source,
+        &w.task,
+        &"e".repeat(64),
+        read,
+        |_| panic!()
+    )
+    .is_err());
+    assert_eq!(share(false).unwrap_err(), "cancelled");
+    assert_eq!(plan(), before);
+    let result = share(true).unwrap();
+    assert_eq!(result["requestId"], w.task);
+    let shared = &result["teamResult"];
+    assert_eq!(shared["state"], "reported");
+    assert_eq!(shared["report"], true);
+    assert!(shared["checkedAt"].is_u64());
+    assert_eq!(shared.as_object().unwrap().len(), 3);
+    let mut expected = before;
+    expected["plan"]["tasks"][0]["teamResult"] = shared.clone();
+    assert_eq!(plan(), expected, "publishing never submits the assignment");
+    let new_store = Packages::new(dir, false);
+    let other = wire::WorkSnapshot {
+        generation: 2,
+        binding: Some("d".repeat(64)),
+        revision: 11,
+        ..w.clone()
+    };
+    let seen = progress::display(dir, &f.record, &other).unwrap();
+    assert_eq!(seen["changed"], true);
+    assert_eq!(seen["report"], false);
+    assert!(seen.get("worker").is_none());
+    assert_eq!(progress::display(dir, &f.record, &w), Err(Error::Stale));
+    assert_eq!(
+        progress::publish(
+            &new_store,
+            &source,
+            &w.task,
+            seen["fingerprint"].as_str().unwrap(),
+            |_| Ok(other.clone()),
+            |_| panic!()
+        )
+        .unwrap_err(),
+        "stale"
+    );
+    assert_eq!(plan(), expected);
+}
+
+#[test]
+fn different_native_revision_or_assignment_during_share_cannot_publish() {
+    let (f, source, w) = queued_work();
+    let pin = wire::digest(&w).unwrap();
+    let mut reads = 0;
+    let changed = progress::publish(
+        &f.store,
+        &source,
+        &w.task,
+        &pin,
+        |_| {
+            let mut next = w.clone();
+            next.revision += reads;
+            reads += 1;
+            Ok(next)
+        },
+        |_| Ok(()),
+    );
+    assert_eq!(changed.unwrap_err(), "stale");
+    assert_eq!(reads, 2);
+    assert!(f.send(json!({"action":"plan"}))["plan"]["tasks"][0]
+        .get("teamResult")
+        .is_none());
+    let mut w = w;
+    w.revision += 1;
+    let pin = wire::digest(&w).unwrap();
+    let result = progress::publish(
+        &f.store,
+        &source,
+        &w.task,
+        &pin,
+        |_| Ok(w.clone()),
+        |_| {
+            f.engine(5, json!({"op":"cancel","task":source.task}));
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err(), "stale");
+    let task = &f.send(json!({"action":"plan"}))["plan"]["tasks"][0];
+    assert_eq!(task["status"], "cancelled");
+    assert!(task.get("teamResult").is_none());
+}
+
+#[test]
+fn unknown_or_missing_worker_never_opens_consent_and_removal_separates_history() {
+    let (mut f, source, w) = queued_work();
+    let mut pending = w.clone();
+    pending.worker = None;
+    pending.report = false;
+    pending.binding = None;
+    pending.state = wire::WorkState::Waiting;
+    pending.revision -= 1;
+    let pin = wire::digest(&pending).unwrap();
+    let result = progress::publish(
+        &f.store,
+        &source,
+        &w.task,
+        &pin,
+        |_| Ok(pending.clone()),
+        |_| panic!(),
+    );
+    assert_eq!(result.unwrap_err(), "stale");
+    let pin = wire::digest(&w).unwrap();
+    let result = progress::publish(
+        &f.store,
+        &source,
+        &w.task,
+        &pin,
+        |_| Ok(w.clone()),
+        |_| {
+            f.change("disable");
+            f.change("remove");
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err(), "stale");
+    let dir = f._home.path().to_owned();
+    let old = ledger::get(&dir, &w.task).unwrap();
+    assert_eq!(progress::display(&dir, &old, &w).unwrap()["report"], true);
+    f.install();
+    let mut live = f.record.source.clone();
+    live.project.clear();
+    live.team.clear();
+    assert_eq!(
+        progress::publish(&f.store, &live, &w.task, &pin, |_| panic!(), |_| panic!()).unwrap_err(),
+        "stale"
+    );
+    assert!(f.send(json!({"action":"plan"}))["plan"]["tasks"][0]
+        .get("teamResult")
+        .is_none());
+}
+
+#[test]
+fn work_and_sharing_have_no_delegated_or_caller_supplied_evidence_path() {
+    let (f, source, w) = queued_work();
+    for request in [
+        json!({"op":"work","requestId":w.task}),
+        json!({"op":"share","requestId":w.task,"fingerprint":wire::digest(&w),"source":source}),
+    ] {
+        assert!(serde_json::from_value::<Operation>(request.clone()).is_ok());
+        assert_eq!(
+            execute(request.to_string().as_bytes(), f._home.path()),
+            Err(Error::Invalid)
+        );
+        for key in [
+            "confirmed",
+            "work",
+            "token",
+            "checkedAt",
+            "worker",
+            "report",
+            "teamResult",
+        ] {
+            let mut r = request.clone();
+            r[key] = json!(true);
+            assert!(serde_json::from_value::<Operation>(r).is_err());
+        }
+    }
+}

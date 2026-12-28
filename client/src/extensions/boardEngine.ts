@@ -1,4 +1,5 @@
 import { boardExchange, boardUuid, type BoardPage, type BoardProvider } from "./boards";
+import { validTeamResult, type TeamResult } from "./teamHandoff";
 import {
   boardEngine, packages, validBoardEngine, validBoardWorkflow, validStageRoles,
   type BoardEngine, type BoardWorkflow, type StageRole,
@@ -9,7 +10,7 @@ export type PlanTask = {
   id: string; title: string; dependsOn: string[];
   status: "blocked" | "ready" | "assigned" | "working" | "review" | "accepted" | "cancelled" | "vacant" | "escalated";
   stage: number; role: StageRole; round: number; attempt: number; memberId?: string; note?: string;
-  workflow: BoardWorkflow; roles: StageRole[]; implementers: string[];
+  workflow: BoardWorkflow; roles: StageRole[]; implementers: string[]; teamResult?: TeamResult;
 };
 export type TeamPlan = { tasks: PlanTask[]; members: TeamMember[] };
 export type EngineSnapshot = { plan: TeamPlan; scheduled: boolean; revision: number };
@@ -62,12 +63,17 @@ export function planLayers(tasks: PlanTask[]) {
   return layers;
 }
 
-function validPlan(plan: TeamPlan) {
+function validPlan(plan: TeamPlan, page: BoardPage) {
   if (!Array.isArray(plan?.members) || plan.members.length > 32 || !Array.isArray(plan.tasks) || plan.tasks.length > 32 ||
     !plan.members.every(member => boardUuid(member?.memberId) && Array.isArray(member.roles) &&
       member.roles.length > 0 && member.roles.length <= 2 && distinct(member.roles) &&
       member.roles.every(role => role === "developer" || role === "reviewer")) ||
     !distinct(plan.members.map(m => m.memberId)) || !plan.tasks.every(validTask) || !distinct(plan.tasks.map(t => t.id))) return false;
+  for (const row of plan.tasks) {
+    if (row.teamResult !== undefined && (!validTeamResult(row.teamResult) || row.role !== "developer" ||
+      !row.memberId || !row.attempt || !(row.status === "assigned" || row.status === "working") ||
+      !(page.role === "owner" || page.role === "lead" || page.role === "member" && page.actor === row.memberId))) return false;
+  }
   planLayers(plan.tasks);
   return true;
 }
@@ -112,7 +118,7 @@ export async function exchangePlan(provider: BoardProvider, page: BoardPage, tok
     engine.strategy !== current.strategy || engine.roles.join() !== current.roles.join() ||
     engine.views.length !== current.views.length || !engine.views.every(({ id, kind, title }, i) =>
       current.views[i].id === id && current.views[i].kind === kind && current.views[i].title === title) ||
-    !validPlan(plan)) throw "storage";
+    !validPlan(plan, page)) throw "storage";
   if (change && !exactReceipt(provider, page, change, receipt)) throw "storage";
   return { plan, revision, scheduled };
 }

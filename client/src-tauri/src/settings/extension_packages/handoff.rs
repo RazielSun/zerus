@@ -1,6 +1,6 @@
-//! One direction only. The local owner may copy an exact board assignment
-//! into native Teams. Packages, credentials and background schedulers never
-//! acquire the native writer, or a reference to its service or team store.
+//! The local owner may copy an exact board assignment into native Teams
+//! and separately share a minimal status snapshot back. Packages, credentials
+//! and background schedulers never acquire the native reader or writer.
 use super::{board, Error, Packages, Result, MAX_REVISION};
 use crate::desktop_service::team_person_actions::{self, TaskReview};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use zerus_client_core::{desktop::team_person_actions as wire, text::Text};
 use zerus_extension_contract::board::{engine, uuid, Request, WORKSPACE};
 
 mod ledger;
+mod progress;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -226,10 +227,26 @@ fn admit(packages: &Packages, record: &Record) -> Result<()> {
     deny_unknown_fields
 )]
 pub(crate) enum Operation {
-    Send { source: Source },
-    Lookup { source: Source },
-    History { before: Option<u64> },
-    Check { request_id: String },
+    Send {
+        source: Source,
+    },
+    Lookup {
+        source: Source,
+    },
+    History {
+        before: Option<u64>,
+    },
+    Check {
+        request_id: String,
+    },
+    Work {
+        request_id: String,
+    },
+    Share {
+        source: Source,
+        request_id: String,
+        fingerprint: String,
+    },
 }
 
 fn code(error: Error) -> String {
@@ -284,6 +301,16 @@ fn operate(
     let dir = packages.live_directory().map_err(code)?;
     let (source, assignment, existing) = match request {
         Operation::History { before } => return history(dir, before).map_err(code),
+        Operation::Work { request_id } => {
+            return progress::check(dir, app, &request_id);
+        }
+        Operation::Share {
+            source,
+            request_id,
+            fingerprint,
+        } => {
+            return progress::share(packages, app, &source, &request_id, &fingerprint);
+        }
         Operation::Lookup { source } => {
             if !source.project.is_empty() || !source.team.is_empty() {
                 return Err(code(Error::Invalid));
@@ -369,7 +396,7 @@ pub(crate) async fn extension_team_handoff(
         return Err("unavailable".into());
     }
     let permit = super::WORK.try_acquire().map_err(|_| "busy")?;
-    let write = matches!(request, Operation::Send { .. })
+    let write = matches!(request, Operation::Send { .. } | Operation::Share { .. })
         .then(|| state.begin())
         .transpose()
         .map_err(|_| "busy")?;

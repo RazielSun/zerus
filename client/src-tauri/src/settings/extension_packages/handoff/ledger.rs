@@ -2,7 +2,7 @@
 //! holds the package lock through the reservation, never through an RPC.
 //! Only a new insert authorizes an offer. All subsequent use is receipt-only.
 use super::{Error, Record, Result, Status};
-use rusqlite::{params, Connection, OpenFlags, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -194,6 +194,96 @@ pub(super) fn get(dir: &Path, request: &str) -> Result<Record> {
         return Err(Error::Invalid);
     }
     lookup(&open(dir, false)?.ok_or(Error::Conflict)?, request)
+}
+
+/// Keep one high-water mark per inspected original. The first observed
+/// actual handout pins the generation and worker, even across a restart.
+/// A later handout cannot inherit the right to publish from the first one.
+/// The auxiliary table leaves existing version-one intake records intact.
+pub(super) fn observe(
+    dir: &Path,
+    record: &Record,
+    work: &super::wire::WorkSnapshot,
+) -> Result<bool> {
+    use super::wire::digest;
+    let request = &record.original.plan.request_id;
+    if record.status != Status::Queued
+        || !work.valid()
+        || work.task != *request
+        || work.team != record.source.team
+        || work.project != record.source.project
+        || work.revision <= record.original.plan.expected_revision
+    {
+        return Err(Error::Invalid);
+    }
+    let mut db = open(dir, false)?.ok_or(Error::Storage)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if lookup(&tx, request)? != *record {
+        return Err(Error::Stale);
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS work_pins (
+        request TEXT PRIMARY KEY, holder TEXT NOT NULL, revision INTEGER NOT NULL,
+        changed INTEGER NOT NULL CHECK(changed IN (0,1)), checksum TEXT NOT NULL
+    ) STRICT;",
+    )?;
+    let prior = tx
+        .query_row(
+            "SELECT CASE WHEN length(CAST(holder AS BLOB))<=64 THEN holder END,
+        revision,changed,CASE WHEN length(CAST(checksum AS BLOB))=64 THEN checksum END
+        FROM work_pins WHERE request=?",
+            [request],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, u8>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let checksum = |holder: &str, rev: u64, changed: bool| {
+        digest(&("handoff/1", record, holder, rev, changed)).ok_or(Error::Storage)
+    };
+    let current = if work.worker.is_some() {
+        digest(&(work.node, work.generation, &work.worker, &work.binding)).ok_or(Error::Storage)?
+    } else {
+        String::new()
+    };
+    let mut holder = current.clone();
+    let mut changed = false;
+    if let Some((saved, revision, flag, sum)) = prior {
+        let revision = u64::try_from(revision).map_err(|_| Error::Storage)?;
+        if flag > 1 || sum != checksum(&saved, revision, flag == 1)? {
+            return Err(Error::Storage);
+        }
+        if work.revision < revision {
+            return Err(Error::Stale);
+        }
+        if !saved.is_empty() {
+            changed = flag == 1 || saved != current;
+            holder = saved;
+        }
+        if revision == work.revision
+            && flag == u8::from(changed)
+            && sum == checksum(&holder, work.revision, changed)?
+        {
+            return Ok(changed);
+        }
+    }
+    let sum = checksum(&holder, work.revision, changed)?;
+    if tx.execute(
+        "INSERT INTO work_pins(request,holder,revision,changed,checksum) VALUES(?,?,?,?,?)
+        ON CONFLICT(request) DO UPDATE SET holder=excluded.holder, revision=excluded.revision,
+        changed=excluded.changed,checksum=excluded.checksum",
+        params![request, holder, work.revision as i64, changed, sum],
+    )? != 1
+    {
+        return Err(Error::Storage);
+    }
+    tx.commit()?;
+    Ok(changed)
 }
 
 pub(super) fn reserve(dir: &Path, record: &Record) -> Result<()> {

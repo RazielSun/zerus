@@ -10,9 +10,11 @@ mod auth;
 mod database;
 mod engine;
 mod jobs;
+mod shared;
 pub(super) use database::ensure_removable;
 pub(super) use database::handoff_witness;
 pub(super) use database::provision;
+pub(super) use shared::{share_result, TeamResult};
 #[cfg(test)]
 mod tests;
 

@@ -198,6 +198,9 @@ The [owner's native handoff](extension-team-engine.md#send-work-to-a-native-team
 is a separate desktop action. An author can make an assigned developer task
 easy to review with a self-contained title under 512 UTF-8 bytes. Leave out
 secrets. Never assume a native task exists from board state alone.
+The host can return an [owner-shared status](extension-team-engine.md#read-an-owner-shared-snapshot-from-an-agent)
+on the active assignment. Look up `team.result/1` in CLI discovery.
+Treat this as optional response data. Do not add a manifest grant.
 
 * Set `engine.api` to `team.engine/1`. Set `roles` to one entry per workflow
   stage in order. Use 2–12 stages, starting with `developer` and ending

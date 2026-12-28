@@ -112,6 +112,57 @@ an unavailable service is never permission to replay. Preserve the
 The CLI describes availability in `teamEngine.nativeHandoff` under
 `hgs extension board --describe`. It cannot approve or perform the handoff.
 
+## Check work and share a status
+
+A queue receipt means that Teams received the task. Use **Check team
+progress** for the latest observation of that original task in Teams.
+The desktop verifies the local store and receipt, project, team, task UUID
+and original node. This requires the Teams preview and a service that
+supports the work read. It can also read a retained archived node. A missing
+or older service leaves progress unavailable. The intake receipt still works.
+
+The first check that finds a confirmed managed handout pins that handout
+to the board attempt in private history. This can be a later generation
+if nobody checked the first one. A suggested assignee or an unconfirmed
+delivery is insufficient. If the observed member, handout or generation
+changes or can no longer be proved, the original cannot publish again.
+Open the native task to investigate. The board identity never grants a
+native member identity.
+
+On the protected **Assigned** developer card, the local owner may choose
+**Share team status…**. Check the recipient, source attempt and native
+task in the system dialog. The host checks both sides again after review.
+Changes during confirmation require a fresh check. Checking in history
+alone never publishes. There is no background sharing or remote approval.
+
+### Read an owner-shared snapshot from an agent
+
+Discover `teamEngine.nativeHandoff.teamResult.api` in
+`hgs extension board --describe`. A host supporting `team.result/1` may
+include this optional field on a task in `plan.tasks`:
+
+```json
+{"teamResult":{"state":"reported","report":true,"checkedAt":1767225600000}}
+```
+
+* Read a fresh `plan` with the normal board token. Leads and the assigned
+  developer can read the field for that attempt while assigned or working.
+  The desktop owner can also see it. Other members and later attempts
+  receive no field. Absence says nothing about native progress.
+* `state` is one of `waiting`, `pending`, `in_progress`, `reported`,
+  `accepted` or `cancelled`. A task can be in review before a report is
+  verified. A true `report` means the service matched a report to the
+  managed handout. The report can still describe a blocker.
+* `checkedAt` is the time of the shared check in Unix milliseconds.
+  Treat it as a dated observation. It can outlive a native reassignment.
+  Sharing replaces the snapshot without changing the board revision,
+  scheduler, journal or assignment. Read the plan even if its revision
+  is unchanged. If a response was lost, inspect the plan before acting.
+* No worker identity, project reference, report body, commit or credentials
+  travel with this field. Do not copy it into a manifest or write request.
+  A planner can flag the task for follow-up. Neither a report nor native
+  acceptance submits, reviews or accepts the board task.
+
 ## Operate from another client
 
 Discover the wire contract with `hgs extension board --describe` under

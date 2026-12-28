@@ -39,6 +39,9 @@ fn sdk() -> Value {
                     "titleBytes":Engine::MAX_TITLE_BYTES,
                     "title":"Letters or digits with internal ASCII spaces or hyphens."},
                 "example":"examples.studio",
+                "teamResult":{"api":"team.result/1","optionalResponseField":"plan.tasks[].teamResult",
+                    "discover":"Check teamEngine.nativeHandoff.teamResult in hgs extension board --describe.",
+                    "scope":"Owner-shared snapshot only. Read a fresh plan, even when its revision is unchanged. No manifest field, permission or automatic transition."},
                 "preview":"example.stageRoles pairs stages with roles. Compare update.engineChanged on a version increase.",
                 "scope":"Declarative scheduling on a protected provider board. No native Tasks writes, agent launches or package code."
             },

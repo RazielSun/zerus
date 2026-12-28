@@ -6,6 +6,7 @@ use zerus_client_core::teams::action::TeamAction;
 mod controls;
 mod deletion;
 mod placement;
+mod progress;
 
 fn sample() -> (Harness, Runtime, Arc<wire::Plan>, Arc<platform::FileLock>) {
     sample_for(Harness::new())
@@ -364,8 +365,11 @@ fn extension_team_handoff_is_one_native_task_even_after_losing_the_reply() {
     verify_task_original(draft, zerus_replica::Stage::Todo);
 }
 
-fn verify_task_original(draft: wire::TaskDraft, stage_expected: zerus_replica::Stage) {
-    let (h, mut runtime, _, _owner) = sample();
+fn verify_task_original(
+    draft: wire::TaskDraft,
+    stage_expected: zerus_replica::Stage,
+) -> (Harness, Runtime, Arc<platform::FileLock>, Value) {
+    let (h, mut runtime, _, owner) = sample();
     let home = h.store.team(TEAM).unwrap().unwrap().home;
     crate::swarm::fixture_project(&runtime.config, &home, "example-project");
     {
@@ -415,6 +419,7 @@ fn verify_task_original(draft: wire::TaskDraft, stage_expected: zerus_replica::S
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
+    drop(query);
     assert_eq!(
         observations.len(),
         1,
@@ -465,6 +470,7 @@ fn verify_task_original(draft: wire::TaskDraft, stage_expected: zerus_replica::S
         )
         .unwrap_err();
     assert_eq!(h.store.queue(TEAM, 200, None).unwrap().rows.len(), 1);
+    (h, runtime, owner, original)
 }
 
 /// zerus-63rru.199 (B4): a new task sent to a team with a role and pipeline

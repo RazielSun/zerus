@@ -1,5 +1,5 @@
 @layer components {
-  .th-action, .th-history, .th-result {
+  .th-action, .th-history, .th-result, .th-progress, .th-shared {
     display: grid; min-width: 0; gap: 8px; grid-template-columns: minmax(0, 1fr);
     justify-items: start; font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere;
   }
@@ -13,6 +13,16 @@
   .th-history small, .th-history p, .th-action p, .th-result details { color: var(--z-color-text-2); }
   .th-result strong[data-outcome="queued"] { color: var(--z-color-accent); }
   .th-result strong[data-outcome="unknown"] { color: var(--z-list-tone-attention); }
+  .th-result, .th-progress { width: 100%; }
+  .th-result .btn { max-width: 100%; white-space: normal; height: auto; min-height: 30px; }
+  .th-progress { border-block: 1px solid var(--z-color-divider); padding-block: 8px; }
+  .th-progress p, .th-shared p { font-size: var(--fs-sm); }
+  .th-progress [role="alert"] { color: var(--z-list-tone-attention); }
+  .th-progress bdi { color: var(--z-color-text); user-select: all; }
+  .th-stage { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .th-stage b, .th-shared div { font-size: var(--fs-base); font-weight: 600; }
+  .th-stage span, .th-shared b { color: var(--z-color-text-2); font-size: var(--fs-xs); }
+  .th-shared { gap: 2px; padding-inline-start: 10px; border-inline-start: 2px solid var(--z-color-accent); }
   .th-action { padding: 10px 12px; }
   .th-action details { width: 100%; }
   .th-action summary, .th-result summary { cursor: pointer; min-height: 24px; }
