@@ -12,8 +12,14 @@ use zerus_client_core::fsx;
 
 mod watch;
 
-// An enrolled policy has its own budget. Legacy stores keep their original cap.
-const STORE_LIMIT: usize = LIMIT + zerus_extension_contract::incidents::MAX_INCIDENT_BYTES + 512;
+// Each version can hold at most one policy with 12 pairs of 40-byte stage
+// IDs. Allow 2 KiB for its encoded rules, separately for current and rollback.
+// The bounded read also reserves space for the incident policy and envelope.
+const WORKFLOW_BYTES: usize = 2 << 10;
+const STORE_LIMIT: usize = LIMIT
+    + 2 * MAX_PACKAGES * WORKFLOW_BYTES
+    + zerus_extension_contract::incidents::MAX_INCIDENT_BYTES
+    + 512;
 
 #[derive(Clone)]
 pub struct Packages {
@@ -186,12 +192,23 @@ impl Snapshot {
             checksum: checksum(&serde_json::to_vec(self).map_err(|_| Error::Storage)?),
         };
         let bytes = serde_json::to_vec(&disk).map_err(|_| Error::Storage)?;
+        // A store without workflow manifests keeps the original 64 KiB cap.
+        let workflows = self
+            .packages
+            .iter()
+            .flat_map(|p| {
+                std::iter::once(&p.manifest).chain(p.previous.iter().map(|old| &old.manifest))
+            })
+            .filter(|m| m.contributions().iter().any(|c| c.workflow.is_some()))
+            .count();
+        let package_limit = LIMIT + workflows * WORKFLOW_BYTES;
         // Never let packages consume space reserved for future decisions.
         // The checksum covers the full file and has fixed encoded length.
         if bytes.len() > STORE_LIMIT
-            || (bytes.len() > LIMIT
+            || (bytes.len() > package_limit
                 && (disk.snapshot.incidents.take().is_none()
-                    || serde_json::to_vec(&disk).map_err(|_| Error::Storage)?.len() > LIMIT))
+                    || serde_json::to_vec(&disk).map_err(|_| Error::Storage)?.len()
+                        > package_limit))
         {
             return Err(Error::Limit);
         }

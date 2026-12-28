@@ -1353,7 +1353,11 @@ never enrolls a public network source or updates packages automatically.
 
 The [desktop store](../client/src-tauri/src/settings/extension_packages/storage.rs)
 holds up to 16 packages in `extension-packages-v1.json` in the client data
-directory. Replay has a different file. Native work runs off the UI thread.
+directory. The base package budget is 64 KiB. Each current or rollback
+manifest containing [review rules](extension-boards.md#package-defined-review-rules)
+adds 2 KiB, up to 128 KiB total. The incident policy has a separate
+reservation. Single input manifests still have a 64 KiB limit.
+Replay has a different file. Native work runs off the UI thread.
 Changes acquire a writer lock and recheck the store revision, package ID,
 installed digest and any reviewed replacement before atomic publication.
 An unreadable or corrupt store leaves packages inactive and cannot be

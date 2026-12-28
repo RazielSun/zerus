@@ -213,7 +213,7 @@ fn four_metrics_and_sixteen_packages_with_rollback_fit_the_disk_bound() {
             .unwrap()
             .push(json!(format!("overview.{metric}.read/1")));
     }
-    check_full_store(full);
+    assert!(full_store_size(full) <= LIMIT);
 }
 
 #[test]
@@ -254,10 +254,66 @@ fn four_groups_with_all_kinds_and_mixed_slots_fit_the_same_disk_bound() {
         "sessions.view.render/1",
         "activity.breakdown.render/1"
     ]);
-    check_full_store(full);
+    assert!(full_store_size(full) <= LIMIT);
 }
 
-fn check_full_store(mut full: Value) {
+#[test]
+fn sixteen_mixed_workflows_fit_with_both_versions_and_publisher_metadata() {
+    let mut full: Value = serde_json::from_str(include_str!(
+        "../../../../../crates/extension-contract/examples/workflow.json"
+    ))
+    .unwrap();
+    let stages: Vec<_> = (0..12)
+        .map(|i| {
+            let label = format!("s{i:039}");
+            json!({"id":label,"onReturn":label})
+        })
+        .collect();
+    full["contributes"][0]["workflow"]["stages"] = json!(stages);
+    let mut groups: Value = serde_json::from_str(GROUPS).unwrap();
+    let labels: Vec<_> = zerus_extension_contract::ACTIVITY_KINDS
+        .chunks(4)
+        .enumerate()
+        .map(|(i, kinds)| json!({"id":format!("g{i:039}"),"kinds":kinds}))
+        .collect();
+    groups["contributes"][0]["rules"] = json!({"display":"counts","groups":labels});
+    let phase: Value = serde_json::from_str(include_str!(
+        "../../../../../crates/extension-contract/examples/phase-progress.json"
+    ))
+    .unwrap();
+    full["contributes"] = json!([
+        full["contributes"][0],
+        full["contributes"][1],
+        groups["contributes"][0],
+        phase["contributes"][0]
+    ]);
+    full["requires"]["features"] = json!([
+        "workspace.page/1",
+        "session.tab/1",
+        "session.inspector/1",
+        "teams.phase/1",
+        "board.tasks/1",
+        "board.assigned/1",
+        "activity.groups/1",
+        "teams.progress/1"
+    ]);
+    full["permissions"] = json!([
+        "board.tasks.render/1",
+        "board.assigned.render/1",
+        "activity.groups.render/1",
+        "teams.progress.render/1"
+    ]);
+    full["requires"]["minimum"] = json!([
+        {"slot":"workspace.page/1","minor":1},{"slot":"session.inspector/1","minor":3}
+    ]);
+    let bytes = full_store_size(full);
+    assert!(
+        bytes > LIMIT && bytes <= 128 * 1024,
+        "encoded {bytes} bytes"
+    );
+}
+
+fn full_store_size(mut full: Value) -> usize {
     let temp = TempDir::new().unwrap();
     let store = Packages::new(temp.path(), false);
     for (i, item) in full["contributes"]
@@ -296,7 +352,7 @@ fn check_full_store(mut full: Value) {
         package.publisher_key = Some("a".repeat(64));
         package.publisher_sequence = Some(u32::MAX);
     }
-    assert!(snapshot.encode().unwrap().len() <= LIMIT);
+    snapshot.encode().unwrap().len()
 }
 
 #[test]
