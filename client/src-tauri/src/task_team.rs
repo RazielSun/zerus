@@ -117,7 +117,11 @@ pub(crate) fn run(
         actions,
         &draft,
         original,
-        recover,
+        if recover {
+            team_person_actions::TaskReview::Check
+        } else {
+            team_person_actions::TaskReview::Native
+        },
         |original| {
             let mut next = durable.clone();
             next.form_state

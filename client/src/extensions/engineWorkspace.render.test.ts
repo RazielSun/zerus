@@ -4,6 +4,8 @@ import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
 import studio from "../../../crates/extension-contract/examples/studio.json";
 import { BoardScreen, BoardTab } from "../ui/screens/ExtensionBoard";
+import { teams } from "../store/teams";
+import * as navigation from "../store/taskNavigation";
 import { applyMachines } from "../store/machines";
 import { machineMeta } from "../store/testing";
 import { emptyBatch } from "../types";
@@ -246,4 +248,160 @@ it("refuses a stale plan, cross-actor reply or inconsistent graph", async () => 
       scheduled: false, plan, engine, ...patch });
     await expect(exchangePlan(provider, page)).rejects.toBeDefined();
   }
+});
+
+const assigned: PlanTask = {
+  ...task, memberId: writer, role: "developer", stage: 1, attempt: 1, status: "assigned", implementers: [],
+};
+const team = { id: "30000000-1111-4444-aaaa-000000000003", project: "example-project", name: "View",
+  home: "40000000-1111-4444-aaaa-000000000004", status: "running", lead: "lead", revision: 1 };
+const source = { ...provider, task: assigned.id, stage: 1, attempt: 1, round: 1, memberId: writer, epoch: access.epoch, revision: 5 };
+const receipt = { title: task.title, requestId: "50000000-1111-4444-aaaa-000000000005",
+  source: { ...source, team: team.id, project: team.project }, status: "queued" };
+
+function offer(row = assigned, available = true) {
+  setup({ data: { ...plan, tasks: [row] } });
+  vi.spyOn(teams, "available").mockReturnValue(available);
+  applyMachines({ ...emptyBatch(), machines: [{ computer: "", machine: machineMeta("fixture", {}, { machine_id: team.home }) }] });
+  const [list, setList] = createSignal([team, { ...team, id: reviewer, home: writer }, { ...team, id: writer, status: "stopped" }]);
+  vi.spyOn(teams, "list").mockImplementation(() => ({ teams: list(), truncated: false, next: null }));
+  const board = native.getMockImplementation()!;
+  const port = vi.fn().mockResolvedValue(null);
+  native.mockImplementation((name, args) => name === "extension_team_handoff" ? port(args.request) : board(name, args));
+  return { port, setList };
+}
+
+async function chooseTeam(host: HTMLElement) {
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  host.querySelector<HTMLDetailsElement>(".th-action details")!.open = true;
+  button("Choose a team").click();
+  const options = [...document.querySelectorAll<HTMLButtonElement>(".dropdown-layer [role=option], [role=listbox] [role=option]")];
+  expect(options.map(o => o.dataset.value)).toEqual(["", team.id]);
+  options[1].click(); await settle();
+}
+
+it("reviews exactly one board attempt, checks an unknown without resending and opens the returned project UUID", async () => {
+  const { port } = offer();
+  const navigate = vi.spyOn(navigation, "openTasks").mockImplementation(() => {});
+  const host = await mount();
+  expect(port).not.toHaveBeenCalled();
+  await chooseTeam(host);
+  expect(port.mock.calls).toEqual([[{ op: "lookup", source }]]);
+  port.mockResolvedValueOnce({ ...receipt, status: "unknown" });
+  const send = button("Review and send…");
+  send.click(); send.click(); await settle();
+  expect(port.mock.calls[1]).toEqual([{ op: "send", source: receipt.source }]);
+  expect(button("Review and send…")).toBeUndefined();
+  expect(button("Open in Tasks")).toBeUndefined();
+  port.mockResolvedValueOnce({ ...receipt, requestId: reviewer });
+  button("Check result").click(); await settle();
+  expect(host.textContent).toContain("Could not check the original request.");
+  expect(button("Open in Tasks")).toBeUndefined();
+  port.mockResolvedValueOnce(receipt);
+  button("Check result").click(); await settle();
+  expect(port.mock.calls.slice(2)).toEqual(Array(2).fill([{ op: "check", requestId: receipt.requestId }]));
+  button("Open in Tasks").click();
+  expect(navigate).toHaveBeenCalledWith(team.project, undefined, receipt.requestId);
+  expect(host.textContent).toContain("Project task queued");
+  expect(button("Check result")).toBeUndefined();
+});
+
+it("withdraws a stale team choice and ignores a detached review button", async () => {
+  const { port, setList } = offer();
+  const host = await mount();
+  await chooseTeam(host);
+  const review = button("Review and send…");
+  expect(review.disabled).toBe(false);
+  setList([{ ...team, project: "other-project" }]);
+  expect(review.disabled).toBe(true);
+  review.click();
+  button("Close").click();
+  setList([team]);
+  review.click(); await settle();
+  expect(port.mock.calls).toEqual([[{ op: "lookup", source }]]);
+});
+
+it("recovers a prior attempt across an upgrade and offers no new handoff", async () => {
+  const { port } = offer();
+  port.mockResolvedValueOnce({ ...receipt, status: "created",
+    source: { ...receipt.source, digest: "2".repeat(64), revision: 3, packageRevision: 4 } });
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.textContent).toContain("Task created but not queued.");
+  expect(button("Open in Tasks")).toBeTruthy();
+  expect(button("Review and send…")).toBeUndefined();
+  expect(port).toHaveBeenCalledOnce();
+});
+
+it("does not present a different attempt as a successful handoff", async () => {
+  const { port } = offer();
+  const host = await mount();
+  await chooseTeam(host);
+  port.mockResolvedValueOnce({ ...receipt, source: { ...receipt.source, attempt: 3 } });
+  button("Review and send…").click(); await settle();
+  expect(host.textContent).toContain("Check Team handoffs");
+  expect(button("Open in Tasks")).toBeUndefined();
+  port.mockResolvedValueOnce(receipt);
+  button("Check handoff").click(); await settle();
+  expect(port.mock.calls.map(([r]) => r.op)).toEqual(["lookup", "send", "lookup"]);
+  expect(button("Open in Tasks")).toBeTruthy();
+});
+
+it.each([
+  { name: "preview off", row: assigned, preview: false },
+  { name: "started", row: { ...assigned, status: "working" as const }, preview: true },
+  { name: "review", row: { ...task, status: "assigned" as const }, preview: true },
+])("does not offer team intake for $name", async ({ row, preview }) => {
+  const { port } = offer(row, preview);
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.querySelector(".th-action")).toBeNull();
+  expect(port).not.toHaveBeenCalled();
+});
+
+it("never loads native team handoffs for delegated credentials", async () => {
+  const { port } = offer({ ...assigned, memberId: reviewer });
+  const host = await mount();
+  button("Board access").click(); await settle();
+  type(host.querySelector("input[type=password]")!, "1".repeat(64));
+  button("Use token").click(); await settle();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(button("Start task")).toBeTruthy();
+  expect(host.querySelector(".th-action")).toBeNull();
+  expect(port).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["invalidTitle", "This title is too long for a project task."],
+  ["stale", "This board changed."],
+])("explains a %s lookup refusal and leaves no send control", async (code, message) => {
+  const { port } = offer();
+  port.mockRejectedValueOnce(code);
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.textContent).toContain(message);
+  expect(button("Review and send…")).toBeUndefined();
+  expect(port.mock.calls).toEqual([[{ op: "lookup", source }]]);
+});
+
+it("rejects a receipt from an old installation with matching task and worker IDs", async () => {
+  const { port } = offer();
+  port.mockResolvedValueOnce({ ...receipt, source: { ...receipt.source, epoch: "3".repeat(64) } });
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  expect(host.textContent).toContain("Could not check previous handoffs");
+  expect(button("Open in Tasks")).toBeUndefined();
+  expect(button("Review and send…")).toBeUndefined();
+});
+
+it("distinguishes duplicate team labels and marks a partial list", async () => {
+  offer();
+  vi.spyOn(teams, "list").mockReturnValue({ teams: [team, { ...team, id: reviewer }], truncated: true, next: null });
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".xe-card")!.click(); await settle();
+  host.querySelector<HTMLDetailsElement>(".th-action details")!.open = true;
+  expect(host.textContent).toContain("Only teams on the first page are shown.");
+  button("Choose a team").click();
+  const labels = [...document.querySelectorAll<HTMLElement>("[role=option]")].map(o => o.textContent);
+  expect(labels).toEqual(["Choose a team", "View / example-project (00000003)", "View / example-project (00000002)"]);
 });

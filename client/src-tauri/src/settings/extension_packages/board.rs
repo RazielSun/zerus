@@ -11,6 +11,7 @@ mod database;
 mod engine;
 mod jobs;
 pub(super) use database::ensure_removable;
+pub(super) use database::handoff_witness;
 pub(super) use database::provision;
 #[cfg(test)]
 mod tests;

@@ -93,13 +93,19 @@ fn outcome(original: &wire::TaskOriginal, bytes: &[u8]) -> Result<Map<String, Va
     })
 }
 
+pub(crate) enum TaskReview {
+    Native,
+    Board(Vec<Text>),
+    Check,
+}
+
 pub(crate) fn run_task(
     app: &tauri::AppHandle,
     service: Option<Arc<Service>>,
     actions: &Actions,
     draft: &wire::TaskDraft,
     original: Option<wire::TaskOriginal>,
-    recover: bool,
+    mode: TaskReview,
     checkpoint: impl FnMut(&wire::TaskOriginal) -> Result<(), String>,
 ) -> Result<Map<String, Value>, TaskError> {
     if crate::actions::blocked() {
@@ -139,9 +145,11 @@ pub(crate) fn run_task(
             .map_err(|_| TaskError::unknown())
             .and_then(|bytes| outcome(&original, &bytes));
     }
-    if recover {
-        return Err(TaskError::unknown());
-    }
+    let context = match mode {
+        TaskReview::Check => return Err(TaskError::unknown()),
+        TaskReview::Native => Vec::new(),
+        TaskReview::Board(lines) => lines,
+    };
     if actions.reviewing.swap(true, Ordering::AcqRel) {
         return Err(TaskError::not_sent(
             "Finish the open team confirmation first.",
@@ -171,8 +179,8 @@ pub(crate) fn run_task(
             "The complete task plan could not be prepared.",
         ));
     }
-    let confirmed =
-        confirm(app, &original.plan, review, labels.as_ref()).map_err(TaskError::not_sent)?;
+    let confirmed = confirm(app, &original.plan, review, labels.as_ref(), context)
+        .map_err(TaskError::not_sent)?;
     if confirmed.0 != original.intent || !read.current() {
         return Err(TaskError::not_sent(
             "The selected service changed during confirmation.",

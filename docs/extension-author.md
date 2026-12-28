@@ -194,6 +194,10 @@ Put `engine` and `workflow` together on the `board.tasks/1` contribution.
 This requires workspace page API 1.2. The optional session tab retains its
 own 1.0 requirement. The same board render permissions apply. The engine
 cannot launch agents, issue commands or change native project Tasks.
+The [owner's native handoff](extension-team-engine.md#send-work-to-a-native-team)
+is a separate desktop action. An author can make an assigned developer task
+easy to review with a self-contained title under 512 UTF-8 bytes. Leave out
+secrets. Never assume a native task exists from board state alone.
 
 * Set `engine.api` to `team.engine/1`. Set `roles` to one entry per workflow
   stage in order. Use 2–12 stages, starting with `developer` and ending

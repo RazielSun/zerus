@@ -268,7 +268,7 @@ pub(crate) fn run(
             "The exact team action is unavailable or changed. Read it again.",
         );
     };
-    let confirmed = match confirm(&app, &plan, review, labels.as_ref()) {
+    let confirmed = match confirm(&app, &plan, review, labels.as_ref(), Vec::new()) {
         Ok(confirmed) => confirmed,
         Err(message) => return failed(&call, "person_gesture_cancelled", &message),
     };
@@ -393,6 +393,7 @@ fn confirm(
     plan: &wire::Plan,
     review: wire::Review,
     labels: Option<&Labels>,
+    context: Vec<Text>,
 ) -> Result<Confirmed, String> {
     let window = crate::main_window(app).ok_or("The main window is unavailable.")?;
     // Opening a notification is also its read receipt. The same native
@@ -407,7 +408,7 @@ fn confirm(
         }
         return Err("Read the exact lead notice again.".into());
     }
-    let prompt = match labels {
+    let mut prompt = match labels {
         Some(labels) => team_confirmation::action(plan, &review, labels)
             .ok_or("Read the exact team action again before confirming.")?,
         None if plan.requires_autonomy_review() => {
@@ -415,6 +416,7 @@ fn confirm(
         }
         None => legacy_action_prompt(&review),
     };
+    prompt.body.extend(context);
     let accepted = show_confirmation(app, &window, &prompt);
     Confirmed::after_dialog(review, accepted).ok_or_else(|| {
         crate::native_text::render(&zerus_client_core::text!(
@@ -453,7 +455,7 @@ fn confirmation_body(lines: &[zerus_client_core::text::Text]) -> String {
 }
 
 mod tasks;
-pub(crate) use tasks::run_task;
+pub(crate) use tasks::{run_task, TaskReview};
 
 #[cfg(test)]
 mod tests;

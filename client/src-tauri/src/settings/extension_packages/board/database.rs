@@ -165,6 +165,45 @@ pub(in super::super) fn provision(dir: &Path, key: &str) -> Result<()> {
     Ok(())
 }
 
+// A handed-off attempt must stay spent even if the separate host history
+// is lost. No credentials or native task data enter the public board log.
+pub(in super::super) fn handoff_witness(
+    dir: &Path,
+    key: &str,
+    task: &str,
+    attempt: u32,
+    reserve: Option<&str>,
+) -> Result<Option<String>> {
+    let db = database(dir, key, false)?;
+    if !super::engine::available(&db)? {
+        return Err(Error::Storage);
+    }
+    if let Some(request) = reserve {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS native_handoffs(
+            task TEXT NOT NULL REFERENCES team_keys(task), attempt INTEGER NOT NULL,
+            request TEXT UNIQUE NOT NULL, PRIMARY KEY(task,attempt)) STRICT;",
+        )?;
+        tx.execute(
+            "INSERT INTO native_handoffs VALUES(?,?,?)",
+            params![task, attempt, request],
+        )?;
+        tx.commit()?;
+        return Ok(Some(request.to_owned()));
+    }
+    if !db.table_exists(None, "native_handoffs")? {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT request FROM native_handoffs WHERE task=? AND attempt=?",
+            params![task, attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(in super::super) fn ensure_removable(dir: &Path, key: &str) -> Result<()> {
     jobs::ensure_removable(&database(dir, key, false)?)
 }

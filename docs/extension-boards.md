@@ -364,3 +364,13 @@ in the current or rollback manifest can also refuse the entire package list,
 even with the package disabled. Keep a consistent pre-upgrade backup and use
 a compatible host to manage these packages. Rolling back a package does not
 downgrade its board database.
+
+If you use [native team handoffs](extension-team-engine.md#send-work-to-a-native-team),
+include the private `extension-handoffs-v1` directory in the same backup.
+The host retains the reviewed original locally, including the title, team,
+member and project identifiers. It also records the spent attempt on its
+board. Neither record enters a public board response. Restore the package
+store, boards and handoff history together from a current trusted snapshot
+with all writers stopped. Loss of the ledger with a surviving board marker
+blocks a new offer for that attempt. Complete loss or a coherent replacement
+of all evidence cannot be detected locally.

@@ -7,6 +7,8 @@ import { pageHidden } from "../../store/visibility";
 import { Dropdown } from "../lib/Dropdown";
 import { Icon } from "../lib/icons";
 import { TextArea, TextInput } from "../lib/TextField";
+import { agentTeamsAvailable } from "../../extensions/agentTeamAccess";
+import { TeamHandoff } from "./TeamHandoff";
 import { assignmentOrder } from "./BoardWorkflowPreview";
 import "../styles/engine-workspace.css";
 
@@ -375,6 +377,11 @@ function TaskDetail(props: Editor & { row: PlanTask; pick(task: PlanTask): void;
     <Show when={status === "vacant" && !eligible.length}>
       <p class="xb-alert">{role === "developer" ? tr("Add a developer to take this task.") : tr("Choose a reviewer who has not developed this task.")}</p>
       <Show when={lead}>{props.staff()}</Show>
+    </Show>
+    <Show when={status === "assigned" && role === "developer" && memberId && data.active.includes(memberId) &&
+      page.protected && page.role === "owner" && page.actor === "owner" && page.epoch &&
+      props.token === undefined && agentTeamsAvailable()}>
+      <TeamHandoff row={row} page={page} provider={props.provider} locked={props.locked} />
     </Show>
     <Show when={status === "assigned" && mine}>
       <button class="btn primary" type="button" disabled={props.locked} onClick={() => props.run({ op: "start", task, attempt })}>

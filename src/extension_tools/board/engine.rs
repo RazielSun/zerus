@@ -20,6 +20,12 @@ pub(super) fn describe() -> Value {
         "staff":"Use a granted member ID and one or both roles. Empty roles releases the member. Prior developers cannot review the same task.",
         "dispatch":"Create tasks after their prerequisites exist. Tick assigns eligible stages. Assign selects a specific eligible worker for a custom planner. Only the assigned token can start and submit.",
         "schedule":"Explicit opt-in to host-managed assignment in the desktop. Package store changes pause it. No shell, model access or session launch.",
+        "nativeHandoff":{
+            "surface":"desktop-owner","boardCommand":false,"role":"developer","status":"assigned",
+            "titleMaxBytes":512,"requiresConfirmation":true,
+            "effect":"The local owner can create a separate project task in a native team. The team chooses its worker. Board state and credentials stay separate.",
+            "recovery":"Extensions > More > Team handoffs. Check the original result. Never resubmit or infer acceptance from the board."
+        },
         "lifecycle":"Accept advances a stage. Return follows the pinned rules. Restart requires escalation. Archive clears a settled plan, keeping the journal and reserving old IDs.",
         "example":{"action":"engine","engine":{"op":"create","task":"check","title":"Review","dependsOn":[]}}
     })
@@ -168,6 +174,17 @@ pub(super) fn confirms(req: &Value, r: &Value, rev: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_handoff_is_discoverable_but_has_no_board_command() {
+        let guide = describe();
+        let handoff = &guide["nativeHandoff"];
+        assert_eq!(handoff["boardCommand"], false);
+        assert_eq!(handoff["requiresConfirmation"], true);
+        assert_eq!(handoff["role"], "developer");
+        assert!(guide["operations"].get("handoff").is_none());
+        assert!(serde_json::from_value::<Command>(json!({"op":"handoff"})).is_err());
+    }
+
     #[test]
     fn assignment_receipt_requires_the_selected_worker_exactly_once() {
         let id = "00000000-1111-4444-aaaa-000000000001";
