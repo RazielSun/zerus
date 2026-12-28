@@ -369,6 +369,21 @@ impl Changes {
         self.wait_for_bindings(QUIET, Some(Instant::now() + Duration::from_millis(200)), stage_timeout);
     }
 
+    // Outside the writer gate, leave room for the last 40 ms drain within
+    // one idle poll. A late binding or loss wakes us just like the marker.
+    // Only the ordinary drain can prove delivery.
+    pub fn wait_for_membership_marker(&self) {
+        let Some(started) = self.barrier_started else { return };
+        if !self.pending.contains(&self.marker) {
+            return;
+        }
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let delivered = Arc::clone(&state.delivered);
+        let remaining = Duration::from_millis(160).saturating_sub(started.elapsed());
+        drop(delivered.wait_timeout_while(state, remaining, |s| !s.restart && s.events.is_empty())
+            .unwrap_or_else(|e| e.into_inner()));
+    }
+
     fn wait_for_bindings(&self, first: Duration, stop: Option<Instant>, stage_timeout: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let delivered = Arc::clone(&state.delivered);

@@ -13128,10 +13128,11 @@ window to five seconds from the first failure for a verified set of
 Elsewhere the smaller set requires full saved-row coverage for an
 extension and gets up to the previous walk duration, capped at five
 seconds. A current page with unmatched stamps gets only the original
-window. On Linux, if publication is still behind at the 100 ms recheck,
-Watch can already request the bounded live read. The grace period is
-250 ms on macOS and 500 ms elsewhere. New activity can request another
-probe during recovery. See the [live read measurements](benchmarks/2026-12-28-live-admission.md).
+window. On Linux and macOS, if publication is still behind at the
+100 ms recheck, Watch can request a bounded live read. The grace
+period is 500 ms elsewhere. New activity can request another probe
+during recovery. See the [live read measurements](benchmarks/2026-12-28-live-admission.md)
+and [macOS recheck trials](benchmarks/2026-12-28-live-recheck.md).
 Above 20 terminals, the extension requires a delayed index and no
 queued listing. While cost pacing delays a first walk requested solely
 for a pending index publication (including a saved-row check), or
@@ -13281,7 +13282,12 @@ delivery barrier on macOS. Only a verified match for the same database, epoch,
 generation, revision and both sets of directory stamps can update the
 directory witness. Gap and coverage checks still run with the gate held.
 New native keys and controls follow the ordinary update or restart path.
-See the [50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md).
+If the macOS marker is late on the first empty drain, the worker can
+carry that verified roster check to its single retry. Outside the writer
+gate it waits for an event until 160 ms from the marker, leaving the
+usual 40 ms for the retry. A second incomplete empty drain still requires
+a census. See the [50,000-row collision tests](benchmarks/2026-12-26-watch-follow-up.md)
+and [cache replacement trials](benchmarks/2026-12-28-live-recheck.md#unrelated-cache-replacements).
 
 On macOS before taking the gate the worker can spend up to 60 ms collecting
 further keys through FSEvents markers. The stream requests immediate
