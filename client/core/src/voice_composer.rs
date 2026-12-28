@@ -159,13 +159,17 @@ impl Target {
             return message["conversation_id"] == self.conversation;
         }
         message["first_session_id"] == self.session_id
-            && message["conversation_id"].as_str().is_some_and(|id| id.is_empty() || canonical_uuid(id))
+            && message["conversation_id"]
+                .as_str()
+                .is_some_and(|id| id.is_empty() || canonical_uuid(id))
     }
 
     fn can_record(&self) -> bool {
         if self.first_message {
-            return !self.draft_only && self.conversation.is_empty()
-                && canonical_uuid(&self.session_id) && canonical_uuid(&self.run);
+            return !self.draft_only
+                && self.conversation.is_empty()
+                && canonical_uuid(&self.session_id)
+                && canonical_uuid(&self.run);
         }
         self.draft_only || (!self.run.is_empty() && !self.conversation.is_empty())
     }
@@ -2103,12 +2107,10 @@ impl VoiceComposer {
             }) => {
                 if generation == self.generation && request == self.profile_generation {
                     self.profiles(reply, &target);
-                    if self
-                        .countdown
-                        .as_ref()
-                        .is_some_and(|send| self.selected_profile() != send.chosen
-                            || (self.capture_video && !self.video_supported))
-                    {
+                    if self.countdown.as_ref().is_some_and(|send| {
+                        self.selected_profile() != send.chosen
+                            || (self.capture_video && !self.video_supported)
+                    }) {
                         self.countdown = None;
                     }
                 }
@@ -2212,8 +2214,10 @@ impl VoiceComposer {
             "detail",
         ];
         let mut keys: HashSet<&str> = proof.keys().map(String::as_str).collect();
-        if self.target.first_message && (!keys.remove("first_session_id")
-            || proof["first_session_id"] != self.target.session_id) {
+        if self.target.first_message
+            && (!keys.remove("first_session_id")
+                || proof["first_session_id"] != self.target.session_id)
+        {
             return false;
         }
         let generation = integer(proof.get("generation"));
@@ -2236,7 +2240,8 @@ impl VoiceComposer {
             && proof.get("request_id") == request.get("request_id")
             && field("message_id") == self.id
             && field("run_id") == self.target.run
-            && proof.get("conversation_id").and_then(Value::as_str) == Some(&self.target.conversation)
+            && proof.get("conversation_id").and_then(Value::as_str)
+                == Some(&self.target.conversation)
             && proof
                 .get("intent")
                 .is_some_and(|intent| intent.is_object() && json_equal(intent, &self.intent()))

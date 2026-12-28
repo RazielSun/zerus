@@ -3,7 +3,7 @@ import {
   extensionOption, extensionOptions, optionIds, setExtensionOption, type OptionId,
 } from "../../../extensions/options";
 import {
-  AGENT_TEAMS_ID, extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
+  AGENT_TEAMS_ID, isRequiredExtension, extensionConfigured, extensionEnabled, extensionIds, extensions, extensionsReady, featureContract, featureSupported, setExtensionEnabled, type ExtensionId,
 } from "../../../extensions/registry";
 import { tr, trNoop } from "../../../i18n";
 import { settingNeedsRetry, settingsAvailable } from "../../../store/settings";
@@ -50,8 +50,11 @@ const groups = {
   "activity.reply": activity, "activity.history": activity, "activity.tasks": activity,
   "tasks.attachment": tasks, "teams.phase": tasks,
 } satisfies Record<(typeof extensions)[ExtensionId]["slot"], string>;
-const sectionTitle = (id: ExtensionId) => id === AGENT_TEAMS_ID ? tasks : groups[extensions[id].slot];
-const sections = [...new Set(Object.values(groups))].map(title => ({
+function sectionTitle(id: ExtensionId) {
+  const feature = extensions[id];
+  return "group" in feature ? feature.group : groups[feature.slot];
+}
+const sections = [...new Set([...Object.values(groups), ...extensionIds.map(sectionTitle)])].map(title => ({
   title, ids: extensionIds.filter(id => sectionTitle(id) === title),
 }));
 const featureIcons = {
@@ -120,17 +123,18 @@ function ExtensionSetting(props: { id: ExtensionId; expanded: boolean; select(id
   const status = saveStatus();
   const change = (on: boolean) => status.save(() => setExtensionEnabled(props.id, on));
   const feature = extensions[props.id];
-  const enabled = () => extensionConfigured(props.id);
-  const paused = () => enabled() && extensionsPaused();
-  const available = () => featureSupported(props.id) && settingsAvailable();
+  const required = isRequiredExtension(props.id);
+  const enabled = () => required || extensionConfigured(props.id);
+  const paused = () => !required && enabled() && extensionsPaused();
+  const available = () => featureSupported(props.id) && (required || settingsAvailable());
   const details = createMemo(() => featureDetails(props.id));
   const link = relatedSettings[props.id];
   return <ExtensionCard kind="feature" id={props.id} title={tr(feature.label)} location={details().location}
-    icon={<Icon name={featureIcons[feature.slot]} size={17} />} summary={tr(feature.hint)}
-    status={!available() ? tr("Unavailable") : paused() ? tr("Paused for diagnostics") : enabled() ? tr("Enabled") : tr("Disabled")}
+    icon={<Icon name={"icon" in feature ? feature.icon : featureIcons[feature.slot]} size={17} />} summary={tr(feature.hint)}
+    status={!available() ? tr("Unavailable") : required ? tr("Required") : paused() ? tr("Paused for diagnostics") : enabled() ? tr("Enabled") : tr("Disabled")}
     tone={!available() || paused() ? "neutral" : enabled() ? "active" : "muted"}
     expanded={props.expanded} onExpand={open => props.select(open ? props.id : undefined)}
-    control={<Switch label={feature.label} checked={enabled()} disabled={!available() || status.disabled()}
+    control={!required && <Switch label={feature.label} checked={enabled()} disabled={!available() || status.disabled()}
       onChange={change} />}
     footer={<>
         <Show when={feature.slot === "messaging.adapter" && settingNeedsRetry("extensions/" + props.id)} fallback={status.error}>
@@ -295,7 +299,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     });
   });
   const disabled = (id: ExtensionId) => id === AGENT_TEAMS_ID
-    ? teamsPreviewState() === "off" : settingsAvailable() && !extensionConfigured(id);
+    ? teamsPreviewState() === "off" : !isRequiredExtension(id) && settingsAvailable() && !extensionConfigured(id);
   const launcherStatus = saveStatus();
   const hidden = createMemo(() => adapters().filter(entry => entry.launcher && !launcherVisible(entry.launcher)));
   const counts = createMemo(() => ({

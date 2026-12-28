@@ -20,7 +20,7 @@ it("admits every shipped registration without reading preferences or importing i
     "session.goal" | "session.plan" | "session.claude-loops" | "session.usage-breakdown"
   >();
   expectTypeOf<ExtensionFor<"messaging.adapter">>().toEqualTypeOf<"messaging.telegram">();
-  expect(extensionIds).toHaveLength(20);
+  expect(extensionIds).toHaveLength(21);
   const slots = new Set<string>();
   for (const id of extensionIds) {
     const contract = featureContract(id);
@@ -72,6 +72,9 @@ it("isolates an incompatible registration from both reads and writes and never r
 
 it("never maps a native service to a preference or a profile switch", async () => {
   const api = await import("./registry");
+  expect(api.profileExtensionIds).not.toContain(api.TASKS_ID);
+  expect(api.preferenceIds).not.toContain(api.TASKS_ID);
+  expect(await api.setExtensionEnabled(api.TASKS_ID, false)).toBe(false);
   expect(api.profileExtensionIds).not.toContain(api.AGENT_TEAMS_ID);
   expect(api.preferenceIds).not.toContain(api.AGENT_TEAMS_ID);
   expect(await api.setExtensionEnabled(api.AGENT_TEAMS_ID, true)).toBe(false);

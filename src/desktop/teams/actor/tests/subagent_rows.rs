@@ -319,7 +319,7 @@ mod source_text {
     pub(super) fn files() -> Vec<PathBuf> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut found = Vec::new();
-        for dir in ["src", "crates", "client/core/src"] {
+        for dir in crate::CLI_SOURCES.into_iter().chain(["crates", "client/core/src", "extensions/tasks/board/src", "extensions/team-planner/src"]) {
             read(&root.join(dir), &mut found);
         }
         found

@@ -233,7 +233,7 @@ first-round return with the same rule as the board.
   `nextRound` and `escalated`. Read the current task for its latest state.
   An offline replica checks each event against that task's original rules.
 
-For the [modularity benchmark](team-extension-design.md#teams-as-a-modularity-benchmark)
+For the [modularity benchmark](team-extension-design.md#what-the-linked-planner-can-do)
 two independent local packages use identical task IDs and different return
 destinations. It exercises only synthetic data.
 

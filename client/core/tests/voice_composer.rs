@@ -682,7 +682,10 @@ fn a_cold_cache_asks_and_a_changed_composer_sends_nothing() {
 #[test]
 fn automatic_finish_keeps_its_countdown_after_a_required_confirmation() {
     let mut driver = Driver::new(
-        Target { warning: "Cold cache".into(), ..target() },
+        Target {
+            warning: "Cold cache".into(),
+            ..target()
+        },
         preferences(),
     );
     let effects = driver.composer.press();
@@ -1843,9 +1846,18 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
         ..target()
     };
     for unavailable in [
-        Target { first_message: false, ..first.clone() },
-        Target { session_id: String::new(), ..first.clone() },
-        Target { run: String::new(), ..first.clone() },
+        Target {
+            first_message: false,
+            ..first.clone()
+        },
+        Target {
+            session_id: String::new(),
+            ..first.clone()
+        },
+        Target {
+            run: String::new(),
+            ..first.clone()
+        },
     ] {
         let mut d = Driver::new(unavailable, preferences());
         assert!(!d.shown().voice_enabled);
@@ -1855,7 +1867,9 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
     assert!(d.shown().voice_enabled);
     let effects = d.composer.press();
     d.take(effects);
-    let (token, Call::Voice { payload, .. }) = d.call() else { panic!() };
+    let (token, Call::Voice { payload, .. }) = d.call() else {
+        panic!()
+    };
     assert_eq!(payload["first_session_id"], first.session_id);
     assert_eq!(payload["expected_conversation_id"], "");
     let mut services = providers();
@@ -1868,9 +1882,19 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
     let draft = d.save(true);
     assert_eq!(draft.form_state["first_session_id"], first.session_id);
     for changed in [
-        Target { session_id: id(53), ..first.clone() },
-        Target { run: id(54), ..first.clone() },
-        Target { first_message: false, conversation: id(55), ..first.clone() },
+        Target {
+            session_id: id(53),
+            ..first.clone()
+        },
+        Target {
+            run: id(54),
+            ..first.clone()
+        },
+        Target {
+            first_message: false,
+            conversation: id(55),
+            ..first.clone()
+        },
     ] {
         let mut d = Driver::with_draft(changed, preferences(), Some(draft.clone()));
         d.profiles(services.clone());
@@ -1885,12 +1909,17 @@ fn first_recording_requires_exact_session_and_survives_preview_reload() {
     d.take(effects);
     assert!(d.shown().countdown.is_none());
     d.save(true);
-    let (token, Call::Voice { payload, .. }) = d.call() else { panic!() };
+    let (token, Call::Voice { payload, .. }) = d.call() else {
+        panic!()
+    };
     assert_eq!(payload["first_session_id"], first.session_id);
     assert_eq!(payload["expected_run_id"], first.run);
     assert_eq!(payload["expected_conversation_id"], "");
-    d.answer(token, Ok(json!({"schema":1,"message":{"id":payload["request_id"],
-        "run_id":first.run,"conversation_id":"","first_session_id":id(53)}})));
+    d.answer(
+        token,
+        Ok(json!({"schema":1,"message":{"id":payload["request_id"],
+        "run_id":first.run,"conversation_id":"","first_session_id":id(53)}})),
+    );
     assert_eq!(d.composer.state(), State::Uncertain);
 }
 

@@ -14,6 +14,9 @@
 //! Same-user limit: this is no boundary against a process of the same user
 //! that writes Zerus state files directly; it removes the accidental-use class
 //! and records the message identity with every action.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod ancestry;
+pub(crate) mod environment;
 use crate::state::{self, person_turn};
 use serde_json::{json, Value};
 

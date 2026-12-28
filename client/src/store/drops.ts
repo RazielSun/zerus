@@ -1,3 +1,4 @@
+import { isWorkspaceRoute, workspaceRoutes } from "../extensions/workspaceRoutes";
 import { createSignal } from "solid-js";
 import * as bridge from "../bridge";
 import { computerFresh } from "./catalog";
@@ -57,7 +58,7 @@ const filePaths = (paths: string[]) => paths.filter((path) => !nonFileUrl(path))
  * a key: the drop must go to the target the drag entered with.
  */
 export function routeDrop(s: DropState): DropRoute {
-  if (!s.selected || s.tab === "taskview") return { kind: "none" };
+  if (!s.selected || (isWorkspaceRoute(s.tab) && !workspaceRoutes[s.tab].acceptFiles)) return { kind: "none" };
   if (s.tab === "terminal") {
     return s.online && s.terminal.connected && s.terminal.generation !== 0
       ? { kind: "terminal", key: `${s.selected}\n${s.terminal.generation}` } : { kind: "none" };

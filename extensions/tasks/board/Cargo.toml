@@ -1,0 +1,13 @@
+[package]
+name = "zerus-tasks-board"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+description = "Tasks extension board rules, bounded desktop projections and review policy"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", default-features = false }

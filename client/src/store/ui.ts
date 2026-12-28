@@ -1,3 +1,4 @@
+import { isWorkspaceRoute, workspaceRoutes, type WorkspaceRoute } from "../extensions/workspaceRoutes";
 import { resetSearchScope } from "./searchScope";
 import { stableBlocks, countBlocks, countRow } from "./countBlocks";
 import { batch, mapArray, createEffect, createMemo, createSignal, untrack } from "solid-js";
@@ -70,13 +71,16 @@ export function showProfileUsage({ id, provider, label, machine, host }: UsagePr
 createEffect(() => { if (page() !== "analytics") setAnalyticsProfile(undefined); });
 const [selectedKey, setSelectedKeyRaw] = createSignal<string | undefined>();
 export { selectedKey };
-/** Task View belongs to an explicit task navigation, not the next session. */
+/** Some workspace tabs are bound to an explicit selection. */
 export function setSelectedKey(value?: string | ((previous: string | undefined) => string | undefined)) {
   return batch(() => {
     const previous = untrack(selectedKey);
     const next = setSelectedKeyRaw((current) => typeof value === "function" ? value(current) : value);
-    if (next !== previous) forgetListReveal();
-    if (next !== previous && untrack(detailTab) === "taskview") setDetailTab("activity");
+    if (next !== previous) {
+      forgetListReveal();
+      const tab = untrack(detailTab);
+      if (isWorkspaceRoute(tab) && workspaceRoutes[tab].closeOnSelection) setDetailTab("activity");
+    }
     if (previous && next !== previous && untrack(detailTab) === "terminal" &&
         untrack(() => catalog.rows[previous]?.discovered && !(next && catalog.rows[next]?.discovered))) setDetailTab("activity");
     return next;
@@ -98,7 +102,7 @@ export const accountFilterSet = createMemo(() => new Set(accountFilter()));
 export const [folderFilter, setFolderFilter] = createSignal<FolderScope>();
 export const [multi, setMulti] = createStore<Partial<Record<string, boolean>>>({});
 export const [peek, setPeek] = createSignal(false);
-export type DetailTab = "activity" | "terminal" | "native" | "processes" | "taskview" | "team" | "board";
+export type DetailTab = "activity" | "terminal" | "native" | "processes" | WorkspaceRoute;
 export const [detailTab, setDetailTab] = createSignal<DetailTab>("activity");
 const [latestRequests, setLatestRequests] = createSignal(0);
 /**

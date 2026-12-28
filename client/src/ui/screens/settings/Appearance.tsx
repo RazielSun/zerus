@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, lazy, Suspense } from "solid-js";
 import { windowLayer, setWindowLayer } from "../../../store/windowLayer";
 import { columnSize, defaultPageWidth, pageWidths } from "../../components/CenteredPage";
-import { workspaceWidths } from "../../../extensions/workspace";
+import { workspaceWidths } from "../../../extensions/workspacePages";
 import { motionReduced } from "../../motion";
 import { Icon } from "../../lib/icons";
 import { setContentScale, toast } from "../../../store/ui";

@@ -12,7 +12,7 @@ import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
 import { agentPreviews } from "../../store/agyPreview";
 import { teams } from "../../store/teams";
-import { extensionEnabled, extensionIds, preferenceIds, setExtensionEnabled } from "../../extensions/registry";
+import { extensionEnabled, extensionIds, isRequiredExtension, preferenceIds, setExtensionEnabled } from "../../extensions/registry";
 import { extensionOption, extensionOptions, optionIds, setExtensionOption } from "../../extensions/options";
 import { packages } from "../../extensions/packages";
 import { DEFAULTS, settingsReady, STORAGE_KEY } from "../../store/settings";
@@ -219,7 +219,7 @@ it("keeps an exact search destination for each grouped extension", async () => {
   expect(find("[data-found]")?.closest(".set-group")?.querySelector("h3")?.textContent).toBe("Tasks and Teams");
   expect(find("[data-found] .extension-disclosure").getAttribute("aria-expanded")).toBe("true");
   expect(find("[data-found] .extension-panel").textContent).toContain("Agent Teams (preview)");
-  expect(document.querySelectorAll(".extension-setting .extension-control [role=switch]")).toHaveLength(extensionIds.length);
+  expect(document.querySelectorAll(".extension-setting .extension-control [role=switch]")).toHaveLength(extensionIds.filter(id => !isRequiredExtension(id)).length);
 });
 
 it("opens a card from the keyboard, keeps owner settings visible and only navigates on request", async () => {
@@ -685,4 +685,17 @@ it("manages Agent Teams through the native switch, including the live-team confi
   find("dialog[open] .solid-danger").click();
   expect(preview.mock.calls).toEqual([[true], [false]]);
   expect(preference).not.toHaveBeenCalledWith("extensions/workspace.agent-teams", expect.anything());
+});
+
+it("explains why Tasks stays on and offers no preference switch", async () => {
+  await settingsReady;
+  setSection("extensions");
+  mount();
+  type(find(".extension-tools input"), "workspace.tasks");
+  const card = find('[data-setting="workspace.tasks"]');
+  expect(card.closest(".set-group")?.querySelector("h3")?.textContent).toBe("Tasks and Teams");
+  expect(card.querySelector(".extension-status")?.textContent).toBe("Required");
+  expect(card.querySelector("[role=switch]")).toBeNull();
+  card.querySelector<HTMLButtonElement>(".extension-disclosure")!.click();
+  expect(card.querySelector(".extension-panel")?.textContent).toContain("track assignments and reports");
 });

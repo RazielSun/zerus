@@ -40,6 +40,8 @@ export function featureDetails(id: ExtensionId): Details {
       return { location: tr("Details"), requirement: tr("Requires recorded request or context data for this session.") };
     case "composer.recording":
       return { location: tr("Composer"), requirement: tr("Voice recording needs microphone access, and video support varies by device.") };
+    case "workspace.tasks":
+      return { location: tr("Sessions"), requirement: tr("Tasks stays on because sessions and Agent Teams use it to track assignments and reports.") };
     case "tasks.image-previews":
       return { location: tr("Task View"), requirement: tr("The task needs an image attachment that Zerus can preview.") };
     case "workspace.agent-teams":

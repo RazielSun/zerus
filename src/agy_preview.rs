@@ -155,7 +155,7 @@ fn caller_is_agent(args: &[String]) -> bool {
         return true;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if mutation(args) && crate::tasks::person::check().is_err() {
+    if mutation(args) && crate::caller::ancestry::check().is_err() {
         return true;
     }
     let _ = args;

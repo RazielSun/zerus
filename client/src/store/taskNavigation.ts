@@ -1,4 +1,4 @@
-import { createSignal, createEffect, createRoot } from "solid-js";
+import { createSignal, createEffect, createRoot, onCleanup } from "solid-js";
 import { orderedRows } from "./catalog";
 import { groupOf } from "./organization";
 import { detailTab, page, selected, selectedKey, setPage, setSelectedKey, setDetailTab, setSubagentOpen, subagentOpen } from "./ui";
@@ -38,27 +38,32 @@ export function linkBoard(): () => boolean {
   return () => board().every((value, at) => value === before[at]);
 }
 
-const params = new URLSearchParams(location.search);
-if (params.has("task") || params.get("page") === "tasks") createRoot((dispose) => {
-  let opened = false;
-  createEffect(() => {
-    const project = params.get("project") ?? (selected() ? groupOf(selected()!.key) : undefined);
-    const row = project ? orderedRows().find((s) => s.state !== "archived" && groupOf(s.key) === project) : selected();
-    if (!row) return;
-    if (!opened) { opened = true; openTasks(project, row.key); }
-    const ref = params.get("task");
-    if (!ref) { dispose(); return; }
-    const task = tasks.project() === project ? tasks.tasks().find((t) => t.uuid === ref || t.id === ref || t.ref === ref) : undefined;
-    if (task && project) { openTask(project, task.uuid); dispose(); }
-    // A windowed list loads some rows of each stage: a task named by its UUID
-    // opens anyway, and Task View reads it on its own. A short reference
-    // beyond the window is resolved by one bounded read that checks it.
-    else if (project && tasks.project() === project && tasks.windowed() && tasks.loaded()) {
-      if (UUID.test(ref)) openTask(project, ref.toLowerCase());
-      else if (SHORT_REFERENCE.test(ref)) {
-        void openLinkedReference(project, ref, { resolve: resolveTaskReference, open: openTask, notify, unchanged: linkBoard() });
+export function followTaskLink() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has("task") && params.get("page") !== "tasks") return;
+  const stop = createRoot(dispose => {
+    let opened = false;
+    createEffect(() => {
+      const project = params.get("project") ?? (selected() ? groupOf(selected()!.key) : undefined);
+      const row = project ? orderedRows().find((s) => s.state !== "archived" && groupOf(s.key) === project) : selected();
+      if (!row) return;
+      if (!opened) { opened = true; openTasks(project, row.key); }
+      const ref = params.get("task");
+      if (!ref) { dispose(); return; }
+      const task = tasks.project() === project ? tasks.tasks().find((t) => t.uuid === ref || t.id === ref || t.ref === ref) : undefined;
+      if (task && project) { openTask(project, task.uuid); dispose(); }
+      // A windowed list loads some rows of each stage: a task named by its UUID
+      // opens anyway, and Task View reads it on its own. A short reference
+      // beyond the window is resolved by one bounded read that checks it.
+      else if (project && tasks.project() === project && tasks.windowed() && tasks.loaded()) {
+        if (UUID.test(ref)) openTask(project, ref.toLowerCase());
+        else if (SHORT_REFERENCE.test(ref)) {
+          void openLinkedReference(project, ref, { resolve: resolveTaskReference, open: openTask, notify, unchanged: linkBoard() });
+        }
+        dispose();
       }
-      dispose();
-    }
+    });
+    return dispose;
   });
-});
+  onCleanup(stop);
+}

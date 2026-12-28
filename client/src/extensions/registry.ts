@@ -20,8 +20,13 @@ const slotVersions = {
   "teams.phase": { major: 1, minor: 0 },
 } as const satisfies Record<string, ApiVersion>;
 type Slot = keyof typeof slotVersions;
-type Registration = { activation?: "native"; slot: Slot; required: ApiVersion; label: string; hint: string };
+type Registration = {
+  slot: Slot; required: ApiVersion;
+  activation?: "native" | "required"; inspector?: string;
+  label: string; hint: string; group?: string; icon?: string;
+};
 
+export const TASKS_ID = "workspace.tasks";
 export const AGENT_TEAMS_ID = "workspace.agent-teams";
 
 // Only trusted, built-in client contributions. Keep the metadata inert so
@@ -129,6 +134,15 @@ export const extensions = {
     label: trNoop("Task links in Activity"),
     hint: trNoop("Show current assignments and links in task messages. The Tasks board and task actions stay available."),
   },
+  [TASKS_ID]: {
+    slot: "session.tab",
+    inspector: "tasks",
+    group: trNoop("Tasks and Teams"), icon: "list-todo",
+    activation: "required",
+    required: { major: 1, minor: 0 },
+    label: trNoop("Tasks"),
+    hint: trNoop("Organize project work, assign tasks to sessions and review results in the side panel."),
+  },
   "tasks.image-previews": {
     slot: "tasks.attachment",
     required: { major: 1, minor: 0 },
@@ -138,6 +152,7 @@ export const extensions = {
   [AGENT_TEAMS_ID]: {
     slot: "workspace.page",
     activation: "native",
+    group: trNoop("Tasks and Teams"),
     required: { major: 1, minor: 0 },
     label: trNoop("Agent Teams"),
     hint: trNoop("Plan work, assign tasks and review results with a team of agents on this computer."),
@@ -170,14 +185,23 @@ export function acceptsRegistration({ slot, required }: { slot: string; required
 const admitted = new Set(extensionIds.filter(id => acceptsRegistration(extensions[id])));
 export const featureSupported = (id: ExtensionId) => admitted.has(id);
 
-// A native service owns its state. Presentation profiles, the generic
+// Keep persisted side-panel routes discoverable without loading any screens.
+export const inspectorRoutes = extensionIds.flatMap(id => {
+  const item = extensions[id];
+  return "inspector" in item && featureSupported(id) ? [item.inspector] : [];
+});
+
+// Native and required services own their state. Presentation profiles, the generic
 // preference writer and a window's diagnostics pause cannot operate it.
 export type NativeExtensionId = {
   [K in ExtensionId]: (typeof extensions)[K] extends { activation: "native" } ? K : never
 }[ExtensionId];
-export type PreferenceExtensionId = Exclude<ExtensionId, NativeExtensionId>;
+export const isRequiredExtension = (id: ExtensionId) => (extensions[id] as Registration).activation === "required";
+export type PreferenceExtensionId = {
+  [K in ExtensionId]: (typeof extensions)[K] extends { activation: string } ? never : K
+}[ExtensionId];
 export const isPreferenceExtension = (id: ExtensionId): id is PreferenceExtensionId =>
-  (extensions[id] as Registration).activation !== "native";
+  (extensions[id] as Registration).activation === undefined;
 export const preferenceIds = extensionIds.filter(isPreferenceExtension);
 
 // Shared presentation profiles must never start a connection on another device.

@@ -271,7 +271,7 @@ pub(super) fn fresh_control(action: &str, args: &[String]) -> Result<Value> {
                             .into(),
                     );
                 }
-                crate::tasks::person::check().map_err(|error| error.to_string())?;
+                crate::caller::ancestry::check().map_err(|error| error.to_string())?;
             }
             store::Store::activate_fresh(&root())?;
             Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))

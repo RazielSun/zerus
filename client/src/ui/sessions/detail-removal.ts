@@ -1,3 +1,5 @@
+import { isWorkspaceRoute } from "../../extensions/workspaceRoutes";
+import { inspectorRoutes } from "../../extensions/registry";
 import type { DetailTab } from "../../store/ui";
 import type { InspectorTab } from "../../store/inspector";
 
@@ -30,8 +32,8 @@ export function watchDetailRemoval(port: {
         reported = true;
         const id = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(previous.sessionId ?? "")
           ? previous.sessionId! : "unavailable";
-        const tab = ["activity", "processes", "terminal", "native", "taskview"].includes(previous.route.tab) ? previous.route.tab : "unknown";
-        const inspector = ["plan", "details", "worktrees", "tasks", "closed"].includes(previous.route.inspector) ? previous.route.inspector : "unknown";
+        const tab = isWorkspaceRoute(previous.route.tab) || ["activity", "processes", "terminal", "native"].includes(previous.route.tab) ? previous.route.tab : "unknown";
+        const inspector = ["plan", "details", "worktrees", "closed", ...inspectorRoutes].includes(previous.route.inspector) ? previous.route.inspector : "unknown";
         port.report(`Zerus detail invariant: route=sessions/${tab}/${inspector}/${previous.route.child ? "child" : "parent"} session_id=${id} reason=removed_catalog_row_still_mounted`);
       });
     },

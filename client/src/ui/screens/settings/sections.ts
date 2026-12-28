@@ -9,7 +9,7 @@ import { ExtensionsSection } from "./Extensions";
 import { extensionOptions, optionIds } from "../../../extensions/options";
 import { extensionIds, extensions, extensionsReady, featureContract } from "../../../extensions/registry";
 import { packages } from "../../../extensions/packages";
-import { workspaceSettings, workspaceWidths } from "../../../extensions/workspace";
+import { workspaceSettings, workspaceWidths } from "../../../extensions/workspacePages";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
 import { KeyboardSection } from "./Keyboard";

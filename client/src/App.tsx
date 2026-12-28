@@ -7,11 +7,6 @@ import { BackgroundTasksChip } from "./ui/screens/BackgroundTasks";
 import { CleanupChip } from "./ui/screens/CleanupChip";
 import { worktreeReviewDialog } from "./store/worktreeCleanup";
 import { cleanupDialog } from "./store/terminationCleanup";
-import { taskAssignmentPopover } from "./store/taskAssignment";
-import { taskExecutorReview } from "./store/taskExecutors";
-import { taskStartReview } from "./store/taskStart";
-import { taskSettings } from "./store/taskSettings";
-import { taskCancellation } from "./store/taskCancel";
 import { ViewMemory } from "./ui/view-memory";
 import { For, Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { Rail } from "./ui/components/Rail";
@@ -59,11 +54,6 @@ const SettingsScreen = lazy(() => import("./ui/screens/Settings").then((m) => ({
 // New session and its child dialogs load the first time it opens
 // (`newSessionOpened`), and stay mounted from then on.
 const NewSessionDialog = lazy(() => import("./ui/sessions/NewSessionDialog").then((m) => ({ default: m.NewSessionDialog })));
-const TaskAssignmentPopover = lazy(() => import("./ui/screens/TaskAssignmentPopover"));
-const TaskExecutorReview = lazy(() => import("./ui/screens/TaskExecutorReview"));
-const TaskStartReview = lazy(() => import("./ui/screens/TaskStartReview"));
-const TaskSettingsDialog = lazy(() => import("./ui/screens/TaskSettingsDialog"));
-const TaskCancelDialog = lazy(() => import("./ui/screens/TaskCancelDialog"));
 const GoToDialog = lazy(() => import("./ui/sessions/GoToDialog").then((m) => ({ default: m.GoToDialog })));
 const ShortcutHelpDialog = lazy(() => import("./ui/sessions/ShortcutHelpDialog").then((m) => ({ default: m.ShortcutHelpDialog })));
 const PerfHost = lazy(() => import("./ui/PerfHost").then((m) => ({ default: m.PerfHost })));
@@ -178,11 +168,6 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
       <ActionDialogs />
       <Show when={cleanupDialog()}><Suspense><WorktreeCleanup /></Suspense></Show>
       <Show when={worktreeReviewDialog()}><Suspense><WorktreeReviewDialog /></Suspense></Show>
-      <Show when={taskAssignmentPopover()}><Suspense><TaskAssignmentPopover /></Suspense></Show>
-      <Show when={taskExecutorReview()}><Suspense><TaskExecutorReview /></Suspense></Show>
-      <Show when={taskStartReview()}><Suspense><TaskStartReview /></Suspense></Show>
-      <Show when={taskSettings.dialog()}><Suspense><TaskSettingsDialog /></Suspense></Show>
-      <Show when={taskCancellation()}><Suspense><TaskCancelDialog /></Suspense></Show>
       <Show when={goToOrigin()}><Suspense><GoToDialog /></Suspense></Show>
       <Show when={shortcutHelpOrigin()}><Suspense><ShortcutHelpDialog /></Suspense></Show>
       <Show when={newSessionOpened()}><Suspense><NewSessionDialog /></Suspense></Show>

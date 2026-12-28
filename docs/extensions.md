@@ -1,5 +1,7 @@
 # Extensions
 
+The built-in Tasks provider and legacy team planner are statically linked. See the [extension host design](extension-host-design.md) for ownership and release criteria.
+
 Open **Settings → Extensions** to manage this computer's providers,
 optional features and installed packages. Browse the offline **Catalog**
 to add views. A package selects supported metrics, filters, side panel cards,

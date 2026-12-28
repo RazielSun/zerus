@@ -13,6 +13,8 @@
 use crate::actions::{Exit, Invocation};
 use crate::attachments::{Attachment, MAX_ATTACHMENT_BYTES, MAX_TASK_ATTACHMENTS, MAX_TOTAL_BYTES};
 use crate::run::{run_limited, TooLarge};
+pub use crate::task_view::mutation::Stage;
+use crate::task_view::quick_review::valid_revision;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -30,25 +32,6 @@ pub struct TaskCall {
     pub args: Vec<String>,
     #[serde(default)]
     pub input: String,
-}
-
-/// A task's stage on the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stage {
-    Backlog,
-    Todo,
-    Done,
-}
-
-impl Stage {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Backlog => "backlog",
-            Self::Todo => "todo",
-            Self::Done => "done",
-        }
-    }
 }
 
 /// Who a task goes to (`targetArguments`).
@@ -72,13 +55,6 @@ fn with_project(mut args: Vec<String>, project: &str) -> Vec<String> {
 
 fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
-}
-
-pub(crate) fn valid_revision(revision: &str) -> bool {
-    revision.len() == 64
-        && revision
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 impl TaskCall {

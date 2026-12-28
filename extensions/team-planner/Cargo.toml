@@ -1,0 +1,15 @@
+[package]
+name = "zerus-team-planner"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Bundled scheduling rules for existing Zerus team.engine/1 boards"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+zerus-extension-contract = { path = "../../crates/extension-contract" }
+
+[dev-dependencies]
+serde_json = "1"
