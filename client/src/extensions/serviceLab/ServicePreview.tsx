@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
-import type { Snapshot, Surface } from "./snapshots";
+import type { Surface } from "../serviceViews";
+import type { Snapshot } from "./snapshots";
 
 type Action = (revision: number, id: number) => void;
 

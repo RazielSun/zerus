@@ -1818,6 +1818,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         settings::extension_packages::board::extension_board,
         settings::extension_packages::handoff::extension_team_handoff,
         settings::extension_packages::extension_packages_list,
+        settings::resident::extension_resident,
         settings::wasm_metrics::extension_wasm,
         settings::extension_packages::extension_package_contracts,
         settings::extension_packages::extension_package_preview,

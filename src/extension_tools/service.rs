@@ -1,4 +1,5 @@
-//! Developer experiment. Its transport cannot address a Zerus session.
+//! Shared bounded guest protocol. Lab fixtures and resident installations
+//! have disjoint stores, grants, admission and transports.
 use serde_json::json;
 use std::{ffi::OsString, process::ExitCode};
 
@@ -6,6 +7,8 @@ use std::{ffi::OsString, process::ExitCode};
 mod lab;
 #[cfg(target_os = "linux")]
 mod protocol;
+#[cfg(target_os = "linux")]
+pub(crate) mod resident;
 #[cfg(target_os = "linux")]
 mod sandbox;
 
@@ -62,5 +65,93 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
     let _ = directory;
     eprintln!("Service lab confinement unavailable");
+    ExitCode::FAILURE
+}
+
+#[cfg(target_os = "linux")]
+use protocol::Result;
+
+#[cfg(target_os = "linux")]
+fn module_bytes(module: &std::path::Path, sha256: &str) -> Result<Vec<u8>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(module)
+        .map_err(|_| "input")?;
+    let meta = file.metadata().map_err(|_| "input")?;
+    if !meta.is_file() || meta.len() > sandbox::MAX_MODULE as u64 {
+        return Err("size");
+    }
+    let mut bytes = Vec::new();
+    file.take(sandbox::MAX_MODULE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "input")?;
+    verified(&bytes, sha256)?;
+    Ok(bytes)
+}
+#[cfg(target_os = "linux")]
+fn now() -> Result<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "clock")?
+        .as_millis()
+        .try_into()
+        .map_err(|_| "clock")
+}
+
+#[cfg(target_os = "linux")]
+fn verified(module: &[u8], sha256: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if format!("{:x}", Sha256::digest(module)) != sha256 {
+        return Err("digest");
+    }
+    Ok(())
+}
+
+pub(super) fn run_resident(args: &[OsString]) -> ExitCode {
+    if matches!(args,[flag] if flag=="--help"||flag=="-h") {
+        return super::author::print_output("hgs extension resident --describe\nhgs extension resident < request.json\nLocal session service preview. See docs/resident-services.md. Review messages only in the desktop app.",true);
+    }
+    const SUPPORTED: bool = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if matches!(args,[flag] if flag=="--describe") {
+        let spec = json!({
+            "apiVersion":1,"kind":"resident","supported":SUPPORTED,"guest":"zerus_step_v1",
+            "scope":"one local Codex run","maxServices":4,"grantReview":"native desktop only",
+            "operations":["install","list","act","reject","revoke","retire"],
+            "requestBytes":8192,"responseBytes":65536,
+            "install":{"op":"install","id":"shift.desk","module":"shift.wasm","sha256":"<sha256>",
+                "target":{"name":"<local session>","sessionId":"<uuid>","runId":"<uuid>","conversationId":"<uuid>"},
+                "grants":{"session.observe/1":true,"session.send.review/1":true}},
+            "discovery":"hgs extension service --describe"
+        });
+        return super::author::print_output(&spec.to_string(), true);
+    }
+    if !args.is_empty() {
+        return ExitCode::from(2);
+    }
+    #[cfg(target_os = "linux")]
+    if SUPPORTED {
+        let reply = resident::request().and_then(|v| {
+            let text = v.to_string();
+            if text.len() >= 65536 {
+                Err("size")
+            } else {
+                Ok(text)
+            }
+        });
+        return match reply {
+            Ok(value) => super::author::print_output(&value, true),
+            Err(error) => {
+                eprintln!("{}", json!({"apiVersion":1,"error":error}));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    eprintln!("Resident services unavailable");
     ExitCode::FAILURE
 }

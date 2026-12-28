@@ -190,6 +190,24 @@ pub(crate) struct WorkSample {
     watch: bool,
 }
 impl WorkSample {
+    /// One pinned owner's bounded subtree. Unlike a display sample, a
+    /// changed, missing or unverifiable candidate must never establish idle.
+    #[cfg(target_os = "linux")]
+    pub(in crate::state) fn scoped_work(
+        record: &Value,
+        scope: &BTreeMap<u32, (ProcessRow, String)>,
+    ) -> Option<bool> {
+        let root = u32::try_from(record["pid"].as_u64()?).ok()?;
+        let rows = scope.iter().map(|(&pid, (row, _))| (pid, Process::from(*row))).collect();
+        let rows = verified_table(record, rows, Some(&scope.get(&root)?.1)).ok()?;
+        if rows.len() != scope.len()
+            || rows.iter().any(|(pid, row)| row.birth != scope[pid].1)
+        {
+            return None;
+        }
+        Some(!roots(record, &rows).is_empty())
+    }
+
     pub(crate) fn watch() -> Self {
         Self {
             rows: None,

@@ -1,0 +1,50 @@
+@layer components {
+  .resident-services {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 18px 20px;
+  }
+  .tab-body .resident-services { padding: 12px; }
+  .resident-body {
+    max-width: 780px;
+    margin-inline: auto;
+    display: grid;
+    gap: 16px;
+    overflow-wrap: anywhere;
+  }
+  .resident-body > header, .resident-card > header, .resident-card > footer, .resident-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .resident-body h2 { font-size: calc(var(--fs-base) * 1.27); font-weight: 600; }
+  .resident-body h3, .resident-body h4 { font-size: var(--fs-base); font-weight: 600; }
+  .resident-body p, .resident-card > header > div > bdi, .resident-card details, .resident-status,
+  .resident-view dt, .resident-view small { color: var(--z-color-text-2); font-size: var(--fs-xs); }
+  .resident-status.ready { color: var(--z-color-status-ready); }
+  .resident-card, .resident-view, .resident-review {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--z-color-card-border);
+    border-radius: var(--z-radius-md);
+    line-height: 1.45;
+  }
+  .resident-view { background: var(--z-color-card); }
+  .resident-view dl { display: grid; gap: 6px; }
+  .resident-view dl div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
+  .resident-view dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .resident-actions { justify-content: flex-start; }
+  .resident-actions .btn { max-width: 100%; height: auto; min-height: 30px; white-space: normal; }
+  .resident-actions bdi { min-width: 0; }
+  .resident-body .resident-warning { background: var(--z-color-warn-bg); color: var(--z-list-tone-attention); padding: 10px 12px; border-radius: var(--z-radius-md); }
+  .resident-review { border-color: var(--z-color-accent); }
+  .resident-review bdi, .resident-view bdi { white-space: pre-wrap; }
+  .resident-card summary { cursor: pointer; }
+  .resident-card code { display: block; margin-top: 6px; user-select: text; }
+}

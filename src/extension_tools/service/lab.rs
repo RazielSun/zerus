@@ -1,16 +1,11 @@
 //! Native lab supervisor. It can only read one synthetic session and deliver
 //! into that lab's inbox. No invocation ever runs a command for the provider.
-use super::{
-    protocol::{self, Event, Output, Result},
-    sandbox,
-};
+use super::protocol::{self, Event, Output, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use store::Store;
 use uuid::Uuid;
 
@@ -121,21 +116,7 @@ enum Request {
     },
 }
 
-fn now() -> Result<u64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "clock")?
-        .as_millis()
-        .try_into()
-        .map_err(|_| "clock")
-}
-
-fn verified(module: &[u8], sha256: &str) -> Result<()> {
-    if format!("{:x}", Sha256::digest(module)) != sha256 {
-        return Err("digest");
-    }
-    Ok(())
-}
+use super::{now, verified};
 
 impl Installation {
     fn pin(&self) -> Pin {
@@ -239,20 +220,7 @@ fn install(
     if !(1..=20_000).contains(&session) {
         return Err("target");
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
-        .open(module)
-        .map_err(|_| "input")?;
-    let meta = file.metadata().map_err(|_| "input")?;
-    if !meta.is_file() || meta.len() > sandbox::MAX_MODULE as u64 {
-        return Err("size");
-    }
-    let mut bytes = Vec::new();
-    file.take(sandbox::MAX_MODULE as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "input")?;
-    verified(&bytes, &sha256)?;
+    let bytes = super::module_bytes(module, &sha256)?;
     let output = protocol::step(&bytes, "", 0, Event::Init)?;
     if output.intent.is_some() {
         return Err("grant");

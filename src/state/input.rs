@@ -2912,12 +2912,43 @@ pub(super) fn submit_switched(name: &str, input: &[u8], job: &Value) -> Result<V
 #[derive(Clone, Copy)]
 enum Origin<'a> {
     Person,
+    #[cfg(target_os = "linux")]
+    Resident(&'a resident::Approved<'a>),
     /// Exact local terminal input with the caller outside the visible prefix unknown.
     NamespaceLocal,
     Answer,
     TechnicalReview,
     Recovery(recovery::Submission<'a>),
     KeepWarm(&'a str),
+}
+
+/// The service does not inherit the person's input rights. Pin the verified
+/// launch before entering the ordinary writer, which rechecks it under Root,
+/// at paste and at Enter. Never offer this message to a native queue.
+#[cfg(target_os = "linux")]
+pub(super) fn submit_resident(
+    approved: &resident::Approved<'_>,
+    record: &Value,
+) -> std::result::Result<(), resident::SendFailure> {
+    let witness = native_readiness::witness(record).ok_or(resident::SendFailure::NotOffered)?;
+    submit_core(
+        &approved.target().name,
+        approved.request(),
+        Origin::Resident(approved),
+        false,
+        SendMode::Ordinary,
+        None,
+        ProcessCheck::Pinned(Box::new(witness)),
+    )
+    .map(|_| ())
+    .map_err(|failure| match failure {
+        Failure::NotOffered(_witness) => {
+            #[cfg(test)]
+            eprintln!("resident refusal: {}", _witness.reason);
+            resident::SendFailure::NotOffered
+        }
+        Failure::Unknown(_) | Failure::TerminalRefusal(_) => resident::SendFailure::Unknown,
+    })
 }
 
 /// A keep-warm ping (`keep_warm::TEXT`) for ping `id`. Like a task reply it
@@ -3328,7 +3359,17 @@ fn submit_core(
     let receipt_path = root
         .join("input_receipts")
         .join(format!("{request_id}.json"));
-    let mut guard = Some(lock(None).map_err(unknown)?);
+    #[cfg(target_os = "linux")]
+    let bounded = matches!(origin, Origin::Resident(_));
+    #[cfg(not(target_os = "linux"))]
+    let bounded = false;
+    let mut guard = Some(if bounded {
+        writer_until(std::time::Instant::now() + Duration::from_secs(1))
+            .map_err(unknown)?
+            .ok_or_else(|| unknown("Extension send timed out waiting for state".into()))?
+    } else {
+        lock(None).map_err(unknown)?
+    });
     check_namespace_request(name, &request, &mut process).map_err(unknown)?;
     if terminal_outcome {
         if let Some(value) = outcome::duplicate(&root, name, &request, &digest) {
@@ -3382,6 +3423,12 @@ fn submit_core(
         return Err(refused(typed, "Verified send accepts only an ordinary message".into()));
     }
     let record = checked_record_gate(name, &request, &mut process, mode).map_err(|gate| gated(typed, gate))?;
+    #[cfg(target_os = "linux")]
+    if let Origin::Resident(approved) = origin {
+        if !approved.idle(&record) || effort::pending_applies(&record) || recovery::job_active(&record) {
+            return Err(gated(typed, Gate::NotIdle));
+        }
+    }
     // A shared label is resolved by the request's exact identities in the
     // input gate. Probing metadata earlier records a final ambiguity even
     // when the gate can select one holder or return a stale-send receipt.
@@ -3440,6 +3487,8 @@ fn submit_core(
     match origin {
         Origin::Recovery(id) => recovery::check_submission(&record, id).map_err(|e| refused(typed, e))?,
         Origin::KeepWarm(id) => keep_warm::check_submission(&record, id).map_err(|e| refused(typed, e))?,
+        #[cfg(target_os = "linux")]
+        Origin::Resident(_) => {}
         Origin::Person | Origin::NamespaceLocal | Origin::Answer | Origin::TechnicalReview => {}
     }
     mode.check_initial_send_gate(&record, &request_id).map_err(|gate| gated(typed, gate))?;
@@ -3579,6 +3628,18 @@ fn submit_core(
     let checked = match origin {
         Origin::Recovery(id) => read(name).and_then(|record| recovery::check_submission(&record, id)),
         Origin::KeepWarm(id) => read(name).and_then(|record| keep_warm::check_submission(&record, id)),
+        #[cfg(target_os = "linux")]
+        Origin::Resident(approved) => read(name).and_then(|current| {
+            if approved.idle(&current)
+                && codex_questions::outbox_questions_clear(&current, read_marks::question_budget()) == Ok(true)
+                && input_queue::codex_waiting(&current) == Ok(false)
+                && codex_queue::has_earlier(&current) == Ok(false)
+            {
+                Ok(())
+            } else {
+                Err("Extension target is no longer ready".into())
+            }
+        }),
         Origin::Person | Origin::NamespaceLocal | Origin::Answer | Origin::TechnicalReview => Ok(()),
     };
     if let Err(error) = checked {
@@ -3645,7 +3706,14 @@ fn submit_core(
         receipt["origin"] = json!("keep_warm");
         record["keep_warm_pending"] = json!({"request_id":request_id,"ping":id,"submitted_at":submitted_at});
     }
-    delivery::bind_sender(&mut receipt);
+    match origin {
+        #[cfg(target_os = "linux")]
+        Origin::Resident(approved) => {
+            receipt["origin"] = json!("extension");
+            receipt["extension_session_id"] = json!(approved.target().session_id);
+        }
+        _ => delivery::bind_sender(&mut receipt),
+    }
     // The marker may be published even when its write reports an error.
     if let Err(error) = receipt_index::persist(&receipt_path, &receipt) {
         cleanup();

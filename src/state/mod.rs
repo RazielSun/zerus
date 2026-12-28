@@ -72,6 +72,8 @@ pub(crate) use hooks::{codex_hook_definition, codex_hook_group, install_codex_ho
 mod hook_caller;
 pub(crate) mod hook_health;
 mod input;
+#[cfg(target_os = "linux")]
+pub(crate) mod resident;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_launch;
 pub(crate) use input::dialog_clause;

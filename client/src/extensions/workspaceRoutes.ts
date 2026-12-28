@@ -4,6 +4,7 @@ export const workspaceRoutes = {
   taskview: { composer: "native", acceptFiles: false, closeOnSelection: true },
   team: { composer: "activity", acceptFiles: true, closeOnSelection: false },
   board: { composer: "native", acceptFiles: true, closeOnSelection: false },
+  resident: { composer: "native", acceptFiles: false, closeOnSelection: true },
 } as const;
 
 export type WorkspaceRoute = keyof typeof workspaceRoutes;

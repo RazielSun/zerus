@@ -21,6 +21,8 @@ use std::{
 const POLL_EVENTS: usize = 16;
 
 pub(super) struct Runtime {
+    #[cfg(target_os = "linux")]
+    services: crate::extension_tools::resident::Worker,
     input_acknowledgment: super::input_acknowledgment::Worker,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     teams: team_extension::Worker,
@@ -124,6 +126,10 @@ impl Runtime {
         let route = super::question_route::Runtime::new(config, epoch);
         match fleet::Runtime::start(config, epoch, wake) {
             Ok(fleet) => Ok(Self {
+                #[cfg(target_os = "linux")]
+                services: crate::extension_tools::resident::Worker::start(
+                    &config.state, owner.clone(),
+                ),
                 input_acknowledgment: super::input_acknowledgment::Worker::default(),
                 fleet,
                 producer,
@@ -681,6 +687,8 @@ impl Runtime {
 
     pub fn drain(&mut self, store: &mut Store, timeout: Duration) -> Result<()> {
         self.stopping = true;
+        #[cfg(target_os = "linux")]
+        self.services.request_stop();
         self.activations.stop();
         self.details.stop();
         self.producer.close();
@@ -803,6 +811,10 @@ impl Runtime {
         #[cfg(windows)]
         {
             self.drained = self.swarm.drained() && self.drained;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.drained = self.services.drained() && self.drained;
         }
         Ok(self.drained)
     }

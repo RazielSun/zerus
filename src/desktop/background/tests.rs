@@ -56,6 +56,10 @@ impl Fixture {
         let owner = Arc::new(location.lock().unwrap());
         let mut broker = feed::Broker::new(&epoch);
         let runtime = Runtime {
+            #[cfg(target_os = "linux")]
+            services: crate::extension_tools::resident::Worker::start(
+                &config.state, owner.clone(),
+            ),
             input_acknowledgment: crate::desktop::input_acknowledgment::Worker::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             teams: team_extension::Worker::new(&config, &epoch, owner.clone()),
