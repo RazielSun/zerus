@@ -13223,6 +13223,14 @@ tree and the root Activity database `events.sqlite3` and its SQLite
 sidecars. Loss flags always reach the consumer. The delivery marker and
 the separate Activity journal reader are unchanged. See the
 [tool completion measurements](benchmarks/2026-12-21-mac-writers.md).
+
+On macOS, if the certified worker has already published a cut and
+finds the index writer lock busy, it gives queued state writers up to
+160 ms before retrying. It holds no index writer lock during the wait.
+The [writer queue measurements](benchmarks/2026-12-28-mac-writer-queue.md)
+cover the effect on simultaneous completions. The wait does not change
+the hook publication deadline or the checks required for the next cut.
+
 After a second without a publication, incomplete step or busy WAL and
 a complete empty step, the worker can skip opening the certified
 writer while the [publication inputs](benchmarks/2026-12-20-watch-idle.md)

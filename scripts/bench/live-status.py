@@ -239,11 +239,16 @@ def hook_lock_sample(raw, begin, end, start):
 def group_locks(locks, run, focus):
     metrics = {f"focus_{kind}_{key}": value for kind, sample in zip(("post", "stop"), locks[run])
                for key, value in sample.items()}
-    spans = [(s["acquired"], s["acquired"] + s["held"]) for pair in locks.values() for s in pair]
-    metrics["hooks_held"] = sum(end - begin for begin, end in spans)
+    samples = [s for pair in locks.values() for s in pair]
+    # These intervals are inside the same exclusive lock. Acquisition
+    # waits overlap and must never be added to the serialized work.
+    for field in ("held", "terminal", "publish", "prepare", "reserve", "file_sync", "dir_sync"):
+        if all(field in sample for sample in samples):
+            metrics["hooks_" + field] = sum(sample[field] for sample in samples)
     if focus:
         start = focus["focus_dispatch"]
         end = start + focus["focus_read"]
+        spans = [(s["acquired"], s["acquired"] + s["held"]) for s in samples]
         metrics["hooks_during_read"] = sum(max(0, min(stop, end) - max(begin, start)) for begin, stop in spans)
     return metrics
 
@@ -468,7 +473,7 @@ def publisher_trace(fixture):
     if sys.platform not in ("linux", "darwin"):
         yield None
         return
-    stats = {"counts": {}, "max_wait_us": 0}
+    stats = {"counts": {}, "max_wait_us": 0, "total_wait_us": 0}
     path = fixture.root / "state/listing-metadata/publisher-trace.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as trace:
         trace.bind(str(path))
@@ -487,7 +492,9 @@ def publisher_trace(fixture):
                 counts = stats["counts"]
                 if event in counts or len(counts) < 32:
                     counts[event] = counts.get(event, 0) + 1
-                stats["max_wait_us"] = max(stats["max_wait_us"], int(fields[4]))
+                wait = int(fields[4])
+                stats["max_wait_us"] = max(stats["max_wait_us"], wait)
+                stats["total_wait_us"] += wait
 
         thread = threading.Thread(target=listen, daemon=True)
         thread.start()

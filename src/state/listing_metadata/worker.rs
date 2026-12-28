@@ -13,6 +13,35 @@ const COVERAGE_LEASE: &str = "certified-worker.lock";
 const ATTEMPT: &str = "certified-attempt.json";
 const CENSUS_BURST: Duration = Duration::from_millis(12);
 
+// A hook already holding the state lock can be waiting behind the
+// certified worker at writer.lock. After losing that gate, let a burst
+// of state writers finish before competing for it again. Never wait
+// inside the gate or take a snapshot from this scheduling hint.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+fn yield_to_writers(root: &Path) {
+    let until = Instant::now() + Duration::from_millis(160);
+    drop(storage::existing_lock_until(&root.join(".lock"), until));
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn writer_yield_is_bounded_and_neither_creates_nor_keeps_the_state_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join(".lock");
+    yield_to_writers(&root);
+    assert!(!path.exists());
+    let writer = storage::lock_until(&path, Instant::now()).unwrap().unwrap();
+    let start = Instant::now();
+    yield_to_writers(&root);
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert!(storage::existing_lock_until(&path, Instant::now()).unwrap().is_none());
+    drop(writer);
+    yield_to_writers(&root);
+    assert!(storage::existing_lock_until(&path, Instant::now()).unwrap().is_some());
+}
+
 fn directory(root: &Path) -> anyhow::Result<Directory> {
     let parent = checked(Directory::open(&crate::platform::canonical(root)?))?;
     let dir = checked(parent.child("listing-metadata"))?;
@@ -266,6 +295,10 @@ pub(in crate::state) fn entry() -> Result<i32> {
             empty_cache = false;
             match repair::background_with_hint(&root.path, index, &mut work, skip_seeds) {
                 Ok(stats) => {
+                    #[cfg(target_os = "macos")]
+                    if stats.publisher_busy {
+                        yield_to_writers(&root.path);
+                    }
                     #[cfg(target_os = "macos")]
                     if !stats.complete || stats.published_cut.is_some() || stats.wal_busy {
                         active = Instant::now();

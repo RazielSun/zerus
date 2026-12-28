@@ -227,6 +227,8 @@ pub(in crate::state) struct Stats {
     pub(super) published_cut: Option<coverage::Cut>,
     pub seed_bytes: usize,
     pub wal_busy: bool,
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    pub(super) publisher_busy: bool,
     pub continuing: bool,
     pub done: bool,
     pub complete: bool,
@@ -1803,7 +1805,12 @@ impl Background {
             // Keep any prepared batch and discovery progress while a
             // publisher holds the lease or a status reader recovers the WAL.
             Err(error) if error.is::<store::PublisherBusy>() || sqlite_busy(&error) => {
-                return Ok(Stats::default());
+                return Ok(Stats {
+                    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+                    publisher_busy: self.storage == store::Index::Certified
+                        && self.covered_cut.is_some() && error.is::<store::PublisherBusy>(),
+                    ..Stats::default()
+                });
             }
             Err(error) => return Err(error),
         };
