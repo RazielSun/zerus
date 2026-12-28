@@ -157,7 +157,7 @@ enum PointResult {
 // An unrelated cache write can change the root timestamp
 // immediately before a hook tries to reserve its binding. Checking all
 // the files while holding its gate can exhaust the hook's entire retry
-// budget. Carry just the result of one pinned check to the next slice.
+// budget. Carry just the result of one pinned check through admission.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 enum MembershipCheck {
     Unverified,
@@ -1581,7 +1581,8 @@ impl Background {
         let batch = self.changes.as_mut().unwrap().point_barrier(STEP_ENTRIES, until).unwrap();
         assert!(batch.caught_up && !batch.restart && batch.keys.len() == count);
         self.next_point_budget = Some(Duration::from_secs(2));
-        &mut self.prepared.insert(Prepared::new(batch, PointPass::Initial)).batch.keys
+        let pass = self.prepared.as_ref().map_or(PointPass::Initial, |p| p.pass);
+        &mut self.prepared.insert(Prepared::new(batch, pass)).batch.keys
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -1700,7 +1701,13 @@ impl Background {
             if let Some(p) = self.prepared.as_mut().filter(|p| {
                 (p.pass != PointPass::Initial || self.membership.is_some()) && p.batch.entries == 0
             }) {
-                let until = Instant::now() + Duration::from_millis(40);
+                let budget = Duration::from_millis(40);
+                // Tests targeting a particular staging race already allow
+                // time for real FSEvents delivery at commit. Give their
+                // preflight marker the same allowance to reach that race.
+                #[cfg(test)]
+                let budget = budget.max(self.next_point_budget.unwrap_or_default());
+                let until = Instant::now() + budget;
                 extend_batch(&mut p.batch, changes.point_barrier(STEP_ENTRIES, until)?);
                 // Reread the union outside the gate, including any late
                 // writers. A busy reopen must not spend this budget twice.
@@ -2071,7 +2078,16 @@ impl Background {
                 point_stats.continuing = true;
                 batch.entries = 0;
                 #[cfg(target_os = "macos")]
-                if batch.keys.len() > 1 {
+                if missing_keys && !batch.caught_up
+                    && matches!(membership, Some(MembershipCheck::Verified { .. }))
+                {
+                    // The marker for a pinned roster can outlive the first
+                    // drain. Keep the check for the single redrain, still
+                    // subject to the same cut, stamps and coverage below.
+                    drop(store);
+                    self.membership = membership;
+                    changes.wait_for_membership_marker();
+                } else if batch.keys.len() > 1 {
                     // A second wave of hooks can still be writing. Let
                     // them reserve their bindings before the next drain.
                     // Wait only on this yield, never on a busy reopen.

@@ -49,12 +49,10 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 const LISTING_GAP: Duration = Duration::from_millis(500);
 /// One recheck between pulses gives a pending publication time to settle.
 const PUBLICATION_RECHECK: Duration = Duration::from_millis(100);
-/// If Linux is still behind at the recheck, request a verified live read.
+/// If the index is still behind at the recheck, request a verified live read.
 /// The existing spacing and work budget still govern its dispatch.
-const LIVE_PROBE_DELAY: Duration = if cfg!(target_os = "linux") {
+const LIVE_PROBE_DELAY: Duration = if cfg!(any(target_os = "linux", target_os = "macos")) {
     PUBLICATION_RECHECK
-} else if cfg!(target_os = "macos") {
-    PULSE
 } else {
     LISTING_GAP
 };
@@ -3686,7 +3684,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn pending_live_interval_can_request_a_probe_at_its_existing_recheck() {
         let start = Instant::now();
         let interval = Journal::Names(BTreeSet::from(["example".into()]));
@@ -3697,6 +3695,9 @@ mod tests {
         let retained = RevisionRetry::keep(start, due, retry.merge(Journal::Unchanged), Duration::ZERO).unwrap();
         assert!(retained.recheck_due().is_none());
         assert!(!retained.first_live_probe(start + PULSE));
+        assert_eq!(retained.journals, BTreeSet::from(["example".into()]));
+        assert!(RevisionRetry::keep(retained.since, start + 3 * PULSE,
+            retained.merge(Journal::Unchanged), Duration::ZERO).is_none());
     }
 
     #[test]

@@ -191,7 +191,7 @@ fn duplicate_delivery_after_a_live_commit_preserves_the_published_cut() {
 
 #[test]
 fn idle_membership_releases_the_writer_and_rechecks_late_bindings() {
-    for replace in [false, true] {
+    for (misses, replace) in [(0, false), (0, true), (1, false), (1, true), (2, false)] {
         let dir = fixture();
         let root = dir.path().canonicalize().unwrap();
         let file = path(&root);
@@ -217,13 +217,25 @@ fn idle_membership_releases_the_writer_and_rechecks_late_bindings() {
         let background = work.as_mut().unwrap();
         assert!(background.before_membership.is_none());
         assert!(!background.quiet());
+        // Fill the native page so the membership marker cannot complete
+        // this drain, independently of the real callback's timing.
+        for attempt in 0..misses {
+            work.as_mut().unwrap().exhaust_marker_page();
+            let pending = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+            assert!(!pending.complete && pending.published_cut.is_none());
+            assert_eq!(pending.continuing, attempt == 0);
+        }
+        if misses == 2 {
+            assert!(publish(&root, &mut work).generation > original.generation);
+            continue;
+        }
         if replace {
             row["phase"] = json!("working");
             row["activity"] = json!("busy");
             write(&row);
         }
         // Wait for the real marker before counting the next slice.
-        background.await_points(usize::from(replace));
+        work.as_mut().unwrap().await_points(usize::from(replace));
         let step = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
         assert!(step.complete);
         assert_eq!(step.cloned_rows, 0);
