@@ -12,8 +12,13 @@ export { inspectorLabel, type InspectorQuery } from "./inspectorSlots";
 // Local schema 1 offers only display slots. The native validator owns
 // parsing, compatibility and the exact mapping from features to permissions.
 export type MetricQuery = "overview.attention/1" | "overview.active/1" | "overview.all/1" | "overview.offline/1";
+export type BoardWorkflow = {
+  api: "board.workflow/1";
+  maxRounds: number;
+  stages: { id: string; onReturn: string }[];
+};
 export type BoardProjection =
-  | { slot: "workspace.page/1"; query: "board.tasks/1" }
+  | { slot: "workspace.page/1"; query: "board.tasks/1"; workflow?: BoardWorkflow }
   | { slot: "session.tab/1"; query: "board.assigned/1" };
 export const isBoardSlot = (value: unknown): value is BoardProjection["slot"] =>
   value === "workspace.page/1" || value === "session.tab/1";
@@ -71,6 +76,24 @@ export const validPackageLabel = (label: unknown): label is string =>
 export const validPackageId = (id: unknown): id is string =>
   typeof id === "string" && id.length <= 96 && id.includes(".") &&
   id.split(".").every(validPackageLabel);
+
+export function validBoardWorkflow(value: unknown): value is BoardWorkflow {
+  const workflow = value as BoardWorkflow;
+  if (workflow?.api !== "board.workflow/1" || Object.keys(workflow).length !== 3 ||
+    !Number.isInteger(workflow.maxRounds) || workflow.maxRounds < 1 || workflow.maxRounds > 8 ||
+    !Array.isArray(workflow.stages) || !workflow.stages.length || workflow.stages.length > 12) return false;
+  const seen = new Set<string>();
+  for (const stage of workflow.stages) {
+    if (!validPackageLabel(stage?.id) || Object.keys(stage).length !== 2 || seen.has(stage.id)) return false;
+    seen.add(stage.id);
+    if (!seen.has(stage.onReturn)) return false;
+  }
+  return true;
+}
+
+export function boardWorkflow(manifest: PackageManifest) {
+  return manifest.contributes.find(c => c.query === "board.tasks/1")?.workflow;
+}
 
 export function metricLabel(query: MetricQuery): string {
   switch (query) {
@@ -157,7 +180,8 @@ function validRequirements({ requires, contributes }: PackageManifest) {
 function validProjection(c: PackageContribution, manifest: PackageManifest) {
   if (c?.scope !== "selection") return false;
   // Only the host chooses a board binding. Reject extra target or action fields.
-  if (isBoardSlot(c.slot) && (Object.keys(c).length !== 4 || typeof c.id !== "string" || !c.id)) return false;
+  if ("workflow" in c && (c.query !== "board.tasks/1" || !validBoardWorkflow(c.workflow))) return false;
+  if (isBoardSlot(c.slot) && (Object.keys(c).length !== ("workflow" in c ? 5 : 4) || !validPackageLabel(c.id))) return false;
   if (c.query === "activity.groups/1") {
     return c.slot === "session.inspector/1" && validActivityRules(c.rules) &&
       manifest.permissions.includes("activity.groups.render/1") &&

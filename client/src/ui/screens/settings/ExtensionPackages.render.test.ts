@@ -13,6 +13,7 @@ import groups from "../../../extensions/examples/activity-groups.json";
 import outcomes from "../../../../../crates/extension-contract/examples/tool-outcomes.json";
 import phaseProgress from "../../../../../crates/extension-contract/examples/phase-progress.json";
 import board from "../../../../../crates/extension-contract/examples/board.json";
+import workflow from "../../../../../crates/extension-contract/examples/workflow.json";
 import mixed from "../../../extensions/examples/background.json";
 import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
@@ -31,7 +32,8 @@ const grouped = { manifest: groups as PackageManifest, digest: "f".repeat(64) };
 const editedDigest = "9".repeat(64);
 const phase = { manifest: phaseProgress as PackageManifest, digest: "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224" };
 const boardPackage = { manifest: board as PackageManifest, digest: "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c" };
-const examples = [cards, counts, grouped, phase, boardPackage];
+const workflowPackage = { manifest: workflow as PackageManifest, digest: "46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8" };
+const examples = [cards, counts, grouped, phase, boardPackage, workflowPackage];
 const next = { manifest: { ...first.manifest, version: "0.2.0" }, digest: "b".repeat(64) };
 const installed: InstalledPackage = { ...first, enabled: false, source: "local", previous: null };
 let dispose: () => void;
@@ -122,6 +124,22 @@ it("distinguishes keeping board tasks on disable from permanently detaching them
   expect(dialog.querySelector(".pkg-outcome")?.textContent).toContain("permanently disconnects its board");
   button("Cancel").click();
   expect(mutations.map(m => m.action)).toEqual(["disable"]);
+  expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
+});
+
+it("explains workflow routing before an update without reading a board", async () => {
+  const prior = { ...workflowPackage, digest: "f".repeat(64), manifest: { ...workflowPackage.manifest, version: "0.9.0" } };
+  const { mutations } = await mount([{ ...installed, ...prior }]);
+  expect(host.querySelector(".pkg-installed .xb-workflow")?.textContent).toContain("Workflow for new tasks");
+  button("Import JSON…").click();
+  write(JSON.stringify(workflow));
+  button("Review package").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog .xb-workflow")).toBeTruthy());
+  const dialog = host.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Up to 2 rounds");
+  expect(dialog.textContent).toContain("Existing tasks keep their workflow.");
+  expect(dialog.querySelectorAll(".xb-workflow li")[1].textContent).toContain("Rework starts at implement");
+  expect(mutations).toEqual([]);
   expect(ipc.invoke.mock.calls.some(call => call[0] === "extension_board")).toBe(false);
 });
 

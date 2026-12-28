@@ -7,6 +7,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use zerus_extension_contract::board::PAGE_SIZE as PAGE;
+use zerus_extension_contract::{
+    board::process::{Process, Transition},
+    Workflow,
+};
 pub(super) const SCHEMA: &str = "
 CREATE TABLE owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1), installation TEXT NOT NULL) STRICT;
 CREATE TABLE tasks(
@@ -113,7 +117,7 @@ fn database(dir: &Path, key: &str, create: bool) -> Result<Connection> {
         tx.commit()?;
     }
     let version = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1..=3) {
         return Err(Error::Storage);
     }
     let actual: String = connection.query_row(
@@ -206,6 +210,18 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Value> {
         "status":row.get::<_,String>("status")?});
     value["stage"] = json!(row.get::<_, i64>("stage")?);
     optional_json(row, "stages", &mut value)?;
+    if row.as_ref().column_index("process").is_ok() {
+        if let Some(text) = row.get::<_, Option<String>>("process")? {
+            let process: Process =
+                serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if !process.matches(&value) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            value["workflow"] = json!(process.workflow);
+            value["round"] = json!(process.round);
+            value["escalated"] = json!(process.escalated);
+        }
+    }
     optional_json(row, "link", &mut value)?;
     optional_text(row, "member", "memberId", &mut value)?;
     optional_text(row, "submitted_by", "submittedBy", &mut value)?;
@@ -227,6 +243,16 @@ fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
     value["stage"] = json!(row.get::<_, i64>("stage")?);
     value["actor"] = json!(row.get::<_, String>("actor")?);
     optional_text(row, "stage_name", "stageName", &mut value)?;
+    if row.as_ref().column_index("transition").is_ok() {
+        if let Some(text) = row.get::<_, Option<String>>("transition")? {
+            let route: Transition =
+                serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            value["round"] = json!(route.round);
+            value["nextStage"] = json!(route.next_stage);
+            value["nextRound"] = json!(route.next_round);
+            value["escalated"] = json!(route.escalated);
+        }
+    }
     optional_text(row, "member", "memberId", &mut value)?;
     optional_json(row, "link", &mut value)?;
     if let Some(note) = row.get::<_, Option<String>>("note")? {
@@ -316,7 +342,13 @@ fn check_pin(req: &Request, item: &Value, required: bool) -> Result<()> {
     Ok(())
 }
 
-fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal) -> Result<()> {
+fn write(
+    db: &Connection,
+    req: &Request,
+    revision: u64,
+    actor: &auth::Principal,
+    workflow: Option<&Workflow>,
+) -> Result<()> {
     use Action::*;
     if revision > MAX_REVISION {
         return Err(Error::Limit);
@@ -344,6 +376,13 @@ fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal)
         {
             return Err(Error::Permissions);
         }
+        if req.action == Reassign
+            && item["escalated"] == true
+            && actor.protected()
+            && item["memberId"] == json!(req.member_id)
+        {
+            return Err(Error::Conflict);
+        }
         jobs::ensure_idle(db, task)?;
         item
     };
@@ -357,6 +396,25 @@ fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal)
         .and_then(|a| a[(stage - 1) as usize].as_str())
         .map(str::to_owned);
     let status = current["status"].as_str().ok_or(Error::Storage)?.to_owned();
+    // Upgrades and rollbacks only affect future tasks. Pin the exact rule
+    // alongside the first write, including its acknowledgement of stage IDs.
+    let process = if req.action == Create {
+        let process = workflow.cloned().map(Process::new);
+        if process.as_ref().is_some_and(|p| !p.matches(&current)) {
+            return Err(Error::Conflict);
+        }
+        process
+    } else {
+        Process::from_task(&current).map_err(|_| Error::Storage)?
+    };
+    let decision = process
+        .map(|mut process| -> Result<_> {
+            let transition = process
+                .route(stage as u32, req.action)
+                .map_err(|_| Error::Conflict)?;
+            Ok((process, transition))
+        })
+        .transpose()?;
     match (status.as_str(), req.action) {
         ("todo", Create) => (),
         ("todo", Start) => {
@@ -368,7 +426,11 @@ fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal)
             current["status"] = json!("review");
             current["submittedBy"] = json!(actor.id);
         }
-        ("review", Return) => current["status"] = json!("todo"),
+        ("review", Return) => {
+            if !decision.as_ref().is_some_and(|(_, r)| r.escalated) {
+                current["status"] = json!("todo");
+            }
+        }
         ("review", Accept) if stage < total => {
             current["stage"] = json!(stage + 1);
             current["status"] = json!("todo");
@@ -389,6 +451,9 @@ fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal)
             current["link"] = Value::Null
         }
         _ => return Err(Error::Conflict),
+    }
+    if let Some((_, r)) = &decision {
+        current["stage"] = json!(r.next_stage);
     }
     if current["status"] != "review" {
         current["submittedBy"] = Value::Null;
@@ -420,6 +485,30 @@ fn write(db: &Connection, req: &Request, revision: u64, actor: &auth::Principal)
         params![revision,req.request_id,task,attempt,action.as_str(),assignee,req.note,machine,conversation,stage as i64,label,actor.id,member,link])?;
     if count != 1 {
         return Err(Error::Conflict);
+    }
+    if let Some((process, transition)) = decision {
+        // Leave ordinary v2 boards readable on earlier hosts. From the first
+        // routed task onward an earlier host must refuse the whole database.
+        if req.action == Create
+            && db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 2
+        {
+            db.execute_batch(
+                "ALTER TABLE tasks ADD COLUMN process TEXT;
+                ALTER TABLE events ADD COLUMN transition TEXT;
+                PRAGMA user_version=3;",
+            )?;
+        }
+        if db.execute(
+            "UPDATE tasks SET process=? WHERE task=?",
+            params![json!(process).to_string(), task],
+        )? != 1
+            || db.execute(
+                "UPDATE events SET transition=? WHERE revision=?",
+                params![json!(transition).to_string(), revision],
+            )? != 1
+        {
+            return Err(Error::Storage);
+        }
     }
     Ok(())
 }
@@ -453,6 +542,7 @@ pub(super) fn exchange(
     req: &Request,
     reply: &mut Value,
     window: bool,
+    workflow: Option<&Workflow>,
 ) -> Result<()> {
     use Action::*;
     let mut db = database(dir, key, false)?;
@@ -470,6 +560,11 @@ pub(super) fn exchange(
                 return Err(Error::Stale);
             }
             list(&tx, req, reply)?;
+            if req.action == List {
+                if let Some(workflow) = workflow {
+                    reply["workflow"] = json!(workflow);
+                }
+            }
             if req.action == Sync {
                 sync(&tx, req, reply, revision)?;
             }
@@ -516,7 +611,7 @@ pub(super) fn exchange(
             if matches!(req.action, Protect | Grant | Revoke) {
                 auth::manage(&tx, req, &actor, revision + 1, reply)?;
             } else {
-                write(&tx, req, revision + 1, &actor)?;
+                write(&tx, req, revision + 1, &actor, workflow)?;
                 reply["revision"] = json!(revision + 1);
                 reply["receipt"] = receipt(&tx, req)?;
             }

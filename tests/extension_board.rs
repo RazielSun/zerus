@@ -190,6 +190,22 @@ fn sync_commits_only_valid_pages_and_keeps_stable_offline_pagination() {
     assert_eq!(actual["after"], 20);
     assert_eq!(actual["epoch"], "c".repeat(64));
     let older = board(dir, &["--offline", "north"], "", true)["next"].to_string();
+    // A valid standalone projection cannot give an existing task new
+    // routing rules. A failed upsert rolls back the event and the cursor.
+    let mut changed = page(22, 22);
+    let package: Value = serde_json::from_str(include_str!(
+        "../crates/extension-contract/examples/workflow.json"
+    ))
+    .unwrap();
+    changed["tasks"][0]["workflow"] = package["contributes"][0]["workflow"].clone();
+    changed["tasks"][0]["stages"] = json!(["implement", "verify"]);
+    changed["tasks"][0]["round"] = json!(1);
+    changed["tasks"][0]["escalated"] = json!(false);
+    changed["events"][0].as_object_mut().unwrap().extend(json!({
+        "stage":1,"stageName":"implement","round":1,"nextStage":1,"nextRound":1,"escalated":false
+    }).as_object().unwrap().clone());
+    assert_eq!(sync(changed, false)["error"], "stale");
+    assert_eq!(board(dir, &["--offline", "north"], "", true)["after"], 21);
     sync(page(22, 22), true);
     fs::remove_file(helper).unwrap();
     let last = board(dir, &["--offline", "north", &older], "", true);

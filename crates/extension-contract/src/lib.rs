@@ -16,11 +16,12 @@ mod edition;
 pub mod incidents;
 mod index;
 mod signed;
+mod workflow;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
 pub use contracts::{
     compatibility, slot_contracts, QueryContract, SlotContract, SlotRequirement,
-    TOOL_PERCENTAGE_SINCE,
+    BOARD_WORKFLOW_SINCE, TOOL_PERCENTAGE_SINCE,
 };
 pub use edition::{
     verify_catalog_target, verify_signed_catalog, CatalogCheckpoint, CatalogEdition,
@@ -31,6 +32,7 @@ pub use index::{
     MAX_INDEX_ITEMS, MAX_INDEX_PAGE_BYTES, MAX_INDEX_PUBLISHERS,
 };
 pub use signed::{valid_publisher_key, SignedCatalog};
+pub use workflow::{Workflow, WorkflowStage};
 
 pub const MAX_BYTES: usize = 64 << 10;
 pub const MAX_CONTRIBUTIONS: usize = 4;
@@ -97,6 +99,12 @@ pub struct Contribution {
         skip_serializing_if = "Option::is_none"
     )]
     pub rules: Option<ActivityRules>,
+    #[serde(
+        default,
+        deserialize_with = "workflow::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workflow: Option<Workflow>,
 }
 
 /// A host can also derive these declarations for an authoring tool. The
@@ -132,6 +140,12 @@ pub fn requirements(items: &[Contribution]) -> Result<Requirements<'_>> {
             (GROUPS, Some(rules)) => rules.validate()?,
             (GROUPS, None) | (_, Some(_)) => return Err(Error::Invalid),
             (_, None) => {}
+        }
+        if let Some(workflow) = &item.workflow {
+            if query != board::WORKSPACE {
+                return Err(Error::Invalid);
+            }
+            workflow.validate()?;
         }
         if !features.contains(&slot) {
             features.push(slot);

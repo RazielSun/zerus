@@ -11,6 +11,7 @@ import { pageHidden } from "../../store/visibility";
 import { Dropdown } from "../lib/Dropdown";
 import { TextArea, TextInput } from "../lib/TextField";
 import { Icon } from "../lib/icons";
+import { BoardWorkflowPreview } from "./BoardWorkflowPreview";
 import { BoardAccessPanel } from "./ExtensionBoardAccess";
 import { BoardTaskLink, localTaskTarget } from "./ExtensionBoardLink";
 import { BoardJobs } from "./ExtensionBoardJobs";
@@ -159,7 +160,7 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
           // visible only for this exact task, attempt and stage.
           const row = page()?.tasks.find(item => item.task === task);
           setLastEvent(result.events.find(event => event.note && event.attempt === row?.attempt &&
-            (event.stage ?? 1) === (row.stage ?? 1)) ?? result.events[0]);
+            (event.action === "return" ? event.nextStage ?? event.stage ?? 1 : event.stage ?? 1) === (row.stage ?? 1)) ?? result.events[0]);
         }
         setOlderHistory(cursor != null);
         edit(task);
@@ -260,8 +261,10 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
                         <span class="xb-progress">
                           <span>{tr("Stage %1 of %2", row.stage ?? 1, stages().length)}</span>
                           <bdi>{stages()[(row.stage ?? 1) - 1]}</bdi>
+                          <Show when={row.round}>{round => <span>{tr("Round %1", round())}</span>}</Show>
                         </span>
                       }</Show>
+                      <Show when={row.escalated}><span class="xb-alert">{tr("Needs reassignment")}</span></Show>
                       <span class="xb-line"><bdi class="ell">{row.assignee}</bdi>
                         <Show when={row.binding}><span title={tr("Linked session")}><Icon name="link" size={13} /></span></Show>
                         <Show when={row.link}><span title={tr("Linked Zerus task")}><Icon name="list-todo" size={13} /></span></Show>
@@ -307,11 +310,18 @@ function BoardView(props: Context & { token?: string; enter(token?: string): voi
                     <ol>
                       <For each={rows().events}>{event =>
                         <li>
-                          <div class="xb-line"><strong>{tr(events[event.action])}</strong>
+                          <div class="xb-line"><strong>{event.escalated && event.action === "return"
+                            ? tr("Reassignment requested") : tr(events[event.action])}</strong>
                             <Show when={event.attempt > 0}><span>{tr("Attempt %1", event.attempt)}</span></Show>
                           </div>
                           <bdi>{event.assignee}</bdi>
-                          <Show when={event.stageName}><p>{tr("Stage %1", event.stage ?? 1)} / <bdi>{event.stageName}</bdi></p></Show>
+                          <Show when={event.stageName}><p>
+                            <Show when={event.round}>{round => <>{tr("Round %1", round())} / </>}</Show>
+                            {tr("Stage %1", event.stage ?? 1)} / <bdi>{event.stageName}</bdi>
+                          </p></Show>
+                          <Show when={event.nextRound && event.nextRound !== event.round}>
+                            <p>{tr("Next up in round %1", event.nextRound!)} / <bdi>{item().stages?.[event.nextStage! - 1]}</bdi></p>
+                          </Show>
                           <Show when={event.actor && event.actor !== "local"}><code dir="ltr">{event.actor === "owner" ? tr("Owner") : event.actor}</code></Show>
                           <Show when={event.note && event.revision !== lastEvent()?.revision}><p dir="auto">{event.note}</p></Show>
                         </li>
@@ -345,19 +355,22 @@ function NewTask(props: Editor) {
   const [memberId, setMember] = createSignal("");
   const [stages, setStages] = createSignal<string[]>([]);
   const [link, setLink] = createSignal<BoardLink>();
-  const labels = () => stages().map(name => name.trim());
+  const labels = () => props.page.workflow?.stages.map(step => step.id) ?? stages().map(name => name.trim());
   const ready = () => !props.locked && valid(title(), 160) && valid(assignee(), 60) &&
-    (!memberId() || boardUuid(memberId())) && (!stages().length || validStages(labels())) &&
+    (!memberId() || boardUuid(memberId())) && (!labels().length || validStages(labels())) &&
     (!link() || !!localTaskTarget(link()!));
   return <form class="xb-form" onSubmit={event => {
     event.preventDefault();
     if (ready()) void props.send({ action: "create", task: crypto.randomUUID(), title: title().trim(), assignee: assignee().trim(),
-      ...(memberId() ? { memberId: memberId() } : {}), ...(stages().length ? { stages: labels() } : {}), ...(link() ? { link: link() } : {}) });
+      ...(memberId() ? { memberId: memberId() } : {}), ...(labels().length ? { stages: labels() } : {}), ...(link() ? { link: link() } : {}) });
   }}>
     <label>{tr("Task title")}<TextInput class="field" required maxLength={320} value={title()} onInput={e => setTitle(e.currentTarget.value)} /></label>
     <label>{tr("Assignee")}<TextInput class="field" required maxLength={120} value={assignee()} onInput={e => setAssignee(e.currentTarget.value)} /></label>
     <Show when={props.page.protected}><MemberField {...props} value={memberId()} change={setMember} /></Show>
-    <Show when={stages().length}>
+    <Show when={props.page.workflow}>{workflow =>
+      <BoardWorkflowPreview workflow={workflow()} />
+    }</Show>
+    <Show when={!props.page.workflow && stages().length}>
       <div class="xb-stages">
         <p>{tr("Give each stage a different name. Approval advances the task to the next stage.")}</p>
         <Index each={stages()}>{(name, index) =>
@@ -374,9 +387,11 @@ function NewTask(props: Editor) {
         }</Index>
       </div>
     </Show>
-    <button class="btn ghost" type="button" disabled={stages().length >= 12} onClick={() => setStages(rows => [...rows, ""])}>
-      <Icon name="plus" size={13} />{tr("Add stage")}
-    </button>
+    <Show when={!props.page.workflow}>
+      <button class="btn ghost" type="button" disabled={stages().length >= 12} onClick={() => setStages(rows => [...rows, ""])}>
+        <Icon name="plus" size={13} />{tr("Add stage")}
+      </button>
+    </Show>
     <BoardTaskLink editable link={link()} choose={setLink} locked={props.locked} />
     <Show when={props.binding}><p>{tr("This computer hosts the board. Assigning a name does not notify anyone or start an agent.")}</p></Show>
     <button class="btn primary" type="submit" disabled={!ready()}>{tr("Create task")}</button>
@@ -406,16 +421,20 @@ function MemberField(props: Editor & { value: string; change(id: string): void }
 }
 
 function TaskActions(props: Editor & { row: BoardTask; latest?: BoardEvent }) {
-  const { task, title, status, assignee, binding, stages, stage = 1 } = props.row;
+  const { task, title, status, assignee, binding, stages, stage = 1, workflow, round, escalated } = props.row;
+  const lastRound = !!workflow && round === workflow.maxRounds;
   const rights = () => boardRights(props.page, props.row);
   const [note, setNote] = createSignal("");
   const [assigning, choose] = createSignal(false);
   const [name, rename] = createSignal("");
   const [member, setMember] = createSignal(props.row.memberId ?? "");
+  const sameMember = () => member() === (props.row.memberId ?? "");
+  const needsMemberChange = () => escalated && props.page.protected && sameMember();
   return <div class="xb-form">
     <strong dir="auto">{title}</strong>
     <div class="xb-line"><span>{tr(statuses[status])}</span><bdi>{assignee}</bdi></div>
     <Show when={props.row.memberId}><code dir="ltr">{props.row.memberId}</code></Show>
+    <Show when={workflow}>{flow => <b>{tr("Round %1 of %2", round!, flow().maxRounds)}</b>}</Show>
     <Show when={stages}>{steps =>
       <ol class="xb-track">
         <For each={steps()}>{(step, index) =>
@@ -430,7 +449,7 @@ function TaskActions(props: Editor & { row: BoardTask; latest?: BoardEvent }) {
     }</Show>
     <Show when={props.latest?.note}>
       <div class="xb-report">
-        <b>{tr(events[props.latest!.action])}</b>
+        <b>{props.latest!.escalated && props.latest!.action === "return" ? tr("Reassignment requested") : tr(events[props.latest!.action])}</b>
         <p dir="auto">{props.latest!.note}</p>
       </div>
     </Show>
@@ -453,12 +472,17 @@ function TaskActions(props: Editor & { row: BoardTask; latest?: BoardEvent }) {
           </button>
         </Show>
         <Show when={status === "working" && rights().work || status === "review" && rights().review}>
+          <Show when={status === "review" && workflow}>{flow =>
+            <div classList={{ "xb-alert": lastRound }} class="xb-hint">{lastRound
+              ? tr("Returning this report pauses the task until a lead reassigns it.")
+              : tr("Rework starts at %1 in round %2.", flow().stages[stage - 1].onReturn, round! + 1)}</div>
+          }</Show>
           <label>{status === "working" ? tr("Report") : tr("What needs to change?")}
             <TextArea rows={3} class="field" maxLength={1000} value={note()} onInput={e => setNote(e.currentTarget.value)} />
           </label>
           <button type="button" class="btn" classList={{ primary: status === "working" }} disabled={props.locked || !valid(note(), 500)}
             onClick={() => void props.send({ action: status === "working" ? "submit" : "return", task, note: note().trim() })}>
-            {status === "working" ? tr("Submit report") : tr("Return for rework")}
+            {status === "working" ? tr("Submit report") : lastRound ? tr("Request reassignment") : tr("Return for rework")}
           </button>
         </Show>
         <Show when={status === "review" && rights().review}>
@@ -466,7 +490,11 @@ function TaskActions(props: Editor & { row: BoardTask; latest?: BoardEvent }) {
             {stages && stage < stages.length ? tr("Accept stage") : tr("Accept")}
           </button>
         </Show>
-        <Show when={status === "review" && props.page.protected && !rights().review}>
+        <Show when={escalated}>
+          <div class="xb-alert">{rights().lead ? tr("Reassign this task to restart at the first stage.")
+            : tr("Waiting for a lead to reassign this task.")}</div>
+        </Show>
+        <Show when={!escalated && status === "review" && props.page.protected && !rights().review}>
           <p>{tr("Another lead must review this report.")}</p>
         </Show>
         <Show when={rights().lead}>
@@ -475,9 +503,13 @@ function TaskActions(props: Editor & { row: BoardTask; latest?: BoardEvent }) {
       </>}>
         <label>{tr("Assignee")}<TextInput class="field" maxLength={120} value={name()} onInput={e => rename(e.currentTarget.value)} /></label>
         <Show when={props.page.protected}><MemberField {...props} value={member()} change={setMember} /></Show>
-        <p>{tr("Reassigning moves this task back to To do.")}</p>
+        <p>{escalated ? tr("Reassigning restarts the task at stage 1 in round 1.") : tr("Reassigning moves this task back to To do.")}</p>
+        <Show when={needsMemberChange()}>
+          <div class="xb-alert">{props.row.memberId ? tr("Choose another member or a lead.")
+            : tr("Choose a member. You can add one in Board access on the full board.")}</div>
+        </Show>
         <button type="button" class="btn primary" disabled={props.locked || !valid(name(), 60) || !!member() && !boardUuid(member()) ||
-          name().trim() === assignee && member() === (props.row.memberId ?? "")}
+          needsMemberChange() || name().trim() === assignee && sameMember()}
           onClick={() => void props.send({ action: "reassign", task, assignee: name().trim(), ...(member() ? { memberId: member() } : {}) })}>{tr("Reassign")}</button>
         <button type="button" class="btn ghost" onClick={() => choose(false)}>{tr("Cancel")}</button>
       </Show>

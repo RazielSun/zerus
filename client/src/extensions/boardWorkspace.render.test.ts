@@ -2,6 +2,7 @@
 import { createComponent, createRoot, createSignal, type Component } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
+import workflowBoard from "../../../crates/extension-contract/examples/workflow.json";
 import * as ui from "../store/ui";
 import * as bridge from "../bridge";
 import * as taskContext from "../store/taskContext";
@@ -16,7 +17,7 @@ import type { Session } from "../ui/sessions/types";
 import { boardBinding, boardWorkspace } from "./boardWorkspace";
 import * as boards from "./boards";
 import { setExtensionsPaused } from "./diagnostics";
-import { packages, type InstalledPackage, type PackageSnapshot } from "./packages";
+import { boardWorkflow, packages, type InstalledPackage, type PackageManifest, type PackageSnapshot } from "./packages";
 import { workspacePages, workspaceTabs } from "./workspace";
 
 const machine = "11111111-1234-4321-8123-abcdefffffff";
@@ -120,6 +121,73 @@ it("links a created card only to the exact conversation and keeps tab and page s
   expect(read).toHaveBeenLastCalledWith(owner, { machine, conversation: machine }, undefined);
   button("Open full board").click();
   expect(ui.page()).toBe("boards");
+});
+
+const workflow = boardWorkflow(workflowBoard as PackageManifest)!;
+it("previews the package stages and sends only their IDs on a new task from the linked tab", async () => {
+  const { read, change } = setup(installed());
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  read.mockResolvedValue({ revision: 3, tasks: [], workflow });
+  const host = mount(BoardTab);
+  await settle();
+  button("New task").click();
+  expect(host.querySelector(".xb-workflow")?.textContent).toContain("Up to 2 rounds");
+  expect(host.querySelectorAll(".xb-workflow li")[1].textContent).toContain("Rework starts at implement");
+  expect(button("Add stage")).toBeUndefined();
+  const inputs = host.querySelectorAll("input");
+  type(inputs[0], "Ship"); type(inputs[1], "Reviewer");
+  button("Create task").click();
+  expect(change).toHaveBeenCalledExactlyOnceWith(owner, 3,
+    { action: "create", title: "Ship", assignee: "Reviewer", task: expect.any(String), stages: ["implement", "verify"] },
+    { machine, conversation });
+});
+
+it("uses the original workflow for rework, warns before the last return and requires reassignment afterward", async () => {
+  const { read, change, history } = setup(installed());
+  const review = { ...task, stages: ["implement", "verify"], stage: 2, attempt: 2,
+    status: "review" as const, workflow, round: 1, escalated: false };
+  // The installed version changed the destination and round limit.
+  const current = { ...workflow, maxRounds: 4, stages: [workflow.stages[0], { id: "verify", onReturn: "verify" }] };
+  const final = { ...review, round: 2, attempt: 4 };
+  read.mockResolvedValueOnce({ revision: 3, workflow: current, tasks: [review] })
+    .mockResolvedValueOnce({ revision: 4, workflow: current, tasks: [final] })
+    .mockResolvedValueOnce({ revision: 5, workflow: current, tasks: [{ ...final, escalated: true }] });
+  const host = mount(BoardScreen);
+  await settle();
+  const inspectCard = async () => {
+    host.querySelector<HTMLButtonElement>(".xb-card")!.click(); await settle();
+  };
+  await inspectCard();
+  expect(host.textContent).toContain("Rework starts at implement in round 2.");
+  type(host.querySelector("textarea")!, "Fix labels");
+  button("Return for rework").click(); await settle();
+  expect(change).toHaveBeenLastCalledWith(owner, 3,
+    { action: "return", task: task.task, stage: 2, attempt: 2, note: "Fix labels" }, undefined);
+  history.mockResolvedValueOnce({ revision: 4, events: [{ revision: 4, task: task.task, action: "return",
+    assignee: task.assignee, attempt: 2, stageName: "verify", stage: 2, round: 1, nextStage: 1, nextRound: 2, escalated: false }] });
+  await inspectCard();
+  expect(host.querySelector(".xb-history")?.textContent).toContain("Next up in round 2 / implement");
+  expect(host.textContent).toContain("Returning this report pauses the task");
+  expect(button("Accept")).toBeTruthy();
+  type(host.querySelector("textarea")!, "Still incomplete");
+  expect(button("Accept").disabled).toBe(true);
+  change.mockResolvedValueOnce(5);
+  button("Request reassignment").click(); await settle();
+  expect(change).toHaveBeenLastCalledWith(owner, 4,
+    { action: "return", task: task.task, stage: 2, attempt: 4, note: "Still incomplete" }, undefined);
+  expect(host.querySelector(".xb-card")?.textContent).toContain("Needs reassignment");
+  history.mockResolvedValueOnce({ revision: 5, events: [] });
+  await inspectCard();
+  expect(button("Accept")).toBeUndefined();
+  expect(button("Return for rework")).toBeUndefined();
+  expect(button("Request reassignment")).toBeUndefined();
+  expect(host.textContent).toContain("Reassign this task to restart at the first stage.");
+  button("Reassign").click();
+  type(host.querySelector("input")!, "Alex");
+  expect(host.textContent).toContain("Reassigning restarts the task at stage 1 in round 1.");
+  button("Reassign").click();
+  expect(change).toHaveBeenLastCalledWith(owner, 5,
+    { action: "reassign", task: task.task, stage: 2, attempt: 4, assignee: "Alex" }, undefined);
 });
 
 it("opens task history and sends each transition at its displayed revision", async () => {
@@ -243,6 +311,28 @@ const protectedPage = {
   revision: 3, protected: true, role: "owner", actor: "owner", epoch: "a".repeat(64), tasks: [task],
 } satisfies boards.BoardPage;
 const memberToken = "f".repeat(64);
+
+it.each([machine, undefined])("requires a different principal after protected escalation from %s", async memberId => {
+  const { read, change } = setup(installed());
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  read.mockResolvedValue({ ...protectedPage, workflow, tasks: [
+    { ...task, memberId, submittedBy: machine, status: "review", stage: 2, attempt: 4,
+      workflow, stages: ["implement", "verify"], round: 2, escalated: true },
+  ] });
+  const host = mount(BoardTab);
+  await settle();
+  host.querySelector<HTMLButtonElement>(".xb-card")!.click(); await settle();
+  button("Reassign").click();
+  type(host.querySelector("input")!, "Other name");
+  expect(button("Reassign").disabled).toBe(true);
+  expect(host.textContent).toContain(memberId ? "Choose another member or a lead." : "Choose a member.");
+  type(host.querySelector<HTMLInputElement>('input[aria-label="Member ID"]')!, conversation);
+  expect(button("Reassign").disabled).toBe(false);
+  button("Reassign").click();
+  expect(change).toHaveBeenLastCalledWith(owner, 3,
+    { action: "reassign", task: task.task, stage: 2, attempt: 4, assignee: "Other name", memberId: conversation },
+    { machine, conversation });
+});
 
 it("creates ordered stages from the linked tab and rejects duplicate labels", async () => {
   const { change } = setup(installed());

@@ -8,6 +8,7 @@ import sample from "./examples/fleet-review.json";
 import background from "./examples/background.json";
 import inspector from "./examples/inspector.json";
 import board from "../../../crates/extension-contract/examples/board.json";
+import workflowBoard from "../../../crates/extension-contract/examples/workflow.json";
 import {
   createPackages, isSlotMismatch, MAX_PACKAGE_BYTES, validPublisherKey,
   type CatalogProof, type PackageManifest, type PackagePort, type PackageSnapshot,
@@ -50,7 +51,17 @@ it("accepts host-rendered board surfaces and rejects crossed grants, bindings an
     return store.preview(JSON.stringify(manifest));
   };
   await expect(inspect(board)).resolves.toEqual({ ...preview, manifest: board });
+  await expect(inspect(workflowBoard)).resolves.toEqual({ ...preview, manifest: workflowBoard });
   const [page, tab] = board.contributes;
+  const workflow = workflowBoard.contributes[0].workflow!;
+  const [implement, verify] = workflow.stages;
+  for (const patch of [null, { ...workflow, api: "board.workflow/2" }, { ...workflow, command: "accept" },
+    ...[0, 9, 1.5, "1"].map(maxRounds => ({ ...workflow, maxRounds })),
+    ...[[], [implement, implement], [verify, implement], [implement, { ...verify, priority: true }],
+      [{ id: "bad-", onReturn: "bad-" }], Array.from({ length: 13 }, (_, i) => ({ id: "a" + i, onReturn: "a0" }))]
+      .map(stages => ({ ...workflow, stages }))]) {
+    await expect(inspect({ ...board, contributes: [{ ...page, workflow: patch }, tab] })).rejects.toBe("storage");
+  }
   for (const [index, part] of board.contributes.entries()) {
     const single = { ...board, contributes: [part], permissions: [board.permissions[index]],
       requires: { extensions: 1, features: [part.slot, part.query] } };
@@ -58,7 +69,7 @@ it("accepts host-rendered board surfaces and rejects crossed grants, bindings an
     await expect(inspect({ ...single, permissions: ["tasks.read/1"] })).rejects.toBe("storage");
   }
   for (const patch of [{ slot: page.slot }, { query: page.query }, { command: "accept" }, { machine: "here" },
-    { conversation: "elsewhere" }, { scope: "all" }, { rules: null }]) {
+    { conversation: "elsewhere" }, { scope: "all" }, { rules: null }, { workflow }]) {
     await expect(inspect({ ...board, contributes: [page, { ...tab, ...patch }] })).rejects.toBe("storage");
   }
   expect(port.list).not.toHaveBeenCalled();

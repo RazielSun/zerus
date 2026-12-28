@@ -10,6 +10,7 @@ import { profileLibraries } from "../../../extensions/profileManager";
 import { comparePackage, matchesPackage, type ProfilePackage } from "../../../extensions/profilePackages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { ActivityRuleEditor } from "./ActivityRuleEditor";
+import { BoardWorkflowPreview } from "../BoardWorkflowPreview";
 import { ExtensionCard } from "./ExtensionCard";
 import { EditionDetails, PublisherKey, RepositoryNotice, SourceFingerprint, WithdrawalNote, useWithdrawalCheck } from "./CatalogFile";
 import { PackageCompatibility, mismatchLabel, packageFeature } from "./PackageCompatibility";
@@ -24,7 +25,7 @@ import inspector from "../../../extensions/examples/inspector.json";
 import sample from "../../../extensions/examples/fleet-review.json";
 import { activityDisplayNames, packageCards, toolFailureExplanation } from "../../../extensions/inspectorSlots";
 import {
-  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
+  MAX_INSTALLED_PACKAGES, MAX_PACKAGE_BYTES, boardWorkflow, isBoardSlot, isSlotMismatch, inspectorLabel, metricLabel, packages, usePackages,
   type InstalledPackage, type PackageChange, type PackageManifest, type PackagePreview,
 } from "../../../extensions/packages";
 import { tr, trNoop } from "../../../i18n";
@@ -163,6 +164,12 @@ function ReviewSummary(props: { item: PackagePreview; replacing?: InstalledPacka
     </header>
     <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
     <PackagePreviewPanel item={props.item} />
+    <Show when={boardWorkflow(manifest())}>{workflow =>
+      <BoardWorkflowPreview workflow={workflow()} />
+    }</Show>
+    <Show when={props.replacing && (boardWorkflow(props.replacing.manifest) || boardWorkflow(manifest()))}>
+      <p>{tr("Existing tasks keep their workflow.")}</p>
+    </Show>
     <div class="pkg-grants">
       <Show when={previous()} fallback={
         <PermissionGroup title={tr("What this package can show")} permissions={manifest().permissions} />
@@ -196,6 +203,9 @@ function Details(props: {
       <PackageSource item={props.item} origin={props.origin} publisherKey={props.publisherKey} />
       <strong>{tr("Capabilities")}</strong>
       <Capabilities item={props.item} />
+      <Show when={boardWorkflow(manifest())}>{workflow =>
+        <BoardWorkflowPreview workflow={workflow()} />
+      }</Show>
     </Show>
     <details class="pkg-permissions"><summary><Icon name="chevron-right" />{tr("Permissions")}</summary>
       <For each={manifest().permissions}>{name => <div>

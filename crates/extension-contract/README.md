@@ -138,6 +138,33 @@ The separate local command `hgs extension board FILE` can change board data.
 Inspect `hgs extension board --describe` before using it. Never pass a
 manifest or an author preview as a board request.
 
+The [workflow starter](examples/workflow.json) uses the same grants. It
+adds an optional `workflow` object to the `board.tasks/1` contribution for
+new tasks. The example sends work from `implement` to `verify` on acceptance.
+A return during the first round sends it back to `implement`.
+
+```sh
+hgs extension create ember.workflow workflow > workflow.json
+hgs extension dev workflow.json
+hgs extension draft workflow.json > draft.json
+```
+
+In the draft, set `api` to `board.workflow/1` and `maxRounds` to 1–8.
+Give each of the 1–12 ordered stages a distinct `id` using the contribution
+ID rules. Set `onReturn` to its own ID to repeat the stage or to an earlier
+ID to repeat part of the workflow. Only acceptance advances work.
+The preview's `example.returnAtFinalStage` simulates one return from the
+last stage in round one. At the round limit, `escalated` is true and `to`
+is null. The lead must reassign the task to resume work. The
+[board guide](../../docs/extension-boards.md) covers review and assignment.
+To compare policies, change the second `onReturn` to `verify`, increase
+`version` to `1.1.0` and inspect `update.workflowChanged`.
+
+```sh
+hgs extension compose draft.json > revised.json
+hgs extension review workflow.json revised.json
+```
+
 The [Activity example](../../client/src/extensions/examples/activity.json)
 shows counts from up to 256 currently loaded Activity entries. Zerus excludes
 inherited entries. Updating the loaded window needs no journal read. You can save
@@ -147,7 +174,7 @@ change the limit or access the snapshot.
 
 Older desktops reject unknown features when reading the local package list.
 Before switching to an older build, remove packages that require unsupported
-queries in either their current or their rollback version.
+queries or fields such as `workflow` in either their current or their rollback version.
 The desktop also validates disabled packages.
 
 ### Inspect slot compatibility
@@ -168,7 +195,9 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 `--contracts` prints a JSON array with each `slot`, its supported `minor`
 and its `queries`. Each query lists the first minor that supports it
 (`since`) and its exact `permission`. Overview metrics, the Background view,
-phase progress, workspace pages and session tabs currently support 1.0.
+phase progress and session tabs currently support 1.0.
+Workspace pages support 1.1. A plain board still requires only 1.0.
+Adding a workflow raises the workspace requirement to 1.1.
 The inspector supports 1.3. Progress and
 subagents require 1.0, Activity breakdown 1.1 and Activity groups 1.2.
 The grouped tool failure percentage requires inspector 1.3.
@@ -182,7 +211,7 @@ the entire array to stdout and exits **3** with empty stderr. Ordinary
 majors, invalid queries and incorrect permissions still fail inspection.
 
 **Omit `requires.minimum` unless needed.** The checker already takes the
-highest requirement among the queries and display modes on each slot.
+highest requirement among the queries, display modes and workflows on each slot.
 To require a higher minor explicitly, add
 `"minimum":[{"slot":"session.inspector/1","minor":2}]`
 inside `requires` in the Activity example. That raises its requirement to
@@ -296,6 +325,10 @@ cargo run --offline --locked --quiet --manifest-path crates/extension-contract/C
 cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
   --example check -- --expect-sha256 2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c \
   crates/extension-contract/examples/board.json
+
+cargo run --offline --locked --quiet --manifest-path crates/extension-contract/Cargo.toml \
+  --example check -- --expect-sha256 46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8 \
+  crates/extension-contract/examples/workflow.json
 ```
 
 ## Share an offline catalog
@@ -533,7 +566,7 @@ On input or validation errors the checker writes a single code to standard error
 | --- | --- | --- |
 | 2 | `usage` | Use `--contracts` alone. Other modes take one path or `-`. Use `--compatibility` and `--expect-sha256 HEX` separately. The digest takes exactly 64 hexadecimal digits. |
 | 1 | `io` | Confirm the file is readable and the output stream is open. |
-| 1 | `limit` | Check the byte, contribution, group and event kind limits. |
+| 1 | `limit` | Check the byte, contribution, group, event kind, stage and round limits. |
 | 1 | `invalid` | Check UTF-8, JSON shape, field names, IDs, event kinds, grouping rules, minimum declarations and duplicate keys or queries. |
 | 1 | `version` | Check all three numeric version components. |
 | 1 | `incompatible` | Check the schema, extension API version, slots, queries, scope and feature order. |

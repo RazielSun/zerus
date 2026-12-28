@@ -1,0 +1,24 @@
+@layer components {
+  .xb-workflow {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--z-color-tile);
+    border-radius: var(--z-radius-md);
+    color: var(--z-color-text);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+  }
+  .xb-workflow ol { display: grid; gap: 5px; list-style: none; padding: 0; margin: 0; }
+  .xb-workflow :is(header, li) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+  }
+  .xb-workflow :is(span, p) { color: var(--z-color-text-2); font-size: var(--fs-xs); }
+  .xb-workflow header span { color: var(--z-color-accent); font-weight: 600; }
+  .pkg-placement + .xb-workflow { margin-top: 12px; }
+}

@@ -1,7 +1,9 @@
 //! Editor assistance only. The native validator enforces canonical ordering,
 //! cross-item uniqueness, byte and integer limits and API compatibility.
 use serde_json::{json, Value};
-use zerus_extension_contract::{slot_contracts, ACTIVITY_KINDS, MAX_CONTRIBUTIONS, MAX_ID_BYTES};
+use zerus_extension_contract::{
+    board, slot_contracts, Workflow, ACTIVITY_KINDS, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+};
 
 fn object(properties: Value, required: &[&str]) -> Value {
     json!({
@@ -36,10 +38,23 @@ pub fn manifest(draft: bool) -> Value {
             if query.query == "activity.groups/1" {
                 props["rules"] = json!({"$ref":"#/definitions/rules"});
                 required.push("rules");
+            } else if query.query == board::WORKSPACE {
+                props["workflow"] = json!({"$ref":"#/definitions/workflow"});
             }
             options.push(object(props, &required));
         }
     }
+    let workflow = object(
+        json!({
+            "api":{"const":Workflow::API},
+            "maxRounds":{"type":"integer","minimum":1,"maximum":Workflow::MAX_ROUNDS},
+            "stages":{"type":"array","minItems":1,"maxItems":Workflow::MAX_STAGES,
+                "uniqueItems":true,
+                "description":"Give every stage a unique id. Set onReturn to its own or an earlier id.",
+                "items":object(json!({"id":id,"onReturn":id}), &["id","onReturn"])}
+        }),
+        &["api", "maxRounds", "stages"],
+    );
     let mut rules = object(
         json!({
             "display":{"enum":["bars","counts","percentage"]},
@@ -111,6 +126,6 @@ pub fn manifest(draft: bool) -> Value {
     } else {
         json!("Zerus extension manifest v1")
     };
-    schema["definitions"] = json!({"rules":rules});
+    schema["definitions"] = json!({"rules":rules,"workflow":workflow});
     schema
 }

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import workflowBoard from "../../../crates/extension-contract/examples/workflow.json";
 import { boardHistory, boardMembers, boardRights, changeBoard, changeBoardAccess, readBoard, validStages, watchBoard, type BoardBinding } from "./boards";
 import { packages, type InstalledPackage } from "./packages";
 
@@ -103,6 +104,41 @@ it("checks role, actor, epoch, stage and link identity before rendering a board"
   expect(validStages(["one", "two "])).toBe(false);
   expect(validStages(Array.from({ length: 13 }, (_, i) => String(i)))).toBe(false);
   expect(validStages(["🚀".repeat(61)])).toBe(false);
+});
+
+it("pins new task rules to the installed package in both views while allowing older task snapshots", async () => {
+  const workflow = workflowBoard.contributes[0].workflow!;
+  const old = { ...workflow, maxRounds: 3 };
+  const work = { ...task, stages: ["implement", "verify"], binding, workflow: old, round: 3, escalated: false };
+  const manifest = { ...workflowBoard, id: pin.id } as InstalledPackage["manifest"];
+  vi.mocked(packages.snapshot).mockReturnValue({ revision: 7, packages: [{ ...item, manifest }] });
+  const reply = (patch: object) => native.mockImplementationOnce(async (_, { text }) =>
+    ({ ...envelope(text), ...access, workflow, tasks: [work, { ...task, binding, task: "legacy" }], ...patch }));
+  for (const target of [undefined, binding]) {
+    reply({});
+    const page = await readBoard(pin, target, undefined, token);
+    expect(page.workflow).toEqual(workflow);
+    expect(page.tasks[0].workflow).toEqual(old);
+    expect(page.tasks[1].workflow).toBeUndefined();
+    for (const patch of [
+      { workflow: undefined }, { workflow: old }, { workflow: { ...workflow, stages: workflow.stages.slice(0, 1) } },
+      ...[{ stages: ["verify", "implement"] }, { round: 0 }, { round: 4 }, { workflow: undefined },
+        { round: undefined }, { escalated: undefined }, { escalated: true }, { escalated: true, round: 2, status: "review" },
+        { status: "accepted", stage: 1 }]
+        .map(fields => ({ tasks: [{ ...work, ...fields }] })),
+    ]) {
+      reply(patch);
+      await expect(readBoard(pin, target, undefined, token)).rejects.toBe("storage");
+    }
+  }
+});
+
+it("rejects incomplete or out-of-range routing details in history", async () => {
+  const event = { ...task, action: "return", revision: 3, stageName: "Plan", round: 1, nextRound: 2, nextStage: 1, escalated: false };
+  for (const patch of [{ round: 0 }, { nextRound: 9 }, { nextStage: 13 }, { escalated: undefined }]) {
+    native.mockImplementationOnce(async (_, { text }) => ({ ...envelope(text), events: [{ ...event, ...patch }] }));
+    await expect(boardHistory(pin, task.task)).rejects.toBe("storage");
+  }
 });
 
 it("reserves working actions for the exact member, separates lead authority and excludes self-review", () => {

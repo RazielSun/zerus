@@ -80,6 +80,10 @@ fn describe() -> Value {
         "limits":{"task":"^[a-z0-9][a-z0-9_-]{0,63}$","title":160,"assignee":60,"note":500,
             "text":"Trimmed nonempty text. Only notes may contain line breaks."},
         "workflow":"create → todo, start → working (new attempt), submit → review, return → todo, accept → next stage or accepted (final). Reassign unfinished tasks to a different label and reset to todo.",
+        "packageWorkflow":{"api":"board.workflow/1","starter":["hgs","extension","create","ember.workflow","workflow"],
+            "create":"If list supplies workflow, set stages to exactly workflow.stages[].id in order. Never supply the policy, round or escalated.",
+            "row":"Use each task's pinned workflow after upgrades. Return goes to onReturn and increments round. At maxRounds the task remains in review with escalated=true. Only reassignment restarts it at stage 1, round 1. Attempts remain monotonic.",
+            "receipt":"stage and round identify the decision. nextStage, nextRound and escalated describe the outcome."},
         "authority":"Local labels carry no rights. Protect the board to require per-installation role credentials on every CLI request. Only the local application has an owner entry. Links never grant write access to native Tasks.",
         "roles":{"protect":"Workspace only. With revision and requestId, no task. Returns a lead credential once. The trusted local desktop remains owner. The reply epoch identifies the actor before protection. Read list with the new token for its epoch.",
         "grant":"Owner or lead. Specify revision, requestId and role lead or member. Protect and grant return credential.token ONCE. Never log or put this secret in argv. Use private stdin.",
@@ -253,6 +257,39 @@ fn digest(value: &Value) -> bool {
     value.as_str().is_some_and(|s| hex(s, 64))
 }
 
+fn workflow(value: &Value) -> bool {
+    serde_json::from_value::<zerus_extension_contract::Workflow>(value.clone())
+        .is_ok_and(|w| w.validate().is_ok() && json!(w) == *value)
+}
+
+fn valid_transition(event: &Value) -> bool {
+    if ["round", "nextRound", "nextStage", "escalated"]
+        .iter()
+        .all(|k| event.get(k).is_none())
+    {
+        return true;
+    }
+    let (Some(a @ 1..=12), Some(b @ 1..=12), Some(r @ 1..=8), Some(n @ 1..=8), Some(escalated)) = (
+        event["stage"].as_u64(),
+        event["nextStage"].as_u64(),
+        event["round"].as_u64(),
+        event["nextRound"].as_u64(),
+        event["escalated"].as_bool(),
+    ) else {
+        return false;
+    };
+    match event["action"].as_str() {
+        Some("return") if escalated => a == b && r == n,
+        Some("return") => b <= a && n == r + 1,
+        Some("reassign") => !escalated && ((b == 1 && n == 1) || (a == b && r == n)),
+        Some("accept") => !escalated && r == n && (a == b || b == a + 1),
+        Some("create") => !escalated && a == 1 && b == 1 && r == 1 && n == 1,
+        Some("link" | "unlink") => a == b && r == n,
+        Some("start" | "submit") => !escalated && a == b && r == n,
+        _ => false,
+    }
+}
+
 fn principal(req: &Value, reply: &Value) -> bool {
     if req.get("token").is_some() {
         return reply["protected"] == true
@@ -420,7 +457,8 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
     let older =
         |n: u64| n > 0 && n <= rev && req["cursor"].as_u64().is_none_or(|cursor| n < cursor);
     let valid_receipt = |event: &Value| {
-        event["task"].as_str().is_some_and(|s| !s.is_empty())
+        valid_transition(event)
+            && event["task"].as_str().is_some_and(|s| !s.is_empty())
             && matches!(
                 event["action"].as_str(),
                 Some(
@@ -443,9 +481,11 @@ pub(super) fn confirms(request: &Value, response: &Value) -> bool {
     match req["action"].as_str() {
         Some("list") => response["tasks"].as_array().is_some_and(|p| {
             p.len() <= PAGE_SIZE
+                && response.get("workflow").is_none_or(workflow)
                 && next.is_none_or(|v| p.len() == PAGE_SIZE && v.as_u64().is_some_and(older))
                 && p.iter().all(|t| {
                     t["task"].is_string()
+                        && zerus_extension_contract::board::process::Process::from_task(t).is_ok()
                         && t["title"].is_string()
                         && t["assignee"].is_string()
                         && t["attempt"].is_u64()
@@ -572,6 +612,53 @@ mod tests {
             }
         }
         reply
+    }
+
+    #[test]
+    fn sync_accepts_routing_only_with_consistent_closed_projections() {
+        let package: Value = serde_json::from_str(include_str!(
+            "../../crates/extension-contract/examples/workflow.json"
+        ))
+        .unwrap();
+        let policy = package["contributes"][0]["workflow"].clone();
+        let mut req = describe()["example"].clone();
+        req["action"] = json!("sync");
+        req["after"] = json!(0);
+        let mut page = reply(&req);
+        page["epoch"] = json!("a".repeat(64));
+        page["revision"] = json!(7);
+        page["resume"] = json!({"epoch":page["epoch"],"after":7});
+        page["tasks"] = json!([{"workflow":policy,"task":"ship","stage":1,"stages":["implement","verify"],
+            "round":2,"escalated":false,"title":"Ship","assignee":"Taylor","status":"todo","attempt":2}]);
+        page["events"] = json!([{"task":"ship","stage":2,"stageName":"verify","round":1,"nextStage":1,"nextRound":2,
+            "escalated":false,"revision":7,"requestId":ACTOR,"action":"return","assignee":"Taylor","attempt":2}]);
+        let request = envelope(&req);
+        assert!(confirms(&request, &page));
+        let mut missing = page.clone();
+        for field in ["workflow", "round", "escalated"] {
+            missing["tasks"][0].as_object_mut().unwrap().remove(field);
+        }
+        assert!(!confirms(&request, &missing));
+        for (path, bad) in [
+            (
+                "/tasks/0/workflow/stages/1",
+                json!({"id":"verify","onReturn":"verify","token":"hidden"}),
+            ),
+            ("/tasks/0/workflow/stages/0/onReturn", json!("verify")),
+            ("/tasks/0/workflow/api", json!("board.workflow/2")),
+            ("/tasks/0/round", json!(3)),
+            ("/tasks/0/stages/0", json!("another")),
+            ("/tasks/0/escalated", json!(true)),
+            ("/tasks/0/status", json!("accepted")),
+            ("/events/0/nextStage", json!(2)),
+            ("/events/0/nextStage", json!(3)),
+            ("/events/0/nextRound", json!(1)),
+            ("/events/0/escalated", json!(true)),
+        ] {
+            let mut changed = page.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            assert!(!confirms(&request, &changed), "{path}");
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use zerus_extension_contract::{
     requirements, slot_contracts, ActivityRules, Contribution, Error, Manifest, Preview,
-    SlotRequirement, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
+    SlotRequirement, Workflow, ACTIVITY_KINDS, MAX_BYTES, MAX_CONTRIBUTIONS, MAX_ID_BYTES,
 };
 
 #[path = "author_api.rs"]
@@ -17,7 +17,7 @@ const USAGE: &str = "describe\n\
                      compose DRAFT\n\
                      draft FILE\n\
                      review [OLD] NEW\n\
-                     init ID overview|background|inspector|teams|board\n\
+                     init ID overview|background|inspector|teams|board|workflow\n\
                      preview FILE\n\
                      diff OLD NEW\n\
                      Use a publisher ID such as example.review and local JSON files.\n\
@@ -25,6 +25,8 @@ const USAGE: &str = "describe\n\
 const ID_HINT: &str = "Use a publisher and package such as example.review (up to 96 bytes). Each label starts with a lowercase ASCII letter and allows digits and internal hyphens, up to 40 bytes. The studio, zerus and review namespaces are reserved.";
 const MINIMUM_HINT: &str =
     "List only slots needing an explicit floor, at most once in first-use order with minor 1 to 65535, or omit minimum.";
+const WORKFLOW_HINT: &str =
+    "Only board.tasks/1 accepts workflow. Set api to board.workflow/1 and maxRounds to 1–8. Give 1–12 stages unique id labels. Set each onReturn to its own or an earlier stage ID.";
 
 type Result<T> = std::result::Result<T, Value>;
 
@@ -42,6 +44,13 @@ fn io_issue() -> Value {
 
 fn id_issue() -> Value {
     issue("invalid", "$.id", ID_HINT)
+}
+
+fn malformed_workflow(item: &Value) -> bool {
+    item.get("workflow").is_some_and(|value| {
+        serde_json::from_value::<Workflow>(value.clone())
+            .map_or(true, |workflow| json!(workflow) != *value)
+    })
 }
 
 // Only known field names and decimal indices may enter a diagnostic path.
@@ -103,6 +112,9 @@ fn malformed_path(text: &str) -> Option<String> {
         }) {
             return Some(format!("$.contributes[{i}].rules"));
         }
+        if malformed_workflow(item) {
+            return Some(format!("$.contributes[{i}].workflow"));
+        }
     }
     None
 }
@@ -137,6 +149,11 @@ fn contribution_issue(items: &[Contribution]) -> Option<Value> {
         let mut probe = item.clone();
         probe.id = "example".into();
         if requirements(&[probe]).is_err() {
+            if item.workflow.as_ref().is_some_and(|w| {
+                item.query != zerus_extension_contract::board::WORKSPACE || w.validate().is_err()
+            }) {
+                return Some(field("workflow", WORKFLOW_HINT));
+            }
             if item.query == "activity.groups/1"
                 && item
                     .rules
@@ -161,7 +178,13 @@ fn diagnose(text: &str, error: Error) -> Value {
         Ok(value) => value,
         Err(err) => {
             let path = malformed_path(text);
-            let mut issue = issue("invalid", path.as_deref().unwrap_or("$"), "Check JSON syntax, field types, missing fields, duplicate keys and unknown fields.");
+            let path = path.as_deref().unwrap_or("$");
+            let hint = if path.ends_with(".workflow") {
+                WORKFLOW_HINT
+            } else {
+                "Check JSON syntax, field types, missing fields, duplicate keys and unknown fields."
+            };
+            let mut issue = issue("invalid", path, hint);
             issue["line"] = json!(err.line());
             issue["column"] = json!(err.column());
             return issue;
@@ -172,7 +195,7 @@ fn diagnose(text: &str, error: Error) -> Value {
         return issue(
             "invalid",
             "$",
-            "Use JSON objects for the manifest, requirements, contributions, rules and groups.",
+            "Use JSON objects for the manifest, requirements, contributions, rules, groups, workflows and stages.",
         );
     }
     if value["schema"] != 1 {
@@ -263,6 +286,11 @@ fn init(id: &OsStr, template: &OsStr) -> Result<Manifest> {
             {"id":"tasks","slot":"workspace.page/1","query":"board.tasks/1","scope":"selection"},
             {"id":"assigned","slot":"session.tab/1","query":"board.assigned/1","scope":"selection"}
         ]),
+        Some("workflow") => {
+            serde_json::from_str::<Value>(include_str!("../../examples/workflow.json"))
+                .map_err(|_| usage())?["contributes"]
+                .take()
+        }
         Some("inspector") => json!([
             {"id":"tools","slot":"session.inspector/1","query":"activity.groups/1","scope":"selection",
              "rules":{"display":"bars","groups":[
@@ -371,9 +399,23 @@ fn synthetic_sample(query: &str, rules: Option<&ActivityRules>) -> Result<(&'sta
 
 fn example(item: &Contribution) -> Result<Value> {
     let (label, sample) = synthetic_sample(&item.query, item.rules.as_ref())?;
-    Ok(
-        json!({"id":item.id, "slot":item.slot, "query":item.query,"scope":item.scope, "label":label, "example":sample}),
-    )
+    let mut output = json!({"id":item.id, "slot":item.slot, "query":item.query,"scope":item.scope, "label":label, "example":sample});
+    if let Some(workflow) = &item.workflow {
+        use zerus_extension_contract::board::{process::Process, Action};
+        // Simulate one return using the same evaluator as a real board. A
+        // workflow with a single round escalates instead of choosing a target.
+        let last = workflow.stages.len();
+        let step = Process::new(workflow.clone())
+            .route(last as u32, Action::Return)
+            .map_err(|_| usage())?;
+        let target = (!step.escalated).then(|| &workflow.stages[step.next_stage as usize - 1].id);
+        output["workflow"] = json!(workflow);
+        output["example"]["returnAtFinalStage"] = json!({
+            "from":workflow.stages[last - 1].id, "to":target,
+            "round":step.round, "nextRound":step.next_round, "escalated":step.escalated
+        });
+    }
+    Ok(output)
 }
 
 #[derive(serde::Serialize)]
@@ -460,11 +502,16 @@ fn diff(old: &Preview, new: &Preview) -> Result<Value> {
             .filter(|p| !b.contains(p))
             .collect::<Vec<_>>()
     };
-    let report = json!({
+    let mut report = json!({
         "id":new.manifest.id(), "old":old_report, "new":new_report,
         "permissionsAdded":difference(&new_perms, &old_perms), "permissionsRemoved":difference(&old_perms,&new_perms),
         "requirementsChanged":changed, "contributionsChanged":json!(old_items) != json!(new_items),
     });
+    let before = old_items.iter().find_map(|item| item.workflow.as_ref());
+    let after = new_items.iter().find_map(|item| item.workflow.as_ref());
+    if before != after {
+        report["workflowChanged"] = json!({"old":before, "new":after});
+    }
     Ok(report)
 }
 

@@ -47,6 +47,7 @@ export function requiredMinor(manifest: PackageManifest, slot: SlotContract): nu
     if (query) required = Math.max(required, query.since);
     if (contribution.query === "activity.groups/1" && contribution.rules.display === "percentage")
       required = Math.max(required, TOOL_FAILURE_RATE_MINOR);
+    if (contribution.query === "board.tasks/1" && contribution.workflow) required = Math.max(required, 1);
   }
   return required;
 }

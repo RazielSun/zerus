@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { packages } from "./packages";
+import { boardWorkflow, packages, validBoardWorkflow, type BoardWorkflow } from "./packages";
 import { extensionsPaused } from "./diagnostics";
 
 export type BoardProvider = { id: string; digest: string; packageRevision: number };
@@ -13,6 +13,7 @@ export type BoardTask = {
   task: string; title: string; assignee: string;
   status: "todo" | "working" | "review" | "accepted"; attempt: number; binding?: BoardBinding;
   stages?: string[]; stage?: number; memberId?: string; submittedBy?: string; link?: BoardLink;
+  workflow?: BoardWorkflow; round?: number; escalated?: boolean;
 };
 export type BoardChange =
   | { action: "create"; task: string; title: string; assignee: string; memberId?: string; stages?: string[]; link?: BoardLink }
@@ -22,11 +23,12 @@ export type BoardChange =
     | { action: "reassign"; assignee: string; memberId?: string }
     | { action: "link"; link: BoardLink }
   ));
-export type BoardEvent = {
+type Transition = { round?: number; nextStage?: number; nextRound?: number; escalated?: boolean };
+export type BoardEvent = Transition & {
   revision: number; action: BoardChange["action"]; task: string; attempt: number;
   assignee: string; note?: string; stage?: number; stageName?: string; actor?: string;
 };
-export type BoardPage = Partial<BoardAccess> & { revision: number; tasks: BoardTask[]; next?: number };
+export type BoardPage = Partial<BoardAccess> & { revision: number; tasks: BoardTask[]; next?: number; workflow?: BoardWorkflow };
 export type BoardHistory = { revision: number; events: BoardEvent[]; next?: number };
 
 // Presentation policy only. The native transaction verifies the principal,
@@ -34,7 +36,7 @@ export type BoardHistory = { revision: number; events: BoardEvent[]; next?: numb
 export function boardRights(page: BoardPage, task?: BoardTask) {
   const lead = page.protected ? page.role === "owner" || page.role === "lead" : page.role == null || page.role === "local";
   const work = lead ? !task?.memberId : page.role === "member" && !!task?.memberId && task.memberId === page.actor;
-  const review = lead && (!page.protected || !!task?.submittedBy && task.submittedBy !== page.actor);
+  const review = lead && !task?.escalated && (!page.protected || !!task?.submittedBy && task.submittedBy !== page.actor);
   return { lead, work, review };
 }
 
@@ -48,9 +50,34 @@ export const validStages = (stages: string[]) => Array.isArray(stages) && validS
   stages.every(label => typeof label === "string" && !!label && label === label.trim() && [...label].length <= 60 &&
     !/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(label)) &&
   new Set(stages.map(label => label.toLowerCase())).size === stages.length;
-function validWorkflow(t: BoardTask) {
+const validRound = (n: unknown) => Number.isInteger(n) && Number(n) > 0 && Number(n) <= 8;
+function validTransition(event: Transition) {
+  const { round, nextStage, nextRound, escalated } = event;
+  if ([round, nextStage, nextRound, escalated].every(field => field === undefined)) return true;
+  return validRound(round) && validStage(nextStage) && validRound(nextRound) && typeof escalated === "boolean";
+}
+
+// The active package determines new task rules, even on a session tab.
+// Each existing task keeps the rules under which it was created.
+function matchesWorkflow(provider: BoardProvider, workflow?: BoardWorkflow) {
+  const item = packages.snapshot()?.packages.find(p => p.manifest.id === provider.id && p.digest === provider.digest);
+  if (!item) return false;
+  const expected = boardWorkflow(item.manifest);
+  if (!expected) return workflow === undefined;
+  return validBoardWorkflow(workflow) && expected.maxRounds === workflow.maxRounds &&
+    expected.stages.length === workflow.stages.length && expected.stages.every(({ id, onReturn }, i) =>
+      workflow.stages[i].id === id && workflow.stages[i].onReturn === onReturn);
+}
+
+function validTask(t: BoardTask) {
   if (t.stages !== undefined && !validStages(t.stages)) return false;
   if ((t.stage !== undefined || t.stages) && (!validStage(t.stage) || t.stage! > (t.stages?.length ?? 1))) return false;
+  if (t.workflow !== undefined) {
+    if (!validBoardWorkflow(t.workflow) || !validRound(t.round) || t.round! > t.workflow.maxRounds ||
+      typeof t.escalated !== "boolean" || t.escalated && (t.status !== "review" || t.round !== t.workflow.maxRounds) ||
+      t.status === "accepted" && t.stage !== t.workflow.stages.length ||
+      t.stages?.length !== t.workflow.stages.length || !t.workflow.stages.every((s, i) => s.id === t.stages![i])) return false;
+  } else if (t.round !== undefined || t.escalated !== undefined) return false;
   if (t.memberId !== undefined && !boardUuid(t.memberId)) return false;
   if (t.submittedBy !== undefined && !validActor(t.submittedBy)) return false;
   if (t.binding !== undefined && (!boardUuid(t.binding?.conversation) || !boardUuid(t.binding?.machine))) return false;
@@ -66,7 +93,7 @@ export function boardProviders(scope: "page" | "tab"): BoardProvider[] {
     .map(p => ({ id: p.manifest.id, digest: p.digest, packageRevision: snapshot.revision }));
 }
 
-type Receipt = { requestId: string; revision: number; action: string; task?: string; stage?: number; attempt?: number; note?: string;
+type Receipt = Transition & { requestId: string; revision: number; action: string; task?: string; stage?: number; attempt?: number; note?: string;
   assignee?: string; memberId?: string; role?: string; actor?: string };
 type Reply = BoardPage & BoardHistory & {
   job?: unknown;
@@ -104,9 +131,9 @@ export async function readBoard(provider: BoardProvider, binding?: BoardBinding,
   if (!legacy && (!validBoardToken(epoch) || typeof data.protected !== "boolean" ||
     (token ? !data.protected || !boardUuid(actor) || (role !== "member" && role !== "lead")
       : data.protected ? role !== "owner" || actor !== "owner" : role !== "local" || actor !== "local"))) throw "storage";
-  if (!Array.isArray(data.tasks) || data.tasks.length > 20 || data.tasks.some(t =>
+  if (!matchesWorkflow(provider, data.workflow) || !Array.isArray(data.tasks) || data.tasks.length > 20 || data.tasks.some(t =>
     !t || !integer(t.attempt) || !["todo", "working", "review", "accepted"].includes(t.status) ||
-    !t.task || !t.title || !t.assignee || !validWorkflow(t) || (!data.protected && t.memberId !== undefined) ||
+    !t.task || !t.title || !t.assignee || !validTask(t) || (!data.protected && t.memberId !== undefined) ||
     (binding && !exact(binding, t.binding)))) throw "storage";
   return data;
 }
@@ -116,7 +143,7 @@ export async function boardHistory(provider: BoardProvider, task: string, bindin
   if (!Array.isArray(data.events) || data.events.length > 20 || data.events.some(e =>
     !e || e.task !== task || !integer(e.attempt) || !integer(e.revision) || e.revision < 1 || e.revision > data.revision || !e.assignee ||
     (e.stage !== undefined && !validStage(e.stage)) || (e.stageName !== undefined && typeof e.stageName !== "string") ||
-    (e.actor !== undefined && !validActor(e.actor)) ||
+    (e.actor !== undefined && !validActor(e.actor)) || !validTransition(e) ||
     !["create", "start", "submit", "return", "accept", "reassign", "link", "unlink"].includes(e.action))) throw "storage";
   return data;
 }
@@ -127,7 +154,7 @@ export async function changeBoard(provider: BoardProvider, revision: number, cha
   const receipt = data.receipt;
   if (data.revision !== revision + 1 || !receipt || receipt.revision !== data.revision ||
     receipt.requestId !== requestId || receipt.action !== change.action || receipt.task !== change.task ||
-    !integer(receipt.attempt) || !receipt.assignee ||
+    !integer(receipt.attempt) || !receipt.assignee || !validTransition(receipt) ||
     ("stage" in change && change.stage !== undefined && receipt.stage !== change.stage) ||
     ("attempt" in change && change.attempt !== undefined && receipt.attempt !== change.attempt + Number(change.action === "start")) ||
     ("assignee" in change && change.assignee !== receipt.assignee) ||
