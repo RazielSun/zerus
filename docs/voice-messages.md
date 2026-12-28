@@ -39,7 +39,10 @@ processing profiles can always be used instead. No recording switches
 destinations automatically after a send.
 
 A supervised Codex App Server owns the thread. The terminal connects through
-a private socket restricted to its process. The voice worker supplies only a
+a private socket restricted to its process. Only the display client writes to
+the terminal. Zerus discards the private server's standard error stream so that
+tool diagnostics cannot overwrite the composer. Protocol errors still travel
+through the server connection. The voice worker supplies only a
 stored request ID. The supervisor checks the account, model, session, queue,
 terminal draft and original bytes before reserving a single offer. Cancellation
 is available while waiting. A matching turn receipt and an exact user item

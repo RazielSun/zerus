@@ -1419,6 +1419,31 @@ fn codex_overwritten_marker(screen: &str, x: usize, y: usize) -> bool {
         && text.iter().map(|(ch, _)| ch).collect::<String>().trim_end() == "Ask Codex to do anything"
 }
 
+/// Older direct Codex servers shared stderr with the display client. A long
+/// diagnostic can wrap across the entire composer, leaving only the shortcuts
+/// footer intact. This shape can request a repaint, never permission to type.
+fn codex_server_overwrite(screen: &str, x: usize, y: usize, columns: usize) -> bool {
+    use unicode_width::UnicodeWidthStr;
+    if x != 2 || y == 0 || columns <= x {
+        return false;
+    }
+    let mut rows = screen.lines().skip(y - 1);
+    for _ in 0..3 {
+        let Some(row) = rows.next() else { return false; };
+        let cells = styled_cells(row, &mut TerminalStyle::default());
+        let plain: String = cells.iter().map(|(ch, _)| ch).collect();
+        if plain.width() != columns || plain.trim().is_empty()
+            || plain.trim_start().starts_with(['›', '»', '─'])
+            || cells.iter().any(|(_, style)| style.dim || style.inverse || style.background)
+        {
+            return false;
+        }
+    }
+    // The status line can wrap. Never search history for a matching hint.
+    rows.by_ref().take(3).any(|row| settle::plain(row).trim() == "? for shortcuts")
+        && rows.all(|row| settle::plain(row).trim().is_empty())
+}
+
 /// Codex draws a full-width rule above and below the composer when its theme
 /// does not shade the input. Adjacent, matching rules enclose only the empty
 /// placeholder, so the status area can wrap or disappear independently.
@@ -2164,10 +2189,12 @@ fn terminal_gate_with_capture(
         let mut empty_composer = composer_empty_for_model(
             string(record, "agent"), screen, cursor_x, cursor_y, codex_footer_model(record),
         );
+        let pane_columns = || {
+            let info = terminal.pane_info(backend::Target::Pane(pane), &[backend::PaneField::Width]).ok()?;
+            info.fields().first()?.parse::<usize>().ok()
+        };
         if !empty_composer && codex_wrapped_columns(record, screen, cursor_x, cursor_y).is_some() {
-            let info = terminal.pane_info(backend::Target::Pane(pane), &[backend::PaneField::Width]).ok();
-            let columns = info.as_ref().and_then(|info| info.fields().first().and_then(|field| field.parse().ok()));
-            empty_composer = columns.is_some_and(|columns| {
+            empty_composer = pane_columns().is_some_and(|columns| {
                 codex_wrapped_empty(record, screen, cursor_x, cursor_y, columns)
             });
         }
@@ -2175,7 +2202,12 @@ fn terminal_gate_with_capture(
             if sending {
                 diagnostic::save(record, screen, cursor_x, cursor_y, true);
                 if let Some(TerminalOffer::CodexOutbox(request)) = offer {
-                    if codex_overwritten_marker(screen, cursor_x, cursor_y) {
+                    if codex_overwritten_marker(screen, cursor_x, cursor_y)
+                        || (record["codex_voice"]["run"] == claim.run_id && cursor_x == 2
+                            && pane_columns().is_some_and(|columns| {
+                                codex_server_overwrite(screen, cursor_x, cursor_y, columns)
+                            }))
+                    {
                         // Refuse this attempt even after a resize. The next tick must
                         // verify ownership, queue order and the full new frame again.
                         let _ = terminal.repaint_prompt(&claim, request);
@@ -4549,6 +4581,31 @@ and then stop"));
         assert!(!candidate("› \x1b[2mPrivate draft\x1b[0m", 2));
         assert!(!candidate(&format!("{damaged}typed"), 2));
         assert!(!candidate("", 2));
+    }
+
+    #[test]
+    fn server_output_across_the_codex_composer_only_authorizes_redraw() {
+        let line = "x".repeat(108);
+        let screen = format!("output\n{line}\n{line}\n{line}\n{line}\nend\n                 ? for shortcuts\n");
+        let candidate = |frame: &str| codex_server_overwrite(frame, 2, 3, 108);
+        assert!(candidate(&screen));
+        assert!(!composer_empty("codex", &screen, 2, 3));
+        assert!(!codex_server_overwrite(&screen, 3, 3, 108));
+        assert!(!codex_server_overwrite(&screen, 2, 3, 109));
+        assert!(!candidate(&screen.replace("? for shortcuts", "Approve?")));
+        assert!(!candidate(&format!("{screen}draft")));
+        for row in [
+            format!("› {}", "x".repeat(106)),
+            format!("» {}", "x".repeat(106)),
+            format!("\x1b[2m{line}\x1b[0m"),
+            format!("\x1b[48;5;1m{line}\x1b[0m"),
+            "─".repeat(108),
+            " ".repeat(108),
+            "short draft".to_string(),
+        ] {
+            let frame = format!("output\n{line}\n{line}\n{row}\n{line}\nend\n  ? for shortcuts");
+            assert!(!candidate(&frame), "{row:?}");
+        }
     }
 
     #[test]

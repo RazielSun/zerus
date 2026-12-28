@@ -19,6 +19,8 @@ from test_pause import HGS
 MODEL_FIXTURE = r"""
 import json, os, sys
 if sys.argv[1:2] == ["app-server"]:
+    with open(os.path.join(os.environ["CODEX_HOME"], f"stderr-{os.getpid()}"), "w") as probe:
+        json.dump({"terminal": os.isatty(2)}, probe)
     sys.argv.extend(["-c", 'model_provider="fixture"'])
     reader, writer = os.pipe()
     if not os.fork():
@@ -84,6 +86,12 @@ class VoiceTerminal(native.StartupFixture):
         self.hgs("voice", "codex-direct", "enable")
 
     def test_detached_ordered_send_recovers_overwritten_prompt_without_opening_terminal(self):
+        self.check_detached_recovery(full=False)
+
+    def test_detached_ordered_send_recovers_after_server_output_covers_composer(self):
+        self.check_detached_recovery(full=True)
+
+    def check_detached_recovery(self, *, full):
         self.enable_direct_fixture()
         self.launch_with_hook_trust()
         self.deliver_first()
@@ -114,20 +122,39 @@ class VoiceTerminal(native.StartupFixture):
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertEqual(field("window_height"), height)
         self.assertIn("UNSENT_DRAFT", self.screen())
-        self.t("send-keys", "-t", self.name, "C-u")
-        self.until("cleared draft", lambda: "› Ask Codex to do anything" in self.screen())
+        if not full:
+            self.t("send-keys", "-t", self.name, "C-u")
+            self.until("cleared draft", lambda: "› Ask Codex to do anything" in self.screen())
 
-        # Emulate stale cells in tmux output only. No bytes go to Codex input.
+        # Emulate damage in tmux output only. No bytes go to Codex input.
         row = int(field("cursor_y")) + 1
+        if full:
+            # A resident server overwrote both sides of the cursor and the
+            # model footer. Only the last shortcuts line survived.
+            width = int(field("pane_width"))
+            noise = "synthetic server diagnostic ".ljust(width, "x")
+            damage = "".join(f"\x1b[{i};1H{noise}" for i in range(row - 2, row + 2))
+            damage += f"\x1b[{row + 2};1H\x1b[2Kend of diagnostic"
+            damage += f"\x1b[{row + 3};1H\x1b[2K                 ? for shortcuts\x1b[{row};3H"
+        else:
+            damage = f"\x1b[{row};1Hp/"
         with open(field("pane_tty"), "wb", buffering=0) as pane:
-            pane.write(f"\x1b[{row};1Hp/".encode())
-        self.until("overwritten marker", lambda: "p/Ask Codex to do anything" in self.screen())
+            pane.write(damage.encode())
+        marker = "end of diagnostic" if full else "p/Ask Codex to do anything"
+        self.until("overwritten composer", lambda: marker in self.screen())
         # An explicit size is protected even when the prompt is damaged.
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertEqual(field("window_height"), height)
         self.t("set-option", "-w", "-u", "-t", self.name, "window-size")
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
+        if full:
+            # The overwritten screen concealed a real draft. A fresh check
+            # must leave it untouched until the person clears it.
+            self.until("uncovered draft", lambda: "UNSENT_DRAFT" in self.screen())
+            self.assertEqual(offer()["status"], "waiting_for_idle")
+            self.assertIn("UNSENT_DRAFT", self.screen())
+            self.t("send-keys", "-t", self.name, "C-u")
         self.until("unattended redraw", lambda: "› Ask Codex to do anything" in self.screen())
         self.assertEqual(field("session_attached"), "0")
         self.assertFalse(self.t("show-options", "-w", "-v", "-t", self.name, "window-size").strip())
@@ -144,6 +171,8 @@ class VoiceTerminal(native.StartupFixture):
         self.enable_direct_fixture()
         native.NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
         self.assertIn("codex_voice", self.binding(self.name))
+        pid = self.binding(self.name)["pid"]
+        self.assertFalse(json.loads((self.native_home / f"stderr-{pid}").read_text())["terminal"])
         profiles = self.voice(action="profiles")
         self.assertIn("direct", profiles)
         with self.voice_worker():

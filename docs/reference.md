@@ -3637,8 +3637,11 @@ input lock before offering the message. A compatible terminal can accept an
 ordinary next message while Claude Code or Kimi works. The host checks the
 exact native composer, preserves earlier input and leaves the message waiting
 if the terminal holds an unsent draft.
-If an idle Codex terminal still shows its dim empty placeholder but the
-prompt marker is overwritten, a desktop queue check can request a redraw.
+When the prompt marker beside an idle Codex terminal's dim empty placeholder
+is overwritten, a desktop queue check can request a redraw. In existing
+direct voice sessions an older server may also have printed a diagnostic
+across the entire composer. Zerus requests the same redraw when plain text
+fills the cursor row and both adjacent rows above a surviving shortcuts hint.
 In tmux, Zerus grows a detached, automatically sized single-pane window
 by one row, up to 192 rows. It skips linked windows and remembers the last
 request on the pane to avoid repeated resizing. Other supported terminal
