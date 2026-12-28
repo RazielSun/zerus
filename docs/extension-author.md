@@ -17,6 +17,11 @@ or publisher key.
 You can also [share an offline catalog](#share-an-offline-catalog) or
 [delegate a separate release](#delegate-a-release) through your own channel.
 
+For a task board with its own review rules, try
+`hgs extension create ember.workflow workflow`. See [routing a returned
+task](extension-boards.md#package-defined-review-rules) for the draft, API
+requirement and a reproducible comparison with Agent Teams.
+
 ## Work with an AI agent
 
 Give the agent the intended result, where it should appear and a concrete

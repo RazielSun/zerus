@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "workflow": {
+    "api": "board.workflow/1",
+    "maxRounds": 2,
+    "stages": [
+      { "id": "implement", "onReturn": "implement" },
+      { "id": "verify", "onReturn": "implement" }
+    ]
+  },
+  "cases": [
+    {
+      "task": "second-pass",
+      "steps": [
+        { "round": 1, "verdict": "return", "expect": "implement", "nextRound": 2 },
+        { "round": 2, "verdict": "pass", "expect": "accepted", "nextRound": 2 }
+      ]
+    },
+    {
+      "task": "exhausted",
+      "steps": [
+        { "round": 1, "verdict": "return", "expect": "implement", "nextRound": 2 },
+        { "round": 2, "verdict": "return", "expect": "lead", "nextRound": 2 }
+      ]
+    }
+  ]
+}

@@ -150,12 +150,13 @@ For `storage`, inspect the private store before continuing. The CLI reports a fi
 
 ## Design the workflow
 
-Use `hgs extension board --describe` to check `workflowVersion: 1`. Page
+Use `hgs extension board --describe` to check `workflowVersion: 1` for
+ordinary staged tasks. This field predates package-defined routing. Page
 and tab API majors stay independent of host command versions. The following
 examples show **additional fields**, to be merged into the pinned base
 request. Never reuse sample identifiers as request IDs.
 
-On create, optionally supply 1–12 distinct stage names of up to 60
+On a board without a package policy, optionally supply 1–12 distinct stage names of up to 60
 characters. In the desktop choose **Add stage** and **Link a Zerus task**.
 A link records the selected computer, project key and native task UUID.
 Opening it requires a matching project on the selected computer. It cannot
@@ -170,6 +171,66 @@ staged or protected task. The first pair is 1 and 0. Start increments
 the attempt, including after a return or stage transition. The report
 and review receipts retain the stage they concern. Reassignment returns
 the current stage to todo. A link change keeps the current stage and status.
+
+### Package-defined review rules
+
+The [workflow starter](../crates/extension-contract/examples/workflow.json)
+uses `board.workflow/1`. Look for that API under `packageWorkflow.api` in
+`hgs extension board --describe`. Its presence in a manifest raises the
+required minor of `workspace.page/1` to 1. Check the actual desktop's review
+too. Ordinary boards keep minor 0. No new permission is granted.
+
+```sh
+hgs extension create ember.workflow workflow > rules.json
+hgs extension dev rules.json
+hgs extension draft rules.json > draft.json
+```
+
+In the draft, `examples.workflow` from `hgs extension describe` supplies the
+same starting point. Only the `board.tasks/1` contribution may specify
+`workflow`. This policy also applies to tasks created on its session tab.
+
+```json
+{
+  "api": "board.workflow/1",
+  "maxRounds": 2,
+  "stages": [
+    {"id": "implement", "onReturn": "implement"},
+    {"id": "verify", "onReturn": "implement"}
+  ]
+}
+```
+
+Change the second `onReturn` to `verify` to repeat verification instead of
+sending the work back to implementation. Use a new package version for an
+update. Run `hgs extension compose draft.json > revised.json` and compare
+the results of `hgs extension dev` for both files. Look at
+`contributions[0].example.returnAtFinalStage`. The preview evaluates a
+first-round return with the same rule as the board.
+
+* Declare 1–12 distinct stage IDs using the contribution ID syntax. A
+  return can target the current or any earlier stage. A pass advances one
+  stage. The last pass accepts the task. There is no automatic approval.
+* Read `list.workflow` for new tasks. On creation supply the exact IDs in
+  order, here `"stages":["implement","verify"]`. Mismatches fail with
+  `conflict`. Do not send the policy, round or outcome in a request.
+* Read each task's own `workflow`, `round` and `escalated`. Existing tasks
+  retain their rules across updates and package rollback, including older
+  tasks created without a policy. Stage changes do not reset the round.
+  A new attempt starts each time an assignee starts work.
+* The round budget is 1–8 per task. Before the limit, return increments
+  the round. On the last round, return pauses the task in review with
+  `escalated: true`. Further acceptance and return are blocked. A lead
+  reassigns it to restart at stage 1, round 1. Attempts keep increasing.
+  On protected boards, change the member ID or switch between a member
+  and lead assignment. Changing just the display name cannot restart it.
+* The receipt records the source stage and round, then `nextStage`,
+  `nextRound` and `escalated`. Read the current task for its latest state.
+  An offline replica checks each event against that task's original rules.
+
+For the [modularity benchmark](team-extension-design.md#teams-as-a-modularity-benchmark)
+two independent local packages use identical task IDs and different return
+destinations. It exercises only synthetic data.
 
 ## Control access
 
@@ -290,3 +351,11 @@ Keep a consistent backup of the entire private package store and board
 directory together while there are no writers. A missing database or an
 installation mismatch stops access. Restoring an older coherent backup
 can lose subsequent decisions. The local journal is not a remote replica.
+
+The first successful creation of a task with package rules upgrades that
+board to schema 3 in the same transaction. Existing rows need no rewrite.
+Earlier desktops refuse schema 3. Older hosts that cannot decode a workflow
+in the current or rollback manifest can also refuse the entire package list,
+even with the package disabled. Keep a consistent pre-upgrade backup and use
+a compatible host to manage these packages. Rolling back a package does not
+downgrade its board database.

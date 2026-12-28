@@ -93,6 +93,13 @@ pub(super) fn execute(
     if let Some(id) = &req.request_id {
         reply["requestId"] = json!(id)
     }
-    database::exchange(dir, key, req, &mut reply, window)?;
+    // Both surfaces share a single policy, including when a task is
+    // created on the session tab. The caller cannot supply this policy.
+    let workflow = item
+        .manifest
+        .contributions()
+        .iter()
+        .find_map(|c| c.workflow.as_ref());
+    database::exchange(dir, key, req, &mut reply, window, workflow)?;
     Ok(reply)
 }

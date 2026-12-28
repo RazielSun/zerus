@@ -16,6 +16,7 @@ const COUNTS: &str = include_str!("../../../client/src/extensions/examples/activ
 const GROUPS: &str = include_str!("../../../client/src/extensions/examples/activity-groups.json");
 const BACKGROUND: &str = include_str!("../../../client/src/extensions/examples/background.json");
 const BOARD: &str = include_str!("../examples/board.json");
+const WORKFLOW: &str = include_str!("../examples/workflow.json");
 
 fn rows(text: &str) -> Vec<(&'static str, u16, u16)> {
     compatibility(text)
@@ -83,14 +84,15 @@ fn minimum(text: &str, value: Value) -> String {
 fn board_slots_have_independent_versions_and_exact_render_grants() {
     let page = "workspace.page/1";
     let tab = "session.tab/1";
-    assert_eq!(rows(BOARD), [(page, 0, 0), (tab, 0, 0)]);
+    assert_eq!(rows(BOARD), [(page, 0, 1), (tab, 0, 0)]);
+    assert_eq!(rows(WORKFLOW), [(page, 1, 1), (tab, 0, 0)]);
     let current = Preview::parse(BOARD).unwrap();
     assert_eq!(current.digest, Preview::for_catalog(BOARD).unwrap().digest);
-    for (slot, expected) in [
-        (page, [(page, 1, 0), (tab, 0, 0)]),
-        (tab, [(page, 0, 0), (tab, 1, 0)]),
+    for (slot, next, expected) in [
+        (page, 2, [(page, 2, 1), (tab, 0, 0)]),
+        (tab, 1, [(page, 0, 1), (tab, 1, 0)]),
     ] {
-        let newer = minimum(BOARD, json!([{"slot":slot,"minor":1}]));
+        let newer = minimum(BOARD, json!([{"slot":slot,"minor":next}]));
         assert_eq!(rows(&newer), expected);
         assert_eq!(Preview::parse(&newer).unwrap_err(), Error::Incompatible);
     }
@@ -135,6 +137,94 @@ fn board_slots_have_independent_versions_and_exact_render_grants() {
             "{field}"
         );
     }
+}
+
+#[test]
+fn workflow_is_bounded_and_can_only_return_to_a_visited_stage() {
+    let mut value: Value = serde_json::from_str(WORKFLOW).unwrap();
+    let original = Preview::parse(WORKFLOW).unwrap();
+    let mut stages = Vec::new();
+    for i in 0..12 {
+        let id = format!("stage-{i}");
+        stages.push(json!({"id":id, "onReturn":id}));
+    }
+    value["contributes"][0]["workflow"]["stages"] = json!(stages);
+    for rounds in [1, 8] {
+        value["contributes"][0]["workflow"]["maxRounds"] = json!(rounds);
+        let parsed = Preview::parse(&value.to_string()).unwrap();
+        let policy = parsed.manifest.contributions()[0]
+            .workflow
+            .as_ref()
+            .unwrap();
+        assert_eq!(policy.stages.len(), 12);
+        assert_eq!(policy.max_rounds, rounds);
+        assert_ne!(parsed.digest, original.digest);
+    }
+    stages.push(json!({"id":"final","onReturn":"stage-0"}));
+    for (key, bad, error) in [
+        ("/api", json!("board.workflow/2"), Error::Incompatible),
+        ("/maxRounds", json!(0), Error::Invalid),
+        ("/maxRounds", json!(9), Error::Limit),
+        ("/stages", json!([]), Error::Invalid),
+        ("/stages", json!(stages), Error::Limit),
+        (
+            "/stages/0",
+            json!(["implement", "implement"]),
+            Error::Invalid,
+        ),
+        ("/stages/0/onReturn", json!("verify"), Error::Invalid),
+        ("/stages/1/onReturn", json!("missing"), Error::Invalid),
+        ("/stages/1/id", json!("implement"), Error::Invalid),
+        ("/stages/1/id", json!("1-work"), Error::Invalid),
+        ("/stages/1/id", json!("review-"), Error::Invalid),
+        ("/stages/1/id", json!("x".repeat(41)), Error::Invalid),
+    ] {
+        let mut invalid: Value = serde_json::from_str(WORKFLOW).unwrap();
+        *invalid["contributes"][0]["workflow"]
+            .pointer_mut(key)
+            .unwrap() = bad;
+        // Even an inert package with a future floor must pass semantic checks.
+        let text = minimum(
+            &invalid.to_string(),
+            json!([{"slot":"workspace.page/1","minor":5}]),
+        );
+        assert_eq!(Preview::for_catalog(&text).unwrap_err(), error, "{key}");
+    }
+}
+
+#[test]
+fn workflow_cannot_change_grants_or_ride_another_query() {
+    let mut manifest: Value = serde_json::from_str(WORKFLOW).unwrap();
+    let workflow = manifest["contributes"][0]["workflow"].clone();
+    manifest["permissions"][0] = json!("board.workflow/1");
+    assert_eq!(
+        Preview::parse(&manifest.to_string()).unwrap_err(),
+        Error::Permissions
+    );
+    for (text, index) in [(BOARD, 1), (GROUPS, 0), (BACKGROUND, 0)] {
+        let mut other: Value = serde_json::from_str(text).unwrap();
+        other["contributes"][index]["workflow"] = workflow.clone();
+        assert_eq!(
+            Preview::parse(&other.to_string()).unwrap_err(),
+            Error::Invalid
+        );
+    }
+    for (key, extra) in [
+        ("workflow", r#""workflow":null"#),
+        ("api", r#""api":"board.workflow/1""#),
+        ("api", r#""command":"accept""#),
+        ("onReturn", r#""onReturn":"verify""#),
+        ("onReturn", r#""other":1"#),
+    ] {
+        let text = WORKFLOW.replacen(&format!(r#""{key}":"#), &format!(r#"{extra},"{key}":"#), 1);
+        assert_eq!(Preview::parse(&text).unwrap_err(), Error::Invalid);
+    }
+    let mut no_policy: Value = serde_json::from_str(BOARD).unwrap();
+    no_policy["contributes"][0]["workflow"] = Value::Null;
+    assert_eq!(
+        Preview::parse(&no_policy.to_string()).unwrap_err(),
+        Error::Invalid
+    );
 }
 
 #[test]

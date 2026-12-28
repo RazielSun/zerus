@@ -44,6 +44,57 @@ example, returning a stage to an author may create a new attempt in one
 provider and a fresh project assignment in another. Showing the prior
 report must never authorize a decision on its replacement.
 
+## Teams as a modularity benchmark
+
+The test for a public capability is whether a second author can change the
+behavior on the same host, with a different package and no change to Zerus.
+The host retains authority over credentials, native effects and recovery.
+Run each scenario on an independent installation and compare observable
+results. Keep any host-specific steps visible.
+
+| Gate | Comparison to run | Coverage |
+|---|---|---|
+| Review routing | Return to implementation, accept on the second round or escalate on exhaustion. Change the return destination with another package. | Shared fixture, native rule tests and public board operations below. |
+| Staffing | Hand work from an implementer to an eligible reviewer. Exclude current and previous implementers. Escalate a vacancy. | Per-task membership and a distinct submitting credential exist. Automatic staffing is missing. |
+| Dependency graph | Start independent tasks in parallel, block joins, reject cycles, edit a running plan. | Plan preview and independent board rows exist. Dependency admission is missing. |
+| Workspace composition | Replace the task editor and lead and member views using only published descriptors. | A fixed board page and session tab exist. Custom view composition is missing. |
+| Background execution | Resume after restart, disconnect, cancel and drain, without duplicate actions. | Event pages, offline reads and single-use manifest jobs exist. Provider scheduling is missing. |
+| Independent replacement | Install, upgrade and disable an externally supplied team engine while preserving agents and native Tasks. | Only the built-in service supplies the whole lifecycle. |
+
+### Run the routing comparison
+
+The [same fixture](../examples/extensions/teams-benchmark.json) drives
+the shipping Teams docs pipeline and an installed package with independent
+task IDs. Both use a two-round limit for this test. The native default is
+three. Compare the destination and round after verification.
+
+```sh
+cargo test --locked --manifest-path crates/team-plan/Cargo.toml --test extension_benchmark
+cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib settings::extension_packages::board::tests::workflow
+```
+
+To reproduce the public author and user path on Linux or macOS with a
+matching CLI and desktop binary, run the following from the repository root.
+Use absolute paths to the actual binaries. On macOS use the executable
+inside the application bundle.
+
+```sh
+python3 -B scripts/extensions/teams_benchmark.py --hgs "$HOME/.local/bin/hgs" --desktop "$HOME/.local/bin/hgs-tray"
+```
+
+The script uses temporary homes, CLI calls and the actual desktop store.
+It prints synthetic per-action traces without credentials. A second package
+keeps the same task and stage IDs and repeats verification on a return.
+The first package sends work back to implementation. Neither package
+requires native team membership, agents or a publication account.
+
+Native Teams creates a separate verification assignment and can accept a
+passing result automatically. The package uses explicit host review of each
+stage. Escalation leaves it awaiting reassignment on its own board. No
+native inbox item is sent. The gate measures routing only. The pure native
+rule can defer mismatched evidence to the lead, while the operations layer
+rejects stale decisions before applying that rule.
+
 ## Coverage beyond the release workflow
 
 The [board SDK](extension-boards.md) supports staged review, per-board

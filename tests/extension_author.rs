@@ -412,6 +412,10 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     );
     assert_eq!(api["index"]["repository"], "ufna/zerus");
     let schema = run(dir, &["schema", "--draft"], 0);
+    assert_eq!(
+        schema["definitions"]["workflow"]["properties"]["api"]["const"],
+        "board.workflow/1"
+    );
     assert_eq!(schema["required"], json!(["id", "version", "contributes"]));
     assert_eq!(
         schema["properties"]["minimum"]["maxItems"],
@@ -451,6 +455,10 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
                 other => panic!("missing scope check for {other}"),
             }
             let option = &variants[count];
+            assert_eq!(
+                option["properties"].get("workflow").is_some(),
+                entry["query"] == "board.tasks/1"
+            );
             assert_eq!(option["properties"]["query"]["const"], entry["query"]);
             assert!(option["properties"].get("scope").is_none());
             assert!(option["properties"].get("slot").is_none());
@@ -459,7 +467,7 @@ fn discovery_agrees_with_the_host_and_examples_round_trip() {
     }
     assert_eq!(count, variants.len());
     assert_eq!(count, api["queries"].as_array().unwrap().len());
-    for name in ["first", "update", "board"] {
+    for name in ["first", "update", "board", "workflow"] {
         let example = &api["examples"][name];
         fs::write(dir.join("draft.json"), example.to_string()).unwrap();
         let package = run(dir, &["compose", "draft.json"], 0);

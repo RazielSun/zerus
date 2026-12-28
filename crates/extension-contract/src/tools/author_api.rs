@@ -5,8 +5,8 @@ use super::{
 };
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    ActivityGroup, ActivityRules, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS,
-    TOOL_PERCENTAGE_SINCE,
+    board, ActivityGroup, ActivityRules, Workflow, BOARD_WORKFLOW_SINCE, MAX_CATALOG_BYTES,
+    MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS, TOOL_PERCENTAGE_SINCE,
 };
 
 const VERSION: u32 = 1;
@@ -14,10 +14,20 @@ const VERSION: u32 = 1;
 fn sdk() -> Value {
     json!({
         "apiVersion":1,"offline":true,"writesFiles":false,
-        "starters":["overview","background","inspector","teams","board"],"defaultStarter":"overview",
+        "starters":["overview","background","inspector","teams","board","workflow"],"defaultStarter":"overview",
         "board":{
             "describe":["hgs","extension","board","--describe"],
             "workflowVersion":1,"runner":["hgs","extension","runner","--describe"],
+            "workflow":{
+                "api":Workflow::API,"query":board::WORKSPACE,"since":BOARD_WORKFLOW_SINCE,
+                "maxRounds":{"minimum":1,"maximum":Workflow::MAX_ROUNDS},
+                "stages":{"minItems":1,"maxItems":Workflow::MAX_STAGES,
+                    "id":"Unique label using the contribution ID syntax.",
+                    "onReturn":"This stage ID or an earlier stage ID. Only acceptance advances work."},
+                "example":"examples.workflow",
+                "preview":"example.returnAtFinalStage shows one return from the last stage in round one. A null destination means the round limit requires the lead to reassign.",
+                "scope":"Optional policy on the workspace contribution. Applies to new tasks on this board. Grants no command access."
+            },
             "sync":["hgs","extension","board","--remote","ALIAS","--replica","NAME","-"],
             "offline":["hgs","extension","board","--offline","NAME"],
             "check":["hgs","extension","board","--check","FILE"],
@@ -157,6 +167,10 @@ pub(super) fn describe() -> Result<Value> {
         "contributes":[first["contributes"][0],{"id":"outcomes","query":"activity.groups/1","rules":rules}]
     });
     let board = super::compose::draft(&super::init("ember.board".as_ref(), "board".as_ref())?);
+    let workflow = super::compose::draft(&super::init(
+        "ember.workflow".as_ref(),
+        "workflow".as_ref(),
+    )?);
     Ok(json!({
         "apiVersion":VERSION, "manifestSchema":1, "extensions":1,
         "queries":queries, "limits":limits,
@@ -173,7 +187,7 @@ pub(super) fn describe() -> Result<Value> {
                 "denominator":["PostToolUse","PostToolUseFailure"],"empty":null,
                 "groups":"Exactly two single-kind groups, one per outcome."}
         },
-        "examples":{"first":first,"update":update,"board":board},
+        "examples":{"first":first,"update":update,"board":board,"workflow":workflow},
         "workflow":{
             "start":["compose DRAFT","review NEW","check NEW"],
             "update":["draft OLD","compose DRAFT","review OLD NEW","check NEW"],

@@ -3,7 +3,7 @@ use super::{contribution_issue, issue, parse, Result, MINIMUM_HINT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zerus_extension_contract::{
-    requirements, slot_contracts, ActivityRules, Contribution, Manifest, MAX_BYTES,
+    requirements, slot_contracts, ActivityRules, Contribution, Manifest, Workflow, MAX_BYTES,
     MAX_CONTRIBUTIONS,
 };
 
@@ -24,6 +24,8 @@ struct Item {
     query: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<ActivityRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow: Option<Workflow>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -72,8 +74,11 @@ fn malformed(value: &Value) -> Value {
                     return issue("invalid", &format!("{path}.rules"), "Use an object with display and groups for activity.groups/1. Omit rules elsewhere.");
                 }
             }
+            if super::malformed_workflow(item) {
+                return issue("invalid", &format!("{path}.workflow"), super::WORKFLOW_HINT);
+            }
             if serde_json::from_value::<Item>(item.clone()).is_err() {
-                return issue("invalid", &path, "Only id, query and optional rules belong here. Compose derives slot and scope.");
+                return issue("invalid", &path, "Use id, query and only the rules or workflow supported by that query. Compose derives slot and scope.");
             }
         }
         if let Some(minimum) = value.get("minimum") {
@@ -134,6 +139,7 @@ pub(super) fn compose(text: &str) -> Result<Manifest> {
             id: item.id,
             query: item.query,
             rules: item.rules,
+            workflow: item.workflow,
             slot: row.slot.into(),
             scope: "selection".into(),
         });
@@ -174,6 +180,7 @@ pub(super) fn draft(manifest: &Manifest) -> Value {
             id: item.id.clone(),
             query: item.query.clone(),
             rules: item.rules.clone(),
+            workflow: item.workflow.clone(),
         })
         .collect::<Vec<_>>();
     let mut output = json!({"id":manifest.id(),"version":source["version"],"contributes":items});

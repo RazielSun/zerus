@@ -14,6 +14,14 @@ from installed. Use list for board revision. Send one JSON object on stdin.
 Use a fresh requestId per decision. On an uncertain result read receipt and
 history. Resume events from next or the drained revision. Never replay a write.
 
+Use hgs extension create ember.workflow workflow for a policy with two
+rounds. When list has workflow, create requires stages in the exact order
+of workflow.stages[].id. Never send workflow, round or escalated as inputs.
+Each task keeps its original rules after an update. Read the row before
+review. Return follows onReturn and starts a new round. At maxRounds
+it escalates instead. A lead must reassign to restart from the first stage.
+Receipts show the reviewed stage and round, then nextStage and nextRound.
+
 On a protected board pass a token only in private stdin. Protect and grant
 return it once. Keep tokens out of logs. Pin stage and attempt for protected
 or staged decisions. A submitter cannot accept or return their own report.

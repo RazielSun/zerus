@@ -47,7 +47,7 @@ hgs extension compose DRAFT                          derive a complete manifest 
 hgs extension draft FILE                             edit a validated manifest as a draft
 hgs extension review [OLD] NEW                       preview, compare and prepare a handoff
 hgs extension template                               write the Markdown submission form
-hgs extension init ID overview|background|inspector|teams|board   write a starter manifest
+hgs extension init ID overview|background|inspector|teams|board|workflow   write a starter manifest
 hgs extension schema [--draft]                       write a manifest or draft JSON Schema
 hgs extension preview FILE                           preview on synthetic sessions
 hgs extension diff OLD NEW                           review an update and its grants

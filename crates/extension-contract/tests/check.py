@@ -15,6 +15,7 @@ FLEET = SAMPLES / "fleet-review.json"
 REMOTE_INPUTS = ("https://private.invalid/qa.json", "//private/qa.json", r"\\private\share\qa.json")
 FINGERPRINTS = {
     CRATE / "examples/board.json": "2b3efeb3cb486b3da0cf8ea8dcfcdce630a6acac7ebc832ea3b762de7362dd9c",
+    CRATE / "examples/workflow.json": "46fd5a2f55f1963667bae6ffc4c451345aed3a1000987451df83d7463cda92a8",
     CRATE / "examples/phase-progress.json": "c97a16c9ae71dca2ce9388649d3999a076a36649061d89e96c4f6aa63bed5224",
     CRATE / "examples/tool-outcomes.json": "19ff42fe68f0b2aeae621bc9654d298748e2b53ea0d185ab99577b2ac573732d",
     FLEET: "8a856e94853c3d63e0ef4d4dc8b82ed756ef5d2e035c1a7b9652a14caadc915d",
@@ -103,7 +104,7 @@ class CheckPackage(unittest.TestCase):
         self.assertEqual(len(contracts), 6)
         self.assertEqual({entry["slot"]: entry["minor"] for entry in contracts}, {
             "overview.metric/1": 0, "sessions.view/1": 0, "session.inspector/1": 3, "teams.phase/1": 0,
-            "workspace.page/1": 0, "session.tab/1": 0,
+            "workspace.page/1": 1, "session.tab/1": 0,
         })
         readme = (CRATE / "README.md").read_text(encoding="utf-8")
         rows = re.findall(r"^\| `([^`]+/1)` \| `([^`]+/1)` \| `([^`]+/1)` \|$", readme, re.M)
@@ -262,7 +263,8 @@ class AuthorPackage(unittest.TestCase):
     def test_templates_match_validator_and_render_synthetic_examples(self):
         slots = {"overview": ["overview.metric/1"], "background": ["sessions.view/1"],
                  "inspector": ["session.inspector/1"], "teams": ["teams.phase/1"],
-                 "board": ["workspace.page/1", "session.tab/1"]}
+                 "board": ["workspace.page/1", "session.tab/1"],
+                 "workflow": ["workspace.page/1", "session.tab/1"]}
         for template, expected in slots.items():
             with self.subTest(template=template):
                 manifest = self.init(template)
@@ -283,6 +285,57 @@ class AuthorPackage(unittest.TestCase):
                 for item in preview["contributions"]:
                     self.assertTrue(item["label"])
                     self.assertTrue(item["example"])
+
+    def test_workflow_round_trip_and_review_show_rule_changes_without_new_permissions(self):
+        path = CRATE / "examples/workflow.json"
+        api = self.report(author("describe"))
+        self.assertIn("workflow", api["sdk"]["starters"])
+        policy = api["sdk"]["board"]["workflow"]
+        self.assertEqual((policy["api"], policy["query"], policy["since"]),
+                         ("board.workflow/1", "board.tasks/1", 1))
+        draft = self.report(author("draft", path))
+        self.assertEqual(draft, api["examples"]["workflow"])
+        manifest = self.report(author("compose", "-", data=json.dumps(draft).encode()))
+        self.assertEqual(manifest, self.report(author("init", "ember.workflow", "workflow")))
+        self.assertEqual(manifest, json.loads(path.read_bytes()))
+        original = draft["contributes"][0]["workflow"]
+        preview = self.report(author("preview", path))
+        route = preview["contributions"][0]["example"]["returnAtFinalStage"]
+        self.assertEqual(route, {"from": "verify", "to": "implement", "round": 1,
+                                 "nextRound": 2, "escalated": False})
+        manifest["version"] = "1.1.0"
+        changed = manifest["contributes"][0]["workflow"]
+        changed["stages"][1]["onReturn"] = "verify"
+        report = self.report(author("review", path, "-", data=json.dumps(manifest).encode()))
+        self.assertEqual(report["preview"]["contributions"][0]["workflow"], changed)
+        self.assertEqual(report["preview"]["contributions"][0]["example"]["returnAtFinalStage"],
+                         dict(route, to="verify"))
+        self.assertEqual(report["update"]["workflowChanged"], {"old": original, "new": changed})
+        for key in ("permissionsAdded", "permissionsRemoved", "requirementsChanged"):
+            self.assertEqual(report["update"][key], [])
+        self.assertNotEqual(report["preview"]["digest"], FINGERPRINTS[path])
+        changed["maxRounds"] = 1
+        preview = self.report(author("preview", "-", data=json.dumps(manifest).encode()))
+        self.assertEqual(preview["contributions"][0]["example"]["returnAtFinalStage"],
+                         dict(route, to=None, nextRound=1, escalated=True))
+
+    def test_workflow_diagnostics_address_the_contribution_and_do_not_echo_input(self):
+        path = CRATE / "examples/workflow.json"
+        for command, initial in [("compose", self.report(author("draft", path))),
+                                 ("preview", json.loads(path.read_bytes()))]:
+            item = initial["contributes"][0]
+            for workflow, error in [
+                (None, "invalid"),
+                (dict(item["workflow"], command="private"), "invalid"),
+                (dict(item["workflow"], maxRounds=0), "invalid"),
+                (dict(item["workflow"], maxRounds=9), "limit"),
+                (dict(item["workflow"], api="private"), "incompatible"),
+                (dict(item["workflow"], stages=[dict(id="verify", onReturn="private")]), "invalid"),
+            ]:
+                item["workflow"] = workflow
+                issue = self.rejected(author(command, "-", data=json.dumps(initial).encode()),
+                                      error, "$.contributes[0].workflow")
+                self.assertIn("onReturn", issue["hint"])
 
     def test_every_registered_query_has_an_example(self):
         for slot in self.report(check("--contracts")):

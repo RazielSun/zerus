@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
-use zerus_extension_contract::board::Action;
+use zerus_extension_contract::board::{process::Process, Action};
 
 fn storage<E>(_: E) -> Value {
     issue("storage","Could not access a private board replica. Refresh with the same scope or select a fresh name.")
@@ -37,6 +37,8 @@ fn closed(v: &Value, fields: &[&str]) -> bool {
             match k.as_str() {
                 "link" => closed(x, &["machine", "project", "task"]),
                 "binding" => closed(x, &["machine", "conversation"]),
+                "workflow" => super::workflow(x),
+                "escalated" => x.is_boolean(),
                 "stages" => x
                     .as_array()
                     .is_some_and(|a| a.len() <= 12 && a.iter().all(Value::is_string)),
@@ -45,6 +47,49 @@ fn closed(v: &Value, fields: &[&str]) -> bool {
         })
     })
 }
+// A projection may be newer than the event. Only the policy and the
+// stage names are immutable. Re-evaluate the historical decision with
+// that policy, even if a different package version is now installed.
+fn routed_events(task: &Value, events: &[Value]) -> bool {
+    let Ok(process) = Process::from_task(task) else {
+        return false;
+    };
+    events
+        .iter()
+        .filter(|e| e["task"] == task["task"])
+        .all(|e| {
+            let Some(p) = &process else {
+                return ["round", "nextRound", "nextStage", "escalated"]
+                    .iter()
+                    .all(|k| e.get(k).is_none());
+            };
+            let (Some(stage @ 1..=12), Some(round @ 1..=8), Ok(action)) = (
+                e["stage"].as_u64(),
+                e["round"].as_u64(),
+                serde_json::from_value::<Action>(e["action"].clone()),
+            ) else {
+                return false;
+            };
+            if e["stageName"] != task["stages"][stage as usize - 1] {
+                return false;
+            }
+            // A reassignment could have followed an escalation. Links preserve
+            // its state. Reconstruct either admissible prior state for the event.
+            [false, true].into_iter().any(|escalated| {
+                let mut state = Process {
+                    workflow: p.workflow.clone(),
+                    round: round as u32,
+                    escalated,
+                };
+                state.route(stage as u32, action).is_ok_and(|v| {
+                    e["nextStage"] == v.next_stage
+                        && e["nextRound"] == v.next_round
+                        && e["escalated"] == v.escalated
+                })
+            })
+        })
+}
+
 pub(super) fn valid(req: &Value, page: &Value) -> bool {
     let (Some(events), Some(tasks), Some(after), Some(rev)) = (
         page["events"].as_array(),
@@ -67,6 +112,10 @@ pub(super) fn valid(req: &Value, page: &Value) -> bool {
                 "stage",
                 "actor",
                 "stageName",
+                "round",
+                "nextRound",
+                "nextStage",
+                "escalated",
                 "memberId",
                 "note",
                 "link",
@@ -83,6 +132,9 @@ pub(super) fn valid(req: &Value, page: &Value) -> bool {
                 "status",
                 "stage",
                 "stages",
+                "workflow",
+                "round",
+                "escalated",
                 "link",
                 "memberId",
                 "submittedBy",
@@ -111,6 +163,7 @@ pub(super) fn valid(req: &Value, page: &Value) -> bool {
                 && t["assignee"].is_string()
                 && t["attempt"].is_u64()
                 && t["stage"].is_u64()
+                && routed_events(t, events)
                 && matches!(
                     t["status"].as_str(),
                     Some("todo" | "working" | "review" | "accepted")
@@ -252,6 +305,22 @@ pub(super) fn sync(
         .map_err(storage)?;
     }
     for task in page["tasks"].as_array().ok_or_else(stale)? {
+        let id = task["task"].as_str().ok_or_else(stale)?;
+        // A later page may contain a newer status for a task we already
+        // know. Its policy, stage names and session scope never change.
+        let previous: Option<String> = tx
+            .query_row("SELECT body FROM tasks WHERE id=?", [id], |r| r.get(0))
+            .optional()
+            .map_err(storage)?;
+        if let Some(previous) = previous {
+            let prior: Value = serde_json::from_str(&previous).map_err(storage)?;
+            if ["workflow", "stages", "binding"]
+                .iter()
+                .any(|k| prior.get(k) != task.get(k))
+            {
+                return Err(stale());
+            }
+        }
         let first_seen = events
             .iter()
             .find(|e| e["task"] == task["task"])
@@ -259,11 +328,7 @@ pub(super) fn sync(
             .ok_or_else(stale)?;
         tx.execute(
             "INSERT INTO tasks VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-            params![
-                task["task"].as_str().ok_or_else(stale)?,
-                first_seen,
-                task.to_string()
-            ],
+            params![id, first_seen, task.to_string()],
         )
         .map_err(storage)?;
     }

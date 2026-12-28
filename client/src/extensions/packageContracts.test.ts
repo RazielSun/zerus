@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import outcomes from "../../../crates/extension-contract/examples/tool-outcomes.json";
 import board from "../../../crates/extension-contract/examples/board.json";
+import workflowBoard from "../../../crates/extension-contract/examples/workflow.json";
 import sample from "./examples/inspector.json";
 import activity from "./examples/activity.json";
 import grouped from "./examples/activity-groups.json";
@@ -65,6 +66,8 @@ it("uses the highest contributed query minimum and explicit floor independently 
   const pinned = { ...board, requires: { ...board.requires, minimum: [{ slot: tab.slot, minor: 1 }] } } as PackageManifest;
   expect(requiredMinor(pinned, page)).toBe(0);
   expect(requiredMinor(pinned, tab)).toBe(1);
+  expect(requiredMinor(workflowBoard as PackageManifest, page)).toBe(1);
+  expect(requiredMinor(workflowBoard as PackageManifest, tab)).toBe(0);
   expect(requiredMinor(sample as PackageManifest, inspector)).toBe(0);
   expect(requiredMinor(activity as PackageManifest, inspector)).toBe(1);
   expect(requiredMinor(grouped as PackageManifest, inspector)).toBe(2);

@@ -1,6 +1,7 @@
 //! One strict request grammar for the native board and the offline agent linter.
 //! Diagnostics use fixed paths and hints and never echo input values.
 pub mod jobs;
+pub mod process;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

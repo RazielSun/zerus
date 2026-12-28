@@ -4,6 +4,7 @@ use super::{Error, Manifest, Preview, Result, GROUPS, INSPECTOR, OVERVIEW, VIEW}
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const TOOL_PERCENTAGE_SINCE: u16 = 3;
+pub const BOARD_WORKFLOW_SINCE: u16 = 1;
 
 #[derive(Debug, Serialize)]
 pub struct SlotContract {
@@ -62,7 +63,7 @@ pub fn slot_contracts() -> &'static [SlotContract] {
         },
         SlotContract {
             slot: "workspace.page/1",
-            minor: 0,
+            minor: BOARD_WORKFLOW_SINCE,
             queries: &[query("board.tasks/1", 0, "board.tasks.render/1")],
         },
         SlotContract {
@@ -126,9 +127,10 @@ impl Manifest {
         let mut rows = Vec::<SlotRequirement>::new();
         for item in &self.contributes {
             let (contract, query) = lookup(&item.slot, &item.query)?;
-            // The original groups query still runs on inspector 1.2.
-            // Only the new rendering mode raises its implicit floor.
-            let required = if item
+            // Implicit floors apply only to the options actually used.
+            let required = if item.workflow.is_some() {
+                BOARD_WORKFLOW_SINCE
+            } else if item
                 .rules
                 .as_ref()
                 .is_some_and(|r| r.display == "percentage")
