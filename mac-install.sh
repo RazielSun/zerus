@@ -82,6 +82,51 @@ if [ "$with_tray" -eq 1 ]; then
   setup+="$check_catalog"
 fi
 
+# Follow the linked CLI source policy in src/machines/source.rs. Expand
+# regular files locally. Only the two fixed root names enter the remote
+# cleanup command. Never interpolate a discovered filename into that shell.
+linked=()
+linked_count=0
+linked_bytes=0
+linked_sources() {
+  local dir="$1" depth="$2" file bytes
+  if [ ! -d "$here/$dir" ] || [ -L "$here/$dir" ] || [ "$depth" -gt 32 ]; then
+    echo "mac-install: invalid linked CLI source directory" >&2
+    exit 1
+  fi
+  for file in "$here/$dir"/*; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    linked_count=$((linked_count + 1))
+    case "${file##*/}" in .*|target|node_modules|__pycache__) continue ;; esac
+    if [ "$linked_count" -gt 20000 ] || [ -L "$file" ]; then
+      echo "mac-install: invalid linked CLI source entry" >&2
+      exit 1
+    fi
+    if [ -d "$file" ]; then
+      linked_sources "${file#"$here"/}" "$((depth + 1))"
+    elif [ ! -f "$file" ]; then
+      echo "mac-install: invalid linked CLI source type" >&2
+      exit 1
+    elif [[ "$file" == *.rs || "$file" == "$here/extensions/tasks/cli/guide.md" ]]; then
+      bytes=$(wc -c < "$file")
+      linked_bytes=$((linked_bytes + bytes))
+      if [ "$bytes" -gt 8388608 ] || [ "$linked_bytes" -gt 67108864 ]; then
+        echo "mac-install: linked CLI source limit" >&2
+        exit 1
+      fi
+      linked+=("${file#"$here"/}")
+    fi
+  done
+}
+for parent in extensions extensions/tasks extensions/agent-teams; do
+  if [ -L "$here/$parent" ]; then
+    echo "mac-install: linked CLI source parent" >&2
+    exit 1
+  fi
+done
+linked_roots=(extensions/tasks/cli extensions/agent-teams/tasks)
+for root in "${linked_roots[@]}"; do linked_sources "$root" 0; done
+
 ssh -o BatchMode=yes "$host" "$setup"
 # Build natively on the Mac. Never copy a Linux target/ or CMake cache across hosts.
 # Replace these entries rather than unpacking over them: a file deleted or moved
@@ -92,7 +137,6 @@ ssh -o BatchMode=yes "$host" "$setup"
 # theirs travels either. The CLI also links two module trees directly and
 # embeds four examples outside the Cargo graph.
 sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_state.py tests README.md LICENSE THIRD_PARTY_NOTICES.md docs mac-install.sh tmux.conf .gitignore
-  extensions/tasks/cli extensions/agent-teams/tasks
   extensions/tasks/board/Cargo.toml extensions/tasks/board/src
   examples/extensions/team-plan.json examples/extensions/wasm-catalog.json
   crates/extension-contract/examples/studio.json crates/extension-contract/examples/workflow.json
@@ -115,8 +159,8 @@ sources=(Cargo.toml Cargo.lock build.rs .cargo src scripts install.sh hgs hgs_st
   crates/team-plan/Cargo.toml crates/team-plan/src
   crates/freedesktop-notify/Cargo.toml crates/freedesktop-notify/src
   crates/presence-sampler/Cargo.toml crates/presence-sampler/src)
-tar czf - -C "$here" "${sources[@]}" \
-  | ssh -o BatchMode=yes "$host" "cd ~/.local/src/hgs/.rust-build && rm -rf ${sources[*]} && tar xzf -"
+tar czf - -C "$here" "${sources[@]}" "${linked[@]}" \
+  | ssh -o BatchMode=yes "$host" "cd ~/.local/src/hgs/.rust-build && rm -rf ${sources[*]} ${linked_roots[*]} && tar xzf -"
 # install.sh builds the mobile connector only on request (HGS_MOBILE_CONNECTOR=1)
 # or to update a copy already installed on the Mac.
 ssh -o BatchMode=yes "$host" "HGS_MOBILE_CONNECTOR=$(shq "${HGS_MOBILE_CONNECTOR:-}") bash -s" <<'BUILD'

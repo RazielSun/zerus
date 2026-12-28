@@ -16,7 +16,7 @@ export interface LinkedReferencePort {
 }
 
 /**
- * A deep link names a task by its short reference beyond a windowed list.
+ * A short reference can be ambiguous even when a visible row matches.
  * It opens only when the bounded read confirms that task, and only while the
  * board is still as the link left it, so it never opens later by surprise.
  * Otherwise nothing opens and the board stays without it.
@@ -24,6 +24,9 @@ export interface LinkedReferencePort {
 export async function openLinkedReference(project: string, reference: string, port: LinkedReferencePort): Promise<void> {
   let uuid: string;
   try { uuid = await port.resolve(project, reference); }
-  catch { port.notify("error", tr("Task %1 was not found in this project.", reference), false, LINK_NOTICE); return; }
+  catch {
+    if (port.unchanged()) port.notify("error", tr("Task %1 was not found in this project.", reference), false, LINK_NOTICE);
+    return;
+  }
   if (port.unchanged()) port.open(project, uuid);
 }

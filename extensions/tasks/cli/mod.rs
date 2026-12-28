@@ -785,11 +785,6 @@ fn refusal(message: &str) -> Value {
     refusal
 }
 
-/// `hgs task list --project PROJECT --json`, for `hgs watch`.
-fn listing(config: &Config, project: &str) -> Result<Value> {
-    list(config, &["--project".to_owned(), project.to_owned()])
-}
-
 /// Derived cursor only; a cached row is never cutover/adoption authority.
 pub(crate) fn cutover_candidate(store:&ProjectStore)->Option<String> {
     let mut index=index::Index::open(store)?;
@@ -901,8 +896,21 @@ fn list(config: &Config, args: &[String]) -> Result<Value> {
             return Err(fail(format!("{paging} needs --stage and --limit")));
         }
     }
-    // One load of the project; each stage is then a filter of the sorted list.
-    let (tasks, damaged) = store(config, &id)?.listing().map_err(fail)?;
+    let store = store(config, &id)?;
+    listing(config, (id, name), store, only, machines)
+}
+
+/// The legacy full list. Watch and the CLI acquire the same store with
+/// different lock budgets. Neither holds its lock while resolving sessions.
+fn listing(
+    config: &Config,
+    (id, name): (String, String),
+    store: ProjectStore,
+    only: Option<Stage>,
+    mut machines: Machines,
+) -> Result<Value> {
+    let (tasks, damaged) = store.listing().map_err(fail)?;
+    drop(store);
     let mut out = Vec::new();
     for stage in [
         Stage::Review,
@@ -1280,13 +1288,18 @@ fn window_pages(store: &ProjectStore, limit: usize) -> Result<Vec<Value>> {
 /// the rows in stage order, each stage's total and the cursor of its next
 /// page, the counts, the first damaged tasks and the revision. From the task
 /// index, or from the documents read once when it cannot answer.
-fn window(config: &Config, wanted: &str, limit: usize) -> Result<Value> {
+fn window(
+    config: &Config,
+    (id, name): (String, String),
+    store: ProjectStore,
+    limit: usize,
+    mut machines: Machines,
+) -> Result<Value> {
     if !(1..=index::MAX_LIMIT).contains(&limit) {
         return Err(fail(format!("a tasks window is between 1 and {}", index::MAX_LIMIT)));
     }
-    let (id, name) = project(config, wanted)?;
-    let pages = window_pages(&store(config, &id)?, limit)?;
-    let mut machines = machine_routes(config, crate::swarm::local_node_id(config).map_err(fail)?);
+    let pages = window_pages(&store, limit)?;
+    drop(store);
     // Every page has the same revision, counts and damaged tasks.
     let last = pages.last().cloned().unwrap_or_default();
     let mut tasks = Vec::new();
@@ -1365,7 +1378,33 @@ fn add_technical(config: &Config, args: &[String]) -> Result<Value> {
     add(config, &ordinary, Some(&review))
 }
 
+// The board passes a literal user title, including strings such as "--start".
+// Remove it before any routing, caller, content or placement flag lookup.
+fn creation_args(args: &[String]) -> Result<(Option<&str>, Vec<String>)> {
+    let mut title = None;
+    let mut options = Vec::with_capacity(args.len());
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let value = || fail(format!("{word} needs a value"));
+        if word == "--title" {
+            if title.replace(words.next().ok_or_else(value)?.as_str()).is_some() {
+                return Err(fail("supply only one --title"));
+            }
+        } else {
+            options.push(word.clone());
+            if matches!(word.as_str(), "--project" | "--host" | "--target" | "--team"
+                | "--role" | "--pipeline" | "--session-id" | "--position" | "--request-id")
+            {
+                options.push(words.next().ok_or_else(value)?.clone());
+            }
+        }
+    }
+    Ok((title, options))
+}
+
 fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> Result<Value> {
+    let (title, options) = creation_args(args)?;
+    let args = options.as_slice();
     let team = teams::add(config, args)?;
     let content = stdin_content(args)?;
     let text = content.text;
@@ -1377,7 +1416,6 @@ fn add(config: &Config, args: &[String], review: Option<&ReviewAssignment>) -> R
     if review.is_some_and(|r| r.owner == ReviewOwner::Technical) && !matches!(&author, Actor::Agent(_)) {
         return Err(fail("start is for an agent working in its own session"));
     }
-    let title = option(args, "--title")?;
     if title.is_none() { agent_text(&text, "add", &author)?; }
     let (id, name) = project_arg(config, args, &author)?;
     if let Some(team) = &team { teams::destination(config, &machines, &id, team, args)?; }

@@ -212,7 +212,8 @@ export const profileExtensionIds = preferenceIds.filter((id): id is ProfileExten
 // Wait for the device's preferences before mounting default-on features.
 // In particular, a disabled report must not briefly start a worker at boot.
 export const extensionsReady = () => settingsLoaded();
-export const extensionConfigured = (id: ExtensionId) => featureSupported(id) && isPreferenceExtension(id) && settingsAvailable() && flag(`extensions/${id}`);
-export const extensionEnabled = (id: ExtensionId) => !extensionsPaused() && extensionConfigured(id);
+export const extensionConfigured = (id: ExtensionId) => featureSupported(id)
+  && (isRequiredExtension(id) || isPreferenceExtension(id) && settingsAvailable() && flag(`extensions/${id}`));
+export const extensionEnabled = (id: ExtensionId) => extensionConfigured(id) && (isRequiredExtension(id) || !extensionsPaused());
 export const setExtensionEnabled = (id: ExtensionId, enabled: boolean) =>
   featureSupported(id) && isPreferenceExtension(id) && settingsAvailable() ? setSetting(`extensions/${id}`, enabled) : Promise.resolve(false);

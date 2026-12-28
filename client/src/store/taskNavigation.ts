@@ -28,40 +28,64 @@ export function openTasks(project?: string, sessionKey?: string, task?: string) 
 export function openTask(project: string, uuid: string) { setSelectedTask({ project, uuid }); setDetailTab("taskview"); openInspector("tasks"); }
 
 /**
- * Whether the board is still as a link left it. Any navigation meanwhile
- * drops a late link result: another task, project, session, page, inspector
- * panel, detail tab or subagent.
+ * The selected session and tabs can be pinned before the initial project
+ * subscription arrives. Activity clicks also pin that subscription.
  */
+function linkNavigation() {
+  const view = () => [selectedTask(), selectedKey(), page(), inspectorOpen(), inspectorTab(), detailTab(), subagentOpen()];
+  const before = view();
+  return () => view().every((value, at) => value === before[at]);
+}
+
 export function linkBoard(): () => boolean {
-  const board = () => [selectedTask(), tasks.project(), selectedKey(), page(), inspectorOpen(), inspectorTab(), detailTab(), subagentOpen()];
-  const before = board();
-  return () => board().every((value, at) => value === before[at]);
+  const sameView = linkNavigation(), project = tasks.project();
+  return () => sameView() && tasks.project() === project;
 }
 
 export function followTaskLink() {
   const params = new URLSearchParams(location.search);
+  const ref = params.get("task") ?? "";
+  const requested = params.get("project");
   if (!params.has("task") && params.get("page") !== "tasks") return;
   const stop = createRoot(dispose => {
-    let opened = false;
+    const startPage = page(), startTab = detailTab(), startSession = selectedKey();
+    let target: { project: string; sameView: () => boolean; subscription?: string };
+    let active = true, resolving = false;
+    onCleanup(() => { active = false; });
     createEffect(() => {
-      const project = params.get("project") ?? (selected() ? groupOf(selected()!.key) : undefined);
-      const row = project ? orderedRows().find((s) => s.state !== "archived" && groupOf(s.key) === project) : selected();
-      if (!row) return;
-      if (!opened) { opened = true; openTasks(project, row.key); }
-      const ref = params.get("task");
-      if (!ref) { dispose(); return; }
-      const task = tasks.project() === project ? tasks.tasks().find((t) => t.uuid === ref || t.id === ref || t.ref === ref) : undefined;
-      if (task && project) { openTask(project, task.uuid); dispose(); }
-      // A windowed list loads some rows of each stage: a task named by its UUID
-      // opens anyway, and Task View reads it on its own. A short reference
-      // beyond the window is resolved by one bounded read that checks it.
-      else if (project && tasks.project() === project && tasks.windowed() && tasks.loaded()) {
-        if (UUID.test(ref)) openTask(project, ref.toLowerCase());
-        else if (SHORT_REFERENCE.test(ref)) {
-          void openLinkedReference(project, ref, { resolve: resolveTaskReference, open: openTask, notify, unchanged: linkBoard() });
-        }
-        dispose();
+      if (!target) {
+        if (page() !== startPage || detailTab() !== startTab || (requested && selectedKey() !== startSession)) return dispose();
+        const project = requested ?? (selected() ? groupOf(selected()!.key) : undefined);
+        const row = project ? orderedRows().find(s => s.state !== "archived" && groupOf(s.key) === project) : selected();
+        if (!row) return;
+        openTasks(project, row.key);
+        if (!project || !ref || !(UUID.test(ref) || SHORT_REFERENCE.test(ref))) return dispose();
+        target = { project, sameView: linkNavigation(), subscription: tasks.project() };
       }
+
+      // Follow the initial transition to this project only. Retire the link on
+      // any navigation, even if the person later returns to the same board.
+      const { project, sameView } = target;
+      const owner = selected();
+      if (!sameView() || !owner || owner.state === "archived" || groupOf(owner.key) !== project) return dispose();
+      if (tasks.project() !== project) {
+        if (tasks.project() !== target.subscription) dispose();
+        return;
+      }
+      target.subscription = project;
+      if (tasks.error()) return dispose();
+      if (!tasks.loaded() || resolving) return;
+
+      if (UUID.test(ref)) {
+        const uuid = ref.toLowerCase();
+        if (tasks.windowed() || tasks.tasks().some(task => task.uuid === uuid)) openTask(project, uuid);
+        return dispose();
+      }
+      // A loaded row cannot prove that a short ID is unique across pages.
+      resolving = true;
+      void openLinkedReference(project, ref, {
+        resolve: resolveTaskReference, open: openTask, notify, unchanged: () => active && sameView(),
+      }).finally(dispose);
     });
     return dispose;
   });
