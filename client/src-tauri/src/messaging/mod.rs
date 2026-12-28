@@ -79,6 +79,9 @@ struct RemoteFile {
     size: Option<u64>,
 }
 enum InputFailure {
+    // Exact input-lock refusal for this UUID before any input. The original
+    // UUID is spent. The encrypted item may be offered again after readiness.
+    Pending,
     // The local check failed before a native action could start.
     NotStarted(&'static str),
     Refused(&'static str),
@@ -104,6 +107,7 @@ trait Sessions {
     fn project(&self, id: &Identity) -> Option<(String, String)>;
     fn read(&self, id: &Identity, after: i64, updates: bool) -> Result<activity::Page>;
     fn prepare(&self, id: &Identity) -> Result<String>;
+    fn previous_pending(&self, id: &Identity, run: &str, queued: bool) -> Result<bool>;
     fn attachment(
         &self,
         id: &Identity,

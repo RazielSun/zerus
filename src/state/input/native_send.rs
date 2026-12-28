@@ -769,6 +769,9 @@ mod tests {
         // The opt-in route and the passive Codex Activity witness contribute
         // only these additions. The ordinary delivery body retains its seal.
         for addition in [
+            "        previous_pending: false,\n",
+            "        let previous_pending = matches!(gate, Gate::PendingInput(_));\n",
+            "        witness.previous_pending = previous_pending;\n",
             "        native_accept: mode == SendMode::DesktopNativeAccept,\n",
             r#"    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox)
         && matches!(agent, "claude" | "kimi")

@@ -20,7 +20,9 @@ impl Batch {
                 }
             }
             Phase::Ready => {
-                lines.push(if self.unavailable {
+                lines.push(if self.waiting_run.is_some() {
+                    render(&text!("⏳ Queued. Zerus will send this when the agent accepts the previous message."))
+                } else if self.unavailable {
                     render(&text!("Waiting for the session…"))
                 } else {
                     render(&text!("Preparing your message…"))
@@ -85,7 +87,7 @@ impl Batch {
             _ => {}
         }
         Card {
-            reply_to: Some(self.anchor),
+            reply_to: (self.anchor > 0).then_some(self.anchor),
             text: lines.join("\n"),
             buttons,
         }
@@ -97,6 +99,7 @@ impl ResultKind {
         match self {
             Self::Accepted => render(&text!("✓ Zerus accepted your message.")),
             Self::Cancelled => render(&text!("Collection cancelled.")),
+            Self::RunChanged => render(&text!("Session restarted. The queued message was not sent. Please send it again.")),
             Self::Refused => render(&text!("Message not sent. Check the session in Zerus.")),
             Self::Unknown => render(&text!("Delivery is uncertain. Check both chats before resending.")),
             Self::TooLarge => render(&text!("Collection not sent. Send fewer messages and keep attachments under 20 MiB in total.")),

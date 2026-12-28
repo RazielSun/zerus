@@ -14,6 +14,9 @@ pub(super) struct PendingText {
     pub grant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    // Optional reply target for a single message promoted to a waiting card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
     nonce: [u8; aead::NONCE_LEN],
     sealed: Vec<u8>,
 }
@@ -116,6 +119,7 @@ impl Key {
             sealed,
             grant: self.1.clone(),
             batch: self.2.clone(),
+            reply_to: None,
         })
     }
 

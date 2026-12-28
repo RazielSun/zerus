@@ -234,6 +234,9 @@ struct FakeHost {
     changed: Cell<bool>,
     moved: Cell<bool>,
     refuse: Cell<bool>,
+    pending_input: Cell<bool>,
+    gate_race: Cell<bool>,
+    probes: Cell<usize>,
     denied: Cell<bool>,
     uncertain_send: Cell<bool>,
     before_send: Cell<bool>,
@@ -294,6 +297,10 @@ impl Sessions for FakeHost {
             d = json!({"cursor":3,"events":[{"run_id":"run","type":"Stop","seq":3,"detail":"new answer"}]});
         }
         activity::Page::inspect(&d, "run", "conversation", updates)
+    }
+    fn previous_pending(&self, _: &Identity, _: &str, _: bool) -> Result<bool> {
+        self.probes.set(self.probes.get() + 1);
+        Ok(self.pending_input.get())
     }
     fn prepare(&self, id: &Identity) -> Result<String> {
         self.stamp(id)?;
@@ -357,6 +364,9 @@ impl Sessions for FakeHost {
         assert_eq!(sending.id.selection.session, id.selection.session);
         assert!(sending.cursor.requests.contains(&request));
         assert_eq!(s.offset, 11);
+        if self.gate_race.replace(false) {
+            return Err(InputFailure::Pending);
+        }
         self.attachments.borrow_mut().extend(attachments);
         self.deliveries.borrow_mut().push(text.to_owned());
         if self.uncertain_send.get() {

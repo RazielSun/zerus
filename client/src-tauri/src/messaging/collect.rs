@@ -94,6 +94,10 @@ pub(super) struct Batch {
     next_edit: i64,
     #[serde(skip)]
     pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_run: Option<String>,
+    #[serde(skip)]
+    pub check_after: Option<Instant>,
 }
 
 impl Batch {
@@ -118,6 +122,8 @@ impl Batch {
             shown: None,
             next_edit: 0,
             unavailable: false,
+            waiting_run: None,
+            check_after: None,
         }
     }
     pub(super) fn needs_preparation(&self) -> bool {
@@ -153,6 +159,7 @@ pub(super) enum ResultKind {
     Cancelled,
     Unknown,
     Refused,
+    RunChanged,
     TooLarge,
     Voice,
 }
@@ -254,7 +261,60 @@ pub(super) struct Message {
     pub file: Option<RemoteFile>,
 }
 
+pub(super) const INPUT_CHECK: Duration = Duration::from_secs(5);
+
 impl<A: Adapter, H: Sessions> Worker<A, H> {
+    // Only the blocked binding is deferred. Promote single messages to
+    // normal ready collections so the same cancel, access, recovery and
+    // confirmation rules apply to both kinds of input.
+    pub(super) fn wait_for_input(&mut self, i: usize, run: &str) -> Result<bool> {
+        let api = self.api.as_ref().ok_or(LOCKED)?;
+        let link = &mut self.store.links[i];
+        let mut changed = false;
+        for index in 0..link.inbox.len() {
+            let item = &link.inbox[index];
+            if item.batch.is_some() || link.batches.len() >= LIMIT {
+                continue;
+            }
+            let key = api.inbox_key(link)?.for_grant(item.grant.clone());
+            let mut batch = Batch::new(
+                item.grant.clone(),
+                self.store.collection_delay,
+                item.reply_to.unwrap_or(0),
+            );
+            batch.phase = Phase::Ready;
+            batch.count = 1;
+            let message = key.open_message(item)?;
+            let key = key.for_batch(Some(batch.id.clone()));
+            link.inbox[index] = match message {
+                inbox::Input::Voice(note) => {
+                    batch.voices = 1;
+                    key.seal_voice(&note)?
+                }
+                inbox::Input::Ordinary(text, file) => {
+                    batch.files = usize::from(file.is_some());
+                    key.seal_message(text, file)?
+                }
+            };
+            link.batches.push(batch);
+            changed = true;
+        }
+        let next = Instant::now() + INPUT_CHECK;
+        for b in &mut link.batches {
+            if b.phase == Phase::Ready && b.waiting_run.is_none() {
+                b.waiting_run = Some(run.to_owned());
+                b.next_edit = 0;
+                b.check_after = Some(next);
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist()?;
+            self.refresh_cards(false)?;
+        }
+        Ok(changed)
+    }
+
     // Stage all members of a burst before scheduling any work. A long-poll
     // response is just a transport page and never a delivery boundary.
     pub(super) fn stage(&mut self, i: usize, m: Message, series: bool) -> Result<bool> {
@@ -336,7 +396,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         } else {
             m.header
         };
-        let pending = if voice {
+        let mut pending = if voice {
             let consent = self
                 .store
                 .account
@@ -370,6 +430,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             if auto {
                 b.reset();
             }
+        }
+        if pending.batch.is_none() {
+            pending.reply_to = Some(m.message);
         }
         link.inbox.push_back(pending);
         Ok(true)

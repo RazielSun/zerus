@@ -2576,7 +2576,18 @@ fn dispatch_send(
             eprintln!("hgs: Message was not sent: {}", string(&value, "reason"));
             Ok(1)
         }
-        Err(Failure::NotOffered(witness)) => Err(witness.reason),
+        Err(Failure::NotOffered(witness)) => {
+            // The UUID is spent. Give only the verified Messenger caller
+            // positive evidence that no input or settings key was offered.
+            if mode == SendMode::Ordinary && witness.previous_pending {
+                if let Some(wait) = messenger::pending_input(&witness.request_id, &witness.name,
+                    &witness.run_id, &witness.conversation_id, &witness.digest)
+                {
+                    println!("{wait}");
+                }
+            }
+            Err(witness.reason)
+        }
         Err(Failure::Unknown(error)) => Err(error),
     }
 }
@@ -2982,6 +2993,8 @@ pub(crate) struct NotOffered {
     /// (`Gate::Waiting`; zerus-63rru.79).
     pub(crate) waiting: bool,
     idle_refusal: bool,
+    // A live input-lock witness only. A persisted reason cannot grant a retry.
+    previous_pending: bool,
     native_accept: bool,
     /// Which dialog the waiting terminal shows, when the refusal is a
     /// dialog's and a witness exists for it (zerus-63rru.83). The typed
@@ -3343,6 +3356,7 @@ fn submit_core(
         reason,
         waiting,
         idle_refusal: false,
+        previous_pending: false,
         native_accept: mode == SendMode::DesktopNativeAccept,
         dialog,
     };
@@ -3354,7 +3368,9 @@ fn submit_core(
         let native_wait = mode == SendMode::DesktopNativeAccept
             && (waiting || matches!(gate, Gate::PendingInput(_)));
         let dialog = gate.dialog().map(|d| d.name());
+        let previous_pending = matches!(gate, Gate::PendingInput(_));
         let mut witness = witness(gate.reason(), waiting, dialog);
+        witness.previous_pending = previous_pending;
         witness.idle_refusal = idle_refusal;
         witness.idle_refusal |= native_wait;
         remember_send_refusal(typed, witness, retain_refusal, terminal_outcome)
@@ -4233,6 +4249,7 @@ mod tests {
             reason: "refused".into(),
             waiting: false,
             idle_refusal: false,
+            previous_pending: false,
             native_accept: false,
             dialog: None,
         };
@@ -4265,7 +4282,7 @@ mod tests {
             let witness = || NotOffered {
                 request_id: "id".into(), name: "n".into(), run_id: "r".into(),
                 conversation_id: "c".into(), digest: "d".into(), receipts: path.clone(),
-                reason: "terminal refused".into(), waiting: dialog.is_some(), idle_refusal: false, native_accept: false, dialog,
+                reason: "terminal refused".into(), waiting: dialog.is_some(), idle_refusal: false, previous_pending: false, native_accept: false, dialog,
             };
             fs::write(&path, original.to_string()).unwrap();
             assert!(matches!(before_input(false, witness()), Failure::NotOffered(w)

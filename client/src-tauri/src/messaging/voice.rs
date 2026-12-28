@@ -203,9 +203,10 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 return Ok(Step::Refused(UNSAFE));
             }
             note.file = None;
-            let Ok(saved) = key.seal_voice(&note) else {
+            let Ok(mut saved) = key.seal_voice(&note) else {
                 return Ok(Step::Refused(UNSAFE));
             };
+            saved.reply_to = self.store.links[i].inbox[index].reply_to;
             self.store.links[i].inbox[index] = saved;
             self.persist()?;
             return Ok(Step::Ready(access::attributed(&note.header, note.text)));
@@ -232,7 +233,9 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 // prepare() already verified this run, including any resume.
                 // Keep subsequent polling on the cheap catalog check.
                 self.store.links[i].id.selection.run = run.to_owned();
-                self.store.links[i].inbox[index] = key.seal_voice(&note)?;
+                let mut saved = key.seal_voice(&note)?;
+                saved.reply_to = self.store.links[i].inbox[index].reply_to;
+                self.store.links[i].inbox[index] = saved;
                 self.persist()?;
                 request
             }

@@ -1508,6 +1508,34 @@ fn messaging_source_negotiates_without_changing_send_input_or_legacy_commands() 
     assert_eq!(inv.args, plain.args);
     mark_messenger(&mut inv, TELEGRAM, SOURCE_MARKER.as_bytes());
     assert_eq!(inv.stdin, plain.stdin);
+    use sha2::{Digest, Sha256};
+    use zerus_client_core::Exit;
+    let wait = serde_json::json!({
+        "schema":1,"proof":"native_input_lock","status":"previous_input_pending",
+        "machine":machine,"session_id":id,"provider":TELEGRAM,"request_id":request,
+        "name":target.name,"run_id":target.run_id,"conversation_id":target.conversation_id,
+        "input_sha256":format!("{:x}",Sha256::digest(inv.stdin.as_ref().unwrap()))
+    });
+    let response = |v: &serde_json::Value| Exit::Code {
+        code: 1,
+        stdout: serde_json::to_vec(v).unwrap(),
+        stderr: "previous input pending".into(),
+    };
+    let matches = |inv: &zerus_client_core::Invocation, exit: &Exit| {
+        messenger_waiting(inv, exit, &target, machine, TELEGRAM)
+    };
+    assert!(matches(&inv, &response(&wait)));
+    assert!(!matches(&plain, &response(&wait)));
+    assert!(!matches(&inv, &response(&serde_json::Value::Null)));
+    for key in wait.as_object().unwrap().keys() {
+        let mut changed = wait.clone();
+        changed[key] = "different".into();
+        assert!(!matches(&inv, &response(&changed)), "{key}");
+    }
+    let mut changed = inv.clone();
+    changed.stdin = Some(b"changed".to_vec());
+    assert!(!matches(&changed, &response(&wait)));
+
     assert_eq!(
         inv.args.pop().unwrap(),
         format!("--via-messenger=messaging.telegram:{request}")
@@ -1527,6 +1555,58 @@ fn messaging_source_negotiates_without_changing_send_input_or_legacy_commands() 
     );
 }
 
+pub(crate) enum ExternalResult {
+    PendingInput,
+    Finished(Outcome),
+}
+
+// The exact CLI process must have retained a negative receipt before any
+// input. Never infer a safe retry from stderr, a timeout or a later inspect.
+fn messenger_waiting(
+    inv: &zerus_client_core::Invocation,
+    exit: &zerus_client_core::Exit,
+    target: &Target,
+    machine: &str,
+    provider: &str,
+) -> bool {
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use zerus_client_core::messaging::SOURCE_FLAG;
+    let (
+        Some(request),
+        Some(input),
+        zerus_client_core::Exit::Code {
+            code: 1, stdout, ..
+        },
+    ) = (&inv.request_id, &inv.stdin, exit)
+    else {
+        return false;
+    };
+    if stdout.len() > 8192
+        || !inv
+            .args
+            .last()
+            .is_some_and(|s| s == &format!("{SOURCE_FLAG}{provider}:{request}"))
+    {
+        return false;
+    }
+    let session = inv
+        .args
+        .windows(2)
+        .find(|a| a[0] == "--session-id")
+        .map(|a| &a[1]);
+    let Ok(receipt) = serde_json::from_slice::<Value>(stdout) else {
+        return false;
+    };
+    receipt
+        == json!({
+            "schema":1,"proof":"native_input_lock","status":"previous_input_pending",
+            "machine":machine,"session_id":session,"provider":provider,
+            "request_id": request, "name":target.name, "run_id":target.run_id,
+            "conversation_id":target.conversation_id,"input_sha256":format!("{:x}",Sha256::digest(input))
+        })
+}
+
 /// External Chat pins a verified machine for the lifetime of the binding.
 /// Apply the CLI guard to the actual send, even if an SSH alias changed
 /// between a watch refresh and dispatch. Capability probes carry no input.
@@ -1538,9 +1618,9 @@ pub(crate) async fn dispatch_external_message(
     attachments: Vec<zerus_client_core::attachments::Attachment>,
     request_id: String,
     machine: String,
-) -> Result<Outcome, String> {
+) -> Result<ExternalResult, String> {
     if blocked() {
-        return Ok(failed(REPLAY_NEEDS_HGS));
+        return Ok(ExternalResult::Finished(failed(REPLAY_NEEDS_HGS)));
     }
     let action = Action::Send {
         text,
@@ -1548,7 +1628,10 @@ pub(crate) async fn dispatch_external_message(
         agent_id: None,
         expected_compaction_id: None,
     };
-    dispatch_with_plan(
+    let pending = Arc::new(AtomicBool::new(false));
+    let proof = Arc::clone(&pending);
+    let expected = target.clone();
+    let outcome = dispatch_with_plan(
         state,
         target,
         action,
@@ -1568,11 +1651,20 @@ pub(crate) async fn dispatch_external_message(
             {
                 mark_messenger(&mut guarded, provider, &stdout);
             }
-            run(hgs, &guarded)
+            let exit = run(hgs, &guarded);
+            if messenger_waiting(&guarded, &exit, &expected, &machine, provider) {
+                proof.store(true, Ordering::Release);
+            }
+            exit
         },
         None,
     )
-    .await
+    .await?;
+    if matches!(outcome, Outcome::Failed { .. }) && pending.load(Ordering::Acquire) {
+        Ok(ExternalResult::PendingInput)
+    } else {
+        Ok(ExternalResult::Finished(outcome))
+    }
 }
 
 pub(crate) async fn dispatch_composer_as(

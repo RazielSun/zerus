@@ -324,6 +324,32 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
         }
         let run = prepared?;
         self.activation.check()?;
+        let waiting = collection.filter(|&j| link.batches[j].waiting_run.is_some());
+        if let Some(j) = waiting {
+            if link.batches[j].waiting_run.as_ref() != Some(&run) {
+                let id = batch.as_deref().ok_or(STATE)?;
+                self.store
+                    .discard_batch(i, id, collect::ResultKind::RunChanged);
+                self.persist()?;
+                return Ok(true);
+            }
+            // Let an active speech job finish and persist its result. It
+            // cannot submit this collection until the next receive cycle.
+            if active.is_none() {
+                if link.batches[j]
+                    .check_after
+                    .is_some_and(|at| at > Instant::now())
+                {
+                    return self.wait_for_input(i, &run);
+                }
+                link.batches[j].check_after = Some(Instant::now() + collect::INPUT_CHECK);
+                if self.host.previous_pending(&link.id, &run, true)? {
+                    return self.wait_for_input(i, &run);
+                }
+                link.batches[j].check_after = None;
+            }
+        }
+        self.activation.check()?;
         let request = Uuid::new_v4().to_string();
         let key = self
             .api
@@ -370,6 +396,17 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             }
         };
         self.activation.check()?;
+        // Do not probe during downloads or transcription. In particular,
+        // never change a plain voice note's batch while it owns a speech job.
+        if waiting.is_none()
+            && attachments.is_ok()
+            && self
+                .host
+                .previous_pending(&self.store.links[i].id, &run, false)?
+        {
+            return self.wait_for_input(i, &run);
+        }
+        self.activation.check()?;
         let link = &mut self.store.links[i];
         let mut pending = Vec::new();
         for j in positions.into_iter().rev() {
@@ -382,6 +419,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
             link.draft = Draft::default();
         }
         link.id.selection.run = run.clone();
+        let prior_requests = link.cursor.requests.clone();
         link.cursor.remember(request.clone());
         // Remove the input and reserve its exact request together. If the
         // process dies after this write, recovery must never submit it again.
@@ -402,7 +440,7 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 Ok(_) => Some(collect::ResultKind::Accepted),
                 Err(InputFailure::Refused(_)) => Some(collect::ResultKind::Refused),
                 Err(InputFailure::Unknown(_)) => Some(collect::ResultKind::Unknown),
-                Err(InputFailure::NotStarted(_)) => None,
+                Err(InputFailure::NotStarted(_) | InputFailure::Pending) => None,
             };
             if let Some(kind) = kind {
                 self.store.receipt(chat, Some(card), kind);
@@ -426,16 +464,28 @@ impl<A: Adapter, H: Sessions> Worker<A, H> {
                 }
                 None
             }
-            Err(InputFailure::NotStarted(e)) => {
+            Err(ref failure @ (InputFailure::NotStarted(_) | InputFailure::Pending)) => {
                 for (j, p) in pending.into_iter().rev() {
                     link.inbox.insert(j, p)
                 }
                 if let Some(mut b) = draft {
-                    b.unavailable = true;
+                    b.unavailable = matches!(failure, InputFailure::NotStarted(_));
+                    if matches!(failure, InputFailure::Pending) {
+                        b.check_after = Some(Instant::now() + collect::INPUT_CHECK);
+                    }
                     link.batches.push(b);
                 }
-                link.cursor.requests.pop();
-                Some(e)
+                link.cursor.requests = prior_requests;
+                if let InputFailure::NotStarted(e) = failure {
+                    Some(*e)
+                } else {
+                    // The gate raced our read. The CLI proved this exact
+                    // attempt never reached input, so only now restore it.
+                    if !self.wait_for_input(i, &run)? {
+                        self.persist()?;
+                    }
+                    return Ok(true);
+                }
             }
             Err(InputFailure::Refused(e)) => {
                 link.missed_notice = Some(Uuid::new_v4().to_string());
